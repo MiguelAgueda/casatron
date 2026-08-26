@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Casatron</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171c23'/%3E%3Ctext x='16' y='23' font-size='18' text-anchor='middle'%3E%E2%9D%84%EF%B8%8F%3C/text%3E%3C/svg%3E">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1116">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#eef1f5">
 <style>
   /* Nightstand thermostat: warm blue-black, one glowing state halo.
      All temperatures shown in °F; the API underneath speaks °C. */
@@ -323,6 +325,76 @@
     .halo.pulse, .chip.pending { animation: none; }
     * { transition: none !important; }
   }
+
+  /* -- desktop: two-column card, hero beside controls -------------------- */
+  @media (min-width: 700px) {
+    body { font-size: 16px; }
+    .top, main { max-width: 46rem; }
+    .unit {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-template-areas:
+        "head head"
+        "hero modes"
+        "hero target"
+        "hero selects"
+        "sched sched"
+        "pause pause";
+      column-gap: 1.75rem;
+      align-items: center;
+      padding: 1.4rem 1.6rem 0.6rem;
+    }
+    .unit-head { grid-area: head; }
+    .hero { grid-area: hero; padding: 1rem 0; }
+    .hero-temp { font-size: 5rem; }
+    .modes { grid-area: modes; margin-top: 0.9rem; }
+    .target-row { grid-area: target; margin: 0.8rem 0 0.2rem; }
+    .selects { grid-area: selects; margin: 0.5rem 0 1rem; }
+    .unit > details:nth-of-type(1) { grid-area: sched; }
+    .unit > details:nth-of-type(2) { grid-area: pause; }
+    .drawer { margin: 0 -1.6rem; padding: 0 1.6rem; }
+    .drawer-body { max-width: 28rem; }
+  }
+  @media (hover: hover) {
+    .chip:hover { border-color: var(--mc); color: var(--mc); }
+    .step:hover { border-color: var(--faint); }
+    .btn:hover { border-color: var(--faint); }
+    .btn.primary:hover { filter: brightness(1.12); }
+    .drawer summary:hover .drawer-title { color: var(--text); }
+    .name:hover { border-color: var(--line); }
+  }
+
+  /* -- light theme: follows the device setting --------------------------- */
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --bg: #eef1f5;
+      --card: #ffffff;
+      --inset: #f1f3f7;
+      --line: #dfe4eb;
+      --text: #1d2530;
+      --muted: #5c6675;
+      --faint: #8b94a3;
+      --warn: #9a6b00;
+      --danger: #c62f2a;
+      --ok: #1e8e4e;
+    }
+    .unit { box-shadow: 0 1px 2px rgba(16,24,40,0.05), 0 10px 28px rgba(16,24,40,0.07); }
+    .chip[data-mode="off"]      { --mc: #5c6675; --mc-soft: rgba(92,102,117,0.10); }
+    .chip[data-mode="cool"]     { --mc: #1b6fd0; --mc-soft: rgba(27,111,208,0.10); }
+    .chip[data-mode="heat"]     { --mc: #d3660f; --mc-soft: rgba(211,102,15,0.10); }
+    .chip[data-mode="fan_only"] { --mc: #0e9488; --mc-soft: rgba(14,148,136,0.10); }
+    .chip[data-mode="dry"]      { --mc: #a8861d; --mc-soft: rgba(168,134,29,0.10); }
+    .chip[data-mode="auto"]     { --mc: #2c9e57; --mc-soft: rgba(44,158,87,0.10); }
+    .badge { background: rgba(154,107,0,0.12); }
+    .badge.offline { background: rgba(198,47,42,0.10); }
+    .btn.primary { background: #1b6fd0; border-color: #1b6fd0; color: #fff; }
+    .btn.primary:active { background: #3c8ade; }
+    .check input { accent-color: #1b6fd0; }
+    #toast { background: #fdecec; border-color: rgba(198,47,42,0.4); color: #8c1d19; }
+    .dot.on { box-shadow: 0 0 6px rgba(30,142,78,0.5); }
+    :focus-visible { outline-color: #1b6fd0; }
+  }
 </style>
 </head>
 <body>
@@ -437,10 +509,21 @@ const cToF = (c) => c * 9 / 5 + 32;
 const fToC = (f) => Math.round((f - 32) * 5 / 9 * 2) / 2;
 const MIN_F = 61, MAX_F = 86;   /* 16–30 °C */
 
+/* Halo/swatch colors per theme: the glow that reads on near-black washes
+   out on white, so light mode gets deeper hues at lower alpha. */
 const MODE_COLOR = {
-  off: "154,164,177", cool: "82,169,255", heat: "255,153,80",
-  fan_only: "71,207,194", dry: "229,193,95", auto: "127,214,146",
+  dark: {
+    off: "154,164,177", cool: "82,169,255", heat: "255,153,80",
+    fan_only: "71,207,194", dry: "229,193,95", auto: "127,214,146",
+  },
+  light: {
+    off: "92,102,117", cool: "27,111,208", heat: "211,102,15",
+    fan_only: "14,148,136", dry: "168,134,29", auto: "44,158,87",
+  },
 };
+const lightMq = matchMedia("(prefers-color-scheme: light)");
+const theme = () => (lightMq.matches ? "light" : "dark");
+lightMq.addEventListener("change", () => refresh());
 const MODE_VERB = {
   off: "Off", cool: "Cooling", heat: "Heating",
   fan_only: "Fan only", dry: "Drying", auto: "Auto",
@@ -619,7 +702,9 @@ function updateCard(entry, unit, nowIso) {
   const st = unit.state || {};
   const pending = pendingFields(unit);
   const displayMode = pending.includes("mode") ? unit.last_commanded.mode : (st.mode || "off");
-  const rgb = MODE_COLOR[displayMode] || MODE_COLOR.off;
+  const colors = MODE_COLOR[theme()];
+  const rgb = colors[displayMode] || colors.off;
+  const haloAlpha = theme() === "light" ? 0.18 : 0.32;
 
   if (!editing($(root, "name"))) $(root, "name").value = unit.name;
 
@@ -648,7 +733,7 @@ function updateCard(entry, unit, nowIso) {
   halo.style.background =
     displayMode === "off" && !inFlight
       ? "none"
-      : `radial-gradient(ellipse 80% 62% at 50% 42%, rgba(${rgb},0.32), transparent 72%)`;
+      : `radial-gradient(ellipse 80% 62% at 50% 42%, rgba(${rgb},${haloAlpha}), transparent 72%)`;
   halo.classList.toggle("pulse", inFlight);
   $(root, "swatch").style.background = `rgb(${rgb})`;
   const tgtF = st.target_c !== undefined ? Math.round(cToF(st.target_c)) : null;
