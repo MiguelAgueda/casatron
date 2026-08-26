@@ -1,0 +1,29 @@
+# Casatron example config. Copy to /etc/casatron/config.yaml on the Pi.
+# The file defines defaults; UI edits (names, schedule fields, suspensions)
+# persist to the SQLite store at db_path and win over this file on restart.
+mqtt:
+  host: 127.0.0.1
+  port: 1883
+  username: casatron
+  password: "change-me"
+timezone: America/New_York
+web:
+  bind: 0.0.0.0            # your private network is the auth boundary; no app auth
+  port: 8080
+db_path: casatron.db       # Pi: /opt/casatron/casatron.db
+log_file: null             # Pi: /var/log/casatron/casatron.log (size-rotated)
+units:
+  - id: casita-1     # must match the ESPHome device name
+    name: "Bedroom"
+    climate_object_id: ac
+    temp_sensor_object_id: room_temperature
+    schedule:
+      enabled: true
+      on_time: "22:30"
+      off_time: "07:00"
+      mode: cool           # what the schedule commands: cool (summer) / heat (winter)
+      setpoint_c: 22
+      fan: auto
+      temp_gate:           # fire only if room temp is beyond threshold
+        enabled: true
+        above_c: 24.5      # mode=cool: fire if temp > value; mode=heat: fire if temp < value

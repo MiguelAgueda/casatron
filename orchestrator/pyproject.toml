@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "casatron"
+version = "0.1.0"
+description = "Homebrew home-automation orchestrator for ESPHome IR AC nodes"
+requires-python = ">=3.11"
+dependencies = [
+    "paho-mqtt>=2,<3",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "jinja2>=3.1",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+casatron = ["templates/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: requires a local MQTT broker"]
+addopts = "-m 'not integration'"

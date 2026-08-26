@@ -1,0 +1,120 @@
+"""Units: config+store merge, runtime MQTT-derived state, schedule edits.
+
+Merge rule (documented in README): the store holds flat override keys
+("name", "schedule.on_time", "schedule.temp_gate.above_c", ...). The
+effective value of any field is the override if present, else the config
+file default. Overrides therefore win over the file on restart.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from casatron import suspend
+from casatron.config import (
+    Config,
+    ScheduleConfig,
+    TempGateConfig,
+    UnitConfig,
+    VALID_FAN_MODES,
+    VALID_SCHEDULE_MODES,
+    parse_hhmm,
+    validate_setpoint,
+)
+from casatron.store import Store
+
+_TIME_KEYS = {"schedule.on_time", "schedule.off_time"}
+SCHEDULE_KEYS = {
+    "schedule.enabled", "schedule.on_time", "schedule.off_time", "schedule.mode",
+    "schedule.setpoint_c", "schedule.fan",
+    "schedule.temp_gate.enabled", "schedule.temp_gate.above_c",
+}
+
+
+@dataclass(frozen=True)
+class TempReading:
+    value_c: float
+    at: datetime  # aware UTC
+
+
+class Unit:
+    def __init__(self, cfg: UnitConfig, store: Store):
+        self.cfg = cfg
+        self._store = store
+        # Runtime state, populated from MQTT; not persisted.
+        self.temp: TempReading | None = None
+        self.available: bool = False
+        self.last_seen: datetime | None = None
+        self.last_commanded: dict | None = None
+        self.state: dict = {}  # confirmed mirror: mode/target_c/fan/swing
+        self.unconfirmed: bool = False
+
+    @property
+    def id(self) -> str:
+        return self.cfg.id
+
+    @property
+    def name(self) -> str:
+        return self._store.get_overrides(self.id).get("name", self.cfg.name)
+
+    def set_name(self, name: str) -> None:
+        if not name.strip():
+            raise ValueError("name must be non-empty")
+        self._store.set_override(self.id, "name", name.strip())
+
+    def effective_schedule(self) -> ScheduleConfig:
+        o = self._store.get_overrides(self.id)
+        s = self.cfg.schedule
+
+        def ov(key: str, default):
+            return o.get(key, default)
+
+        return ScheduleConfig(
+            enabled=bool(ov("schedule.enabled", s.enabled)),
+            on_time=parse_hhmm(ov("schedule.on_time", s.on_time.strftime("%H:%M")), "override"),
+            off_time=parse_hhmm(ov("schedule.off_time", s.off_time.strftime("%H:%M")), "override"),
+            mode=ov("schedule.mode", s.mode),
+            setpoint_c=float(ov("schedule.setpoint_c", s.setpoint_c)),
+            fan=ov("schedule.fan", s.fan),
+            temp_gate=TempGateConfig(
+                enabled=bool(ov("schedule.temp_gate.enabled", s.temp_gate.enabled)),
+                above_c=float(ov("schedule.temp_gate.above_c", s.temp_gate.above_c)),
+            ),
+        )
+
+    def update_schedule(self, changes: dict) -> None:
+        """Validate then persist flat override keys (see SCHEDULE_KEYS)."""
+        for key, value in changes.items():
+            if key not in SCHEDULE_KEYS:
+                raise ValueError(f"unknown schedule field {key!r}")
+            if key in _TIME_KEYS:
+                parse_hhmm(value, key)
+            elif key == "schedule.mode" and value not in VALID_SCHEDULE_MODES:
+                raise ValueError(f"schedule mode must be one of {sorted(VALID_SCHEDULE_MODES)}")
+            elif key == "schedule.fan" and value not in VALID_FAN_MODES:
+                raise ValueError(f"fan must be one of {sorted(VALID_FAN_MODES)}")
+            elif key == "schedule.setpoint_c":
+                validate_setpoint(value, key)
+        for key, value in changes.items():
+            self._store.set_override(self.id, key, value)
+
+    def suspension(self, now: datetime) -> datetime | None:
+        return suspend.active_suspension(self._store, self.id, now)
+
+    def suspend_until(self, until: datetime) -> None:
+        suspend.set_suspension(self._store, self.id, until)
+
+    def cancel_suspension(self) -> None:
+        suspend.clear_suspension(self._store, self.id)
+
+    def persist_last_mode(self, mode: str) -> None:
+        self._store.set_last_mode(self.id, mode)
+
+
+class Registry:
+    def __init__(self, cfg: Config, store: Store):
+        self.units: list[Unit] = [Unit(u, store) for u in cfg.units]
+        self._by_id = {u.id: u for u in self.units}
+
+    def get(self, unit_id: str) -> Unit:
+        return self._by_id[unit_id]

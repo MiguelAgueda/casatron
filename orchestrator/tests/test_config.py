@@ -1,0 +1,82 @@
+import pytest
+
+from casatron.config import ConfigError, load_config
+
+BASE = """
+mqtt: {host: 127.0.0.1, port: 1883, username: u, password: p}
+timezone: America/Los_Angeles
+web: {bind: 127.0.0.1, port: 8080}
+units:
+  - id: casita-1
+    name: "Bedroom"
+    schedule:
+      enabled: true
+      on_time: "22:30"
+      off_time: "07:00"
+      mode: cool
+      setpoint_c: 22
+      fan: auto
+      temp_gate: {enabled: true, above_c: 24.5}
+"""
+
+
+def write(tmp_path, text):
+    p = tmp_path / "config.yaml"
+    p.write_text(text)
+    return p
+
+
+def test_loads_full_config(cfg):
+    assert cfg.mqtt.host == "127.0.0.1"
+    assert str(cfg.timezone) == "America/Los_Angeles"
+    u = cfg.units[0]
+    assert u.id == "casita-1"
+    assert u.climate_object_id == "ac"
+    assert u.schedule.on_time.hour == 21
+    assert u.schedule.on_time.minute == 30
+    assert u.schedule.temp_gate.above_c == 24.5
+
+
+def test_defaults_for_optional_fields(tmp_path):
+    cfg = load_config(write(tmp_path, BASE))
+    u = cfg.units[0]
+    assert u.climate_object_id == "ac"
+    assert u.temp_sensor_object_id == "room_temperature"
+    assert cfg.db_path == "casatron.db"
+    assert cfg.log_file is None
+
+
+def test_rejects_bad_time(tmp_path):
+    with pytest.raises(ConfigError, match="on_time"):
+        load_config(write(tmp_path, BASE.replace('"22:30"', '"25:99"')))
+
+
+def test_rejects_bad_mode(tmp_path):
+    with pytest.raises(ConfigError, match="mode"):
+        load_config(write(tmp_path, BASE.replace("mode: cool", "mode: banana")))
+
+
+def test_rejects_duplicate_ids(tmp_path):
+    dup = BASE + "  - id: casita-1\n    schedule: {enabled: false}\n"
+    with pytest.raises(ConfigError, match="duplicate"):
+        load_config(write(tmp_path, dup))
+
+
+def test_rejects_bad_timezone(tmp_path):
+    with pytest.raises(ConfigError, match="timezone"):
+        load_config(write(tmp_path, BASE.replace("America/Los_Angeles", "Mars/Olympus")))
+
+
+def test_rejects_out_of_range_setpoint(tmp_path):
+    with pytest.raises(ConfigError, match="setpoint"):
+        load_config(write(tmp_path, BASE.replace("setpoint_c: 22", "setpoint_c: 35")))
+
+
+def test_rejects_missing_file(tmp_path):
+    with pytest.raises(ConfigError, match="not found"):
+        load_config(tmp_path / "nope.yaml")
+
+
+def test_rejects_no_units(tmp_path):
+    with pytest.raises(ConfigError, match="no units"):
+        load_config(write(tmp_path, BASE.split("units:")[0]))

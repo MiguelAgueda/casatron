@@ -1,0 +1,87 @@
+"""SQLite persistence: UI overrides, suspensions, last known mode.
+
+Everything here must survive restarts (spec invariant 5). All writes commit
+immediately; safe to call from any thread.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS overrides (
+  unit_id TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL,
+  PRIMARY KEY (unit_id, key)
+);
+CREATE TABLE IF NOT EXISTS suspensions (
+  unit_id TEXT PRIMARY KEY, until_utc TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS last_modes (
+  unit_id TEXT PRIMARY KEY, mode TEXT NOT NULL
+);
+"""
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(str(path), check_same_thread=False)
+        with self._lock, self._db:
+            self._db.executescript(_SCHEMA)
+
+    def get_overrides(self, unit_id: str) -> dict:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT key, value_json FROM overrides WHERE unit_id = ?", (unit_id,)
+            ).fetchall()
+        return {k: json.loads(v) for k, v in rows}
+
+    def set_override(self, unit_id: str, key: str, value) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO overrides (unit_id, key, value_json) VALUES (?, ?, ?) "
+                "ON CONFLICT (unit_id, key) DO UPDATE SET value_json = excluded.value_json",
+                (unit_id, key, json.dumps(value)),
+            )
+
+    def get_suspension(self, unit_id: str) -> datetime | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT until_utc FROM suspensions WHERE unit_id = ?", (unit_id,)
+            ).fetchone()
+        return datetime.fromisoformat(row[0]) if row else None
+
+    def set_suspension(self, unit_id: str, until: datetime) -> None:
+        if until.tzinfo is None:
+            raise ValueError("suspension datetime must be timezone-aware")
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO suspensions (unit_id, until_utc) VALUES (?, ?) "
+                "ON CONFLICT (unit_id) DO UPDATE SET until_utc = excluded.until_utc",
+                (unit_id, until.astimezone(timezone.utc).isoformat()),
+            )
+
+    def clear_suspension(self, unit_id: str) -> None:
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM suspensions WHERE unit_id = ?", (unit_id,))
+
+    def get_last_mode(self, unit_id: str) -> str | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT mode FROM last_modes WHERE unit_id = ?", (unit_id,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def set_last_mode(self, unit_id: str, mode: str) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO last_modes (unit_id, mode) VALUES (?, ?) "
+                "ON CONFLICT (unit_id) DO UPDATE SET mode = excluded.mode",
+                (unit_id, mode),
+            )
+
+    def close(self) -> None:
+        self._db.close()
