@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Adjust to your Pi user if not the default "pi".
+# Adjust if the service should run as a different user.
 User=pi
 WorkingDirectory=/opt/casatron
 ExecStart=/opt/casatron/venv/bin/python -m casatron --config /etc/casatron/config.yaml
