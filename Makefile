@@ -14,14 +14,11 @@ venv:
 test:
 	$(PYTEST) orchestrator/tests -v
 
-# Spins up a throwaway anonymous mosquitto on MOSQ_PORT, runs the integration
+# Spins up a throwaway anonymous broker (native mosquitto if installed, else
+# an eclipse-mosquitto container via podman/docker), runs the integration
 # suite (which launches fake_casita itself), and tears the broker down.
 integration:
-	@command -v mosquitto >/dev/null || { echo "mosquitto is not installed"; exit 1; }
-	@mosquitto -p $(MOSQ_PORT) >/dev/null 2>&1 & echo $$! > .mosq.pid; \
-	sleep 1; \
-	CASATRON_TEST_MQTT_PORT=$(MOSQ_PORT) $(PYTEST) orchestrator/tests -v -m integration; \
-	status=$$?; kill `cat .mosq.pid` 2>/dev/null; rm -f .mosq.pid; exit $$status
+	@MOSQ_PORT=$(MOSQ_PORT) PYTEST=$(PYTEST) orchestrator/tests/run_integration.sh
 
 run-local:
 	$(VENV)/bin/python -m casatron --config orchestrator/config.example.yaml

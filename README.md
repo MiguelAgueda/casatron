@@ -67,10 +67,12 @@ commands from the UI landing on `fake_casita`'s log lines within ~1s.
   directions), suspend skip/resume/persistence, missed-off-on-startup, the
   verify/retry state machine, and config+store merge. Time-dependent logic is
   driven by an injected clock, never `sleep`.
-- `make integration` — spins up a throwaway anonymous Mosquitto on a high port,
+- `make integration` — spins up a throwaway anonymous broker on a high port,
   runs `tests/test_integration.py` (which launches `fake_casita.py` itself)
   through one full on-check → verify → off cycle on a compressed clock, then
-  tears the broker down.
+  tears the broker down. Uses a native `mosquitto` if installed; otherwise it
+  falls back to an `eclipse-mosquitto:2` container via podman (or docker), so
+  no local Mosquitto install is needed (see `tests/run_integration.sh`).
 
 ## MQTT contract
 
@@ -105,6 +107,19 @@ objects beyond that — an override key like `schedule.setpoint_c` replaces just
 that field.
 
 ## One-time Pi setup
+
+The scripted path (installs mosquitto + prerequisites, installs the broker
+config, prompts for MQTT passwords, enables the broker, then runs a first
+deploy — idempotent, safe to re-run):
+
+```
+deploy/setup-pi.sh pi@raspberrypi.local casita-1   # extra args = extra MQTT users
+```
+
+Afterwards edit `/etc/casatron/config.yaml` on the Pi so `mqtt.password`
+matches the `casatron` password you set, then `sudo systemctl restart casatron`.
+
+Or manually:
 
 ```
 sudo apt install mosquitto
