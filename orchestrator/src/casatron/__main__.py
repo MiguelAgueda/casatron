@@ -1,0 +1,85 @@
+"""Entrypoint: python -m casatron --config path/to/config.yaml
+
+Wiring order matters: MQTT subscriptions are registered before connect (so the
+initial connect subscribes everything), the scheduler starts after state
+handlers are live, and the heartbeat starts LAST — a half-alive orchestrator
+must never feed the casita watchdog.
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import logging.handlers
+import sys
+from pathlib import Path
+
+import uvicorn
+
+from casatron.clock import SystemClock
+from casatron.config import load_config
+from casatron.heartbeat import Heartbeat
+from casatron.mqtt import MqttClient, bind_units, climate_set_topic
+from casatron.registry import Registry, Unit
+from casatron.scheduler import Scheduler
+from casatron.store import Store
+from casatron.verify import Verifier
+from casatron.web import create_app
+
+log = logging.getLogger("casatron")
+
+
+def setup_logging(log_file: str | None) -> None:
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    stream = logging.StreamHandler(sys.stdout)
+    stream.setFormatter(fmt)
+    root.addHandler(stream)
+    if log_file:
+        Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+        fileh = logging.handlers.RotatingFileHandler(
+            log_file, maxBytes=5_000_000, backupCount=5
+        )
+        fileh.setFormatter(fmt)
+        root.addHandler(fileh)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="casatron")
+    parser.add_argument("--config", required=True, help="path to config.yaml")
+    args = parser.parse_args()
+
+    cfg = load_config(args.config)
+    setup_logging(cfg.log_file)
+    log.info("starting casatron units=%s tz=%s", [u.id for u in cfg.units], cfg.timezone)
+
+    clock = SystemClock()
+    store = Store(cfg.db_path)
+    registry = Registry(cfg, store)
+    client = MqttClient(cfg.mqtt)
+
+    def publish_set(unit: Unit, payload: dict) -> None:
+        client.publish_json(climate_set_topic(unit.cfg.id, unit.cfg.climate_object_id), payload)
+
+    verifier = Verifier(registry, publish_set, clock)
+    bind_units(client, registry, verifier, clock)
+    client.connect()
+
+    scheduler = Scheduler(registry, verifier, store, clock, cfg.timezone)
+    scheduler.start()
+
+    heartbeat = Heartbeat(client.publish, clock)
+    heartbeat.start()
+
+    app = create_app(cfg, registry, verifier, scheduler, clock)
+    uvicorn.run(app, host=cfg.web.bind, port=cfg.web.port, log_config=None)
+
+    log.info("shutting down")
+    heartbeat.stop()
+    scheduler.stop()
+    client.stop()
+    store.close()
+
+
+if __name__ == "__main__":
+    main()

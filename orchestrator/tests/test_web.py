@@ -1,0 +1,329 @@
+"""Tests for casatron.web: FastAPI app, unit_json shape, and API endpoints.
+
+verify.py and scheduler.py are being built by other agents in parallel, so
+web.py must not import them. verifier/scheduler are duck-typed here via
+local stub classes that just record calls.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from casatron.registry import Registry, TempReading
+from casatron.web import TEMP_STALE_AFTER, create_app, unit_json
+
+UNIT_ID = "casita-1"
+
+
+class StubVerifier:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict]] = []
+
+    def send(self, unit, payload: dict) -> None:
+        self.sent.append((unit.id, dict(payload)))
+
+
+class StubScheduler:
+    def __init__(self) -> None:
+        self.reset_calls: list[str] = []
+
+    def reset_unit(self, unit_id: str) -> None:
+        self.reset_calls.append(unit_id)
+
+
+@pytest.fixture
+def verifier():
+    return StubVerifier()
+
+
+@pytest.fixture
+def scheduler():
+    return StubScheduler()
+
+
+@pytest.fixture
+def app(cfg, registry, verifier, scheduler, clock):
+    return create_app(cfg, registry, verifier, scheduler, clock)
+
+
+@pytest.fixture
+def client(app):
+    return TestClient(app)
+
+
+def unit(registry):
+    return registry.get(UNIT_ID)
+
+
+# --- GET / ---------------------------------------------------------------
+
+
+def test_index_returns_html(client):
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+
+
+# --- unit_json / GET /api/state -------------------------------------------
+
+
+def test_unit_json_shape_no_temp(registry, clock):
+    u = unit(registry)
+    data = unit_json(u, clock.now())
+    assert data["id"] == UNIT_ID
+    assert data["name"] == "Bedroom"
+    assert data["available"] is False
+    assert data["last_seen"] is None
+    assert data["temp"] is None
+    assert data["state"] == {}
+    assert data["last_commanded"] is None
+    assert data["unconfirmed"] is False
+    assert data["suspend_until"] is None
+    sched = data["schedule"]
+    assert sched["enabled"] is True
+    assert sched["on_time"] == "22:30"
+    assert sched["off_time"] == "07:00"
+    assert sched["mode"] == "cool"
+    assert sched["setpoint_c"] == 22.0
+    assert sched["fan"] == "auto"
+    assert sched["temp_gate"] == {"enabled": True, "above_c": 24.5}
+
+
+def test_unit_json_temp_fresh_not_stale(registry, clock):
+    u = unit(registry)
+    u.temp = TempReading(value_c=23.5, at=clock.now())
+    data = unit_json(u, clock.now())
+    assert data["temp"]["value_c"] == 23.5
+    assert data["temp"]["at"] == clock.now().isoformat()
+    assert data["temp"]["stale"] is False
+
+
+def test_unit_json_temp_stale_after_6_minutes(registry, clock):
+    u = unit(registry)
+    reading_time = clock.now() - timedelta(minutes=6)
+    u.temp = TempReading(value_c=23.5, at=reading_time)
+    data = unit_json(u, clock.now())
+    assert data["temp"]["stale"] is True
+    assert TEMP_STALE_AFTER == timedelta(minutes=5)
+
+
+def test_unit_json_suspend_until(registry, clock):
+    u = unit(registry)
+    until = clock.now() + timedelta(days=1)
+    u.suspend_until(until)
+    data = unit_json(u, clock.now())
+    assert data["suspend_until"] == until.isoformat()
+
+
+def test_unit_json_state_roundtrip(registry, clock):
+    u = unit(registry)
+    u.last_commanded = {"mode": "cool", "target_c": 22.0}
+    u.state = {"mode": "cool", "target_c": 22.0}
+    u.unconfirmed = True
+    data = unit_json(u, clock.now())
+    assert data["last_commanded"] == {"mode": "cool", "target_c": 22.0}
+    assert data["state"] == {"mode": "cool", "target_c": 22.0}
+    assert data["unconfirmed"] is True
+
+
+def test_api_state_shape(client, clock):
+    resp = client.get("/api/state")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["now"] == clock.now().isoformat()
+    assert len(body["units"]) == 1
+    assert body["units"][0]["id"] == UNIT_ID
+
+
+# --- rename ---------------------------------------------------------------
+
+
+def test_rename_persists_and_survives_restart(client, registry, cfg, store):
+    resp = client.post(f"/api/units/{UNIT_ID}/name", json={"name": "Cave"})
+    assert resp.status_code == 200
+    assert unit(registry).name == "Cave"
+    fresh = Registry(cfg, store)
+    assert fresh.get(UNIT_ID).name == "Cave"
+
+
+def test_rename_empty_is_422(client):
+    resp = client.post(f"/api/units/{UNIT_ID}/name", json={"name": "   "})
+    assert resp.status_code == 422
+
+
+def test_rename_unknown_unit_is_404(client):
+    resp = client.post("/api/units/nope/name", json={"name": "X"})
+    assert resp.status_code == 404
+
+
+# --- command ----------------------------------------------------------------
+
+
+def test_command_valid_sends_exact_payload(client, verifier):
+    resp = client.post(
+        f"/api/units/{UNIT_ID}/command", json={"mode": "cool", "target_c": 22.5}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+    assert len(verifier.sent) == 1
+    unit_id, payload = verifier.sent[0]
+    assert unit_id == UNIT_ID
+    assert payload == {"mode": "cool", "target_c": 22.5}
+    assert isinstance(payload["target_c"], float)
+
+
+def test_command_bad_mode_422_no_send(client, verifier):
+    resp = client.post(f"/api/units/{UNIT_ID}/command", json={"mode": "banana"})
+    assert resp.status_code == 422
+    assert verifier.sent == []
+
+
+def test_command_target_c_out_of_range_422(client, verifier):
+    resp = client.post(f"/api/units/{UNIT_ID}/command", json={"target_c": 40})
+    assert resp.status_code == 422
+    assert verifier.sent == []
+
+
+def test_command_bad_fan_422(client, verifier):
+    resp = client.post(f"/api/units/{UNIT_ID}/command", json={"fan": "turbo"})
+    assert resp.status_code == 422
+    assert verifier.sent == []
+
+
+def test_command_bad_swing_422(client, verifier):
+    resp = client.post(f"/api/units/{UNIT_ID}/command", json={"swing": "diagonal"})
+    assert resp.status_code == 422
+    assert verifier.sent == []
+
+
+def test_command_empty_body_422(client, verifier):
+    resp = client.post(f"/api/units/{UNIT_ID}/command", json={})
+    assert resp.status_code == 422
+    assert verifier.sent == []
+
+
+def test_command_unknown_unit_404(client):
+    resp = client.post("/api/units/nope/command", json={"mode": "off"})
+    assert resp.status_code == 404
+
+
+# --- schedule ---------------------------------------------------------------
+
+
+def test_schedule_edit_valid(client, registry, scheduler):
+    resp = client.post(
+        f"/api/units/{UNIT_ID}/schedule", json={"schedule.mode": "heat"}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+    assert unit(registry).effective_schedule().mode == "heat"
+    assert scheduler.reset_calls == [UNIT_ID]
+
+
+def test_schedule_edit_invalid_422_no_reset(client, scheduler):
+    resp = client.post(
+        f"/api/units/{UNIT_ID}/schedule", json={"schedule.mode": "banana"}
+    )
+    assert resp.status_code == 422
+    assert scheduler.reset_calls == []
+
+
+def test_schedule_edit_survives_restart(client, cfg, store):
+    resp = client.post(
+        f"/api/units/{UNIT_ID}/schedule", json={"schedule.mode": "heat"}
+    )
+    assert resp.status_code == 200
+    fresh = Registry(cfg, store)
+    assert fresh.get(UNIT_ID).effective_schedule().mode == "heat"
+
+
+def test_schedule_unknown_unit_404(client):
+    resp = client.post("/api/units/nope/schedule", json={"schedule.mode": "heat"})
+    assert resp.status_code == 404
+
+
+# --- suspend ------------------------------------------------------------
+
+
+def test_suspend_future_default_turn_off(client, registry, verifier, clock):
+    until = clock.now() + timedelta(days=1)
+    resp = client.post(
+        f"/api/units/{UNIT_ID}/suspend", json={"until": until.isoformat()}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+    assert unit(registry).suspension(clock.now()) == until
+    assert (UNIT_ID, {"mode": "off"}) in verifier.sent
+
+
+def test_suspend_turn_off_now_false(client, registry, verifier, clock):
+    until = clock.now() + timedelta(days=1)
+    resp = client.post(
+        f"/api/units/{UNIT_ID}/suspend",
+        json={"until": until.isoformat(), "turn_off_now": False},
+    )
+    assert resp.status_code == 200
+    assert unit(registry).suspension(clock.now()) == until
+    assert verifier.sent == []
+
+
+def test_suspend_past_until_422(client, verifier, clock):
+    until = clock.now() - timedelta(days=1)
+    resp = client.post(
+        f"/api/units/{UNIT_ID}/suspend", json={"until": until.isoformat()}
+    )
+    assert resp.status_code == 422
+    assert verifier.sent == []
+
+
+def test_suspend_garbage_until_422(client, verifier):
+    resp = client.post(
+        f"/api/units/{UNIT_ID}/suspend", json={"until": "not-a-date"}
+    )
+    assert resp.status_code == 422
+    assert verifier.sent == []
+
+
+def test_suspend_missing_until_422(client):
+    resp = client.post(f"/api/units/{UNIT_ID}/suspend", json={})
+    assert resp.status_code == 422
+
+
+def test_suspend_naive_until_treated_as_cfg_timezone(client, registry, clock, cfg):
+    # clock.now() is 2026-08-25 19:00 UTC == 12:00 PDT. A naive "13:00" local
+    # time (America/Los_Angeles, PDT = UTC-7) should become 20:00 UTC.
+    naive_local = datetime(2026, 8, 25, 13, 0)
+    resp = client.post(
+        f"/api/units/{UNIT_ID}/suspend",
+        json={"until": naive_local.isoformat(), "turn_off_now": False},
+    )
+    assert resp.status_code == 200
+    expected_utc = naive_local.replace(tzinfo=cfg.timezone).astimezone(timezone.utc)
+    assert unit(registry).suspension(clock.now()) == expected_utc
+
+
+def test_suspend_delete_cancels(client, registry, clock):
+    until = clock.now() + timedelta(days=1)
+    client.post(
+        f"/api/units/{UNIT_ID}/suspend",
+        json={"until": until.isoformat(), "turn_off_now": False},
+    )
+    resp = client.delete(f"/api/units/{UNIT_ID}/suspend")
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+    assert unit(registry).suspension(clock.now()) is None
+
+
+def test_suspend_unknown_unit_404(client, clock):
+    until = clock.now() + timedelta(days=1)
+    resp = client.post(
+        "/api/units/nope/suspend", json={"until": until.isoformat()}
+    )
+    assert resp.status_code == 404
+
+
+def test_suspend_delete_unknown_unit_404(client):
+    resp = client.delete("/api/units/nope/suspend")
+    assert resp.status_code == 404

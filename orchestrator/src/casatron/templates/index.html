@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Casatron</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #12151a;
+    --card-bg: #1c2129;
+    --card-border: #2c333d;
+    --text: #e8ebef;
+    --muted: #8b95a3;
+    --accent: #4f9dff;
+    --accent-text: #06101f;
+    --danger: #ff6b6b;
+    --warn: #ffb020;
+    --ok: #35c46a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0.75rem;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 1.4;
+  }
+  h1 {
+    font-size: 1.1rem;
+    margin: 0.25rem 0 0.75rem;
+    color: var(--muted);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 1rem;
+    margin-bottom: 1rem;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.5rem;
+  }
+  .row:last-child { margin-bottom: 0; }
+  .name-input {
+    font-size: 1.15rem;
+    font-weight: 600;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text);
+    border-radius: 8px;
+    padding: 0.25rem 0.4rem;
+    flex: 1;
+    min-width: 8rem;
+  }
+  .name-input:focus { border-color: var(--accent); outline: none; background: var(--bg); }
+  .temp { font-size: 1.75rem; font-weight: 700; }
+  .stale { color: var(--warn); font-size: 0.85rem; font-weight: 600; }
+  .muted { color: var(--muted); font-size: 0.85rem; }
+  .flag {
+    display: inline-block;
+    font-size: 0.75rem;
+    font-weight: 700;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .flag.online { background: rgba(53,196,106,0.15); color: var(--ok); }
+  .flag.offline { background: rgba(255,107,107,0.15); color: var(--danger); }
+  .flag.unconfirmed { background: rgba(255,176,32,0.18); color: var(--warn); }
+  .flag.suspended { background: rgba(255,176,32,0.18); color: var(--warn); }
+  hr.sep { border: none; border-top: 1px solid var(--card-border); margin: 0.75rem 0; }
+  .btn-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.4rem;
+    margin-bottom: 0.5rem;
+  }
+  button, select, input {
+    font-size: 1rem;
+    font-family: inherit;
+  }
+  .btn {
+    background: var(--card-border);
+    color: var(--text);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    padding: 0.65rem 0.5rem;
+    cursor: pointer;
+    min-height: 2.75rem;
+  }
+  .btn.active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 700; }
+  .btn.power-off.active { background: var(--danger); border-color: var(--danger); color: #200; }
+  .btn.wide { grid-column: span 3; }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    flex: 1;
+    min-width: 6.5rem;
+  }
+  .field label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.02em; }
+  .field input, .field select {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    padding: 0.5rem;
+  }
+  .apply-btn {
+    background: var(--accent);
+    color: var(--accent-text);
+    border: none;
+    border-radius: 8px;
+    padding: 0.7rem;
+    font-weight: 700;
+    cursor: pointer;
+    width: 100%;
+    margin-top: 0.5rem;
+    min-height: 2.75rem;
+  }
+  .section-title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--muted);
+    margin: 0 0 0.5rem;
+  }
+  .checkbox-row { display: flex; align-items: center; gap: 0.5rem; }
+  .checkbox-row input[type=checkbox] { width: 1.2rem; height: 1.2rem; }
+  .preset-row { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0.5rem 0; }
+  .preset-row .btn { flex: 1; min-width: 5.5rem; }
+  #toast {
+    position: fixed;
+    bottom: 1rem;
+    left: 1rem;
+    right: 1rem;
+    background: var(--danger);
+    color: #200;
+    padding: 0.75rem 1rem;
+    border-radius: 8px;
+    font-weight: 600;
+    display: none;
+    z-index: 100;
+  }
+</style>
+</head>
+<body>
+<h1>Casatron</h1>
+<div id="units"></div>
+<div id="toast"></div>
+
+<template id="unit-card-template">
+<div class="card" data-unit>
+  <div class="row">
+    <input class="name-input" data-field="name" spellcheck="false">
+    <span class="flag" data-field="availability"></span>
+    <span class="flag unconfirmed" data-field="unconfirmed-flag" hidden>UNCONFIRMED</span>
+  </div>
+  <div class="row">
+    <span class="temp" data-field="temp">--</span>
+    <span class="stale" data-field="stale" hidden>STALE</span>
+  </div>
+  <div class="row muted">
+    <span data-field="last-seen"></span>
+  </div>
+  <div class="row muted">
+    <span data-field="commanded-summary"></span>
+  </div>
+
+  <hr class="sep">
+
+  <div class="section-title">Power &amp; Mode</div>
+  <div class="btn-grid" data-field="mode-buttons">
+    <button class="btn power-off wide" data-mode="off">Off</button>
+    <button class="btn" data-mode="cool">Cool</button>
+    <button class="btn" data-mode="heat">Heat</button>
+    <button class="btn" data-mode="fan_only">Fan</button>
+    <button class="btn" data-mode="dry">Dry</button>
+    <button class="btn" data-mode="auto">Auto</button>
+  </div>
+
+  <div class="row">
+    <div class="field">
+      <label>Setpoint (&deg;C)</label>
+      <input type="number" data-field="target_c" min="16" max="30" step="0.5">
+    </div>
+    <div class="field">
+      <label>Fan</label>
+      <select data-field="fan">
+        <option value="auto">Auto</option>
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Swing</label>
+      <select data-field="swing">
+        <option value="off">Off</option>
+        <option value="vertical">Vertical</option>
+        <option value="horizontal">Horizontal</option>
+        <option value="both">Both</option>
+      </select>
+    </div>
+  </div>
+  <button class="apply-btn" data-action="apply">Apply</button>
+
+  <hr class="sep">
+
+  <div class="section-title">Schedule</div>
+  <div class="row muted" data-field="schedule-summary"></div>
+  <div class="row">
+    <div class="field">
+      <label>On time</label>
+      <input type="time" data-field="sched-on_time">
+    </div>
+    <div class="field">
+      <label>Off time</label>
+      <input type="time" data-field="sched-off_time">
+    </div>
+  </div>
+  <div class="row">
+    <div class="field">
+      <label>Mode</label>
+      <select data-field="sched-mode">
+        <option value="cool">Cool</option>
+        <option value="heat">Heat</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Setpoint (&deg;C)</label>
+      <input type="number" data-field="sched-setpoint_c" min="16" max="30" step="0.5">
+    </div>
+    <div class="field">
+      <label>Fan</label>
+      <select data-field="sched-fan">
+        <option value="auto">Auto</option>
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+      </select>
+    </div>
+  </div>
+  <div class="row">
+    <label class="checkbox-row">
+      <input type="checkbox" data-field="sched-enabled">
+      Schedule enabled
+    </label>
+  </div>
+  <div class="row">
+    <label class="checkbox-row">
+      <input type="checkbox" data-field="sched-gate_enabled">
+      Only if room temp beyond
+    </label>
+    <div class="field">
+      <input type="number" data-field="sched-gate_above_c" min="10" max="40" step="0.5">
+    </div>
+  </div>
+  <button class="apply-btn" data-action="save-schedule">Save Schedule</button>
+
+  <hr class="sep">
+
+  <div class="section-title">Suspend</div>
+  <div class="row muted" data-field="suspend-summary" hidden></div>
+  <button class="btn wide" data-action="cancel-suspend" hidden data-field="cancel-suspend-btn">Cancel Suspension</button>
+  <div class="row">
+    <div class="field">
+      <label>Until</label>
+      <input type="datetime-local" data-field="suspend-until">
+    </div>
+  </div>
+  <div class="preset-row">
+    <button class="btn" data-preset="24h">+24h</button>
+    <button class="btn" data-preset="48h">+48h</button>
+    <button class="btn" data-preset="sunday">Sun 15:00</button>
+  </div>
+  <div class="row">
+    <label class="checkbox-row">
+      <input type="checkbox" data-field="suspend-turn_off_now" checked>
+      Also turn off now
+    </label>
+  </div>
+  <button class="apply-btn" data-action="suspend">Suspend</button>
+</div>
+</template>
+
+<script>
+"use strict";
+
+const unitsEl = document.getElementById("units");
+const toastEl = document.getElementById("toast");
+const cardTemplate = document.getElementById("unit-card-template");
+const cardsById = new Map();
+
+function showError(msg) {
+  alert(msg);
+}
+
+function fieldEl(card, name) {
+  return card.querySelector(`[data-field="${name}"]`);
+}
+
+function isEditing(el) {
+  return el === document.activeElement;
+}
+
+function pad(n) { return String(n).padStart(2, "0"); }
+
+// Convert an ISO datetime string (assumed to carry an offset, e.g. from the
+// API) into the value a <input type="datetime-local"> wants: local wall time
+// with no offset, "YYYY-MM-DDTHH:MM".
+function isoToLocalInputValue(iso) {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function buildCard(unitId) {
+  const node = cardTemplate.content.cloneNode(true);
+  const card = node.querySelector("[data-unit]");
+  card.dataset.unitId = unitId;
+  unitsEl.appendChild(card);
+  cardsById.set(unitId, card);
+
+  fieldEl(card, "name").addEventListener("change", (e) => {
+    postJson(`/api/units/${unitId}/name`, { name: e.target.value });
+  });
+
+  card.querySelectorAll("[data-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      postJson(`/api/units/${unitId}/command`, { mode: btn.dataset.mode });
+    });
+  });
+
+  card.querySelector('[data-action="apply"]').addEventListener("click", () => {
+    const target_c = parseFloat(fieldEl(card, "target_c").value);
+    const fan = fieldEl(card, "fan").value;
+    const swing = fieldEl(card, "swing").value;
+    const payload = {};
+    if (!Number.isNaN(target_c)) payload.target_c = target_c;
+    if (fan) payload.fan = fan;
+    if (swing) payload.swing = swing;
+    postJson(`/api/units/${unitId}/command`, payload);
+  });
+
+  card.querySelector('[data-action="save-schedule"]').addEventListener("click", () => {
+    const payload = {
+      "schedule.enabled": fieldEl(card, "sched-enabled").checked,
+      "schedule.on_time": fieldEl(card, "sched-on_time").value,
+      "schedule.off_time": fieldEl(card, "sched-off_time").value,
+      "schedule.mode": fieldEl(card, "sched-mode").value,
+      "schedule.setpoint_c": parseFloat(fieldEl(card, "sched-setpoint_c").value),
+      "schedule.fan": fieldEl(card, "sched-fan").value,
+      "schedule.temp_gate.enabled": fieldEl(card, "sched-gate_enabled").checked,
+      "schedule.temp_gate.above_c": parseFloat(fieldEl(card, "sched-gate_above_c").value),
+    };
+    postJson(`/api/units/${unitId}/schedule`, payload);
+  });
+
+  card.querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const until = presetUntil(btn.dataset.preset);
+      fieldEl(card, "suspend-until").value = isoToLocalInputValue(until.toISOString());
+    });
+  });
+
+  card.querySelector('[data-action="suspend"]').addEventListener("click", () => {
+    const raw = fieldEl(card, "suspend-until").value;
+    if (!raw) {
+      showError("Pick a date/time to suspend until.");
+      return;
+    }
+    const turnOffNow = fieldEl(card, "suspend-turn_off_now").checked;
+    postJson(`/api/units/${unitId}/suspend`, { until: raw, turn_off_now: turnOffNow });
+  });
+
+  card.querySelector('[data-action="cancel-suspend"]').addEventListener("click", () => {
+    deleteJson(`/api/units/${unitId}/suspend`);
+  });
+
+  return card;
+}
+
+function presetUntil(preset) {
+  const now = new Date();
+  if (preset === "24h") return new Date(now.getTime() + 24 * 3600 * 1000);
+  if (preset === "48h") return new Date(now.getTime() + 48 * 3600 * 1000);
+  if (preset === "sunday") {
+    const d = new Date(now);
+    const daysUntilSunday = (7 - d.getDay()) % 7 || 7;
+    d.setDate(d.getDate() + daysUntilSunday);
+    d.setHours(15, 0, 0, 0);
+    // If "next Sunday" computed as today (shouldn't happen since %7||7 skips
+    // today), or the 15:00 slot today already passed, this still lands on a
+    // future Sunday because we always add at least one day.
+    return d;
+  }
+  return now;
+}
+
+function updateCard(card, unit) {
+  if (!isEditing(fieldEl(card, "name"))) {
+    fieldEl(card, "name").value = unit.name;
+  }
+
+  const availEl = fieldEl(card, "availability");
+  availEl.textContent = unit.available ? "ONLINE" : "OFFLINE";
+  availEl.className = "flag " + (unit.available ? "online" : "offline");
+
+  fieldEl(card, "unconfirmed-flag").hidden = !unit.unconfirmed;
+
+  const tempEl = fieldEl(card, "temp");
+  const staleEl = fieldEl(card, "stale");
+  if (unit.temp) {
+    tempEl.textContent = unit.temp.value_c.toFixed(1) + "°C";
+    staleEl.hidden = !unit.temp.stale;
+  } else {
+    tempEl.textContent = "no reading";
+    staleEl.hidden = true;
+  }
+
+  fieldEl(card, "last-seen").textContent = unit.last_seen
+    ? "Last seen: " + new Date(unit.last_seen).toLocaleString()
+    : "Never seen";
+
+  const commanded = unit.last_commanded ? JSON.stringify(unit.last_commanded) : "none";
+  const confirmed = Object.keys(unit.state || {}).length ? JSON.stringify(unit.state) : "none";
+  fieldEl(card, "commanded-summary").textContent = `Commanded: ${commanded} | Confirmed: ${confirmed}`;
+
+  card.querySelectorAll("[data-mode]").forEach((btn) => {
+    const active = unit.state && unit.state.mode === btn.dataset.mode;
+    btn.classList.toggle("active", !!active);
+  });
+
+  if (!isEditing(fieldEl(card, "target_c")) && unit.state && unit.state.target_c !== undefined) {
+    fieldEl(card, "target_c").value = unit.state.target_c;
+  }
+  if (!isEditing(fieldEl(card, "fan")) && unit.state && unit.state.fan) {
+    fieldEl(card, "fan").value = unit.state.fan;
+  }
+  if (!isEditing(fieldEl(card, "swing")) && unit.state && unit.state.swing) {
+    fieldEl(card, "swing").value = unit.state.swing;
+  }
+
+  const sched = unit.schedule;
+  fieldEl(card, "schedule-summary").textContent =
+    `${sched.enabled ? "Enabled" : "Disabled"}: ${sched.on_time}→${sched.off_time} `
+    + `${sched.mode} @ ${sched.setpoint_c}°C, fan ${sched.fan}`
+    + (sched.temp_gate.enabled ? `, gate ${sched.temp_gate.above_c}°C` : "");
+
+  if (!isEditing(fieldEl(card, "sched-enabled"))) fieldEl(card, "sched-enabled").checked = sched.enabled;
+  if (!isEditing(fieldEl(card, "sched-on_time"))) fieldEl(card, "sched-on_time").value = sched.on_time;
+  if (!isEditing(fieldEl(card, "sched-off_time"))) fieldEl(card, "sched-off_time").value = sched.off_time;
+  if (!isEditing(fieldEl(card, "sched-mode"))) fieldEl(card, "sched-mode").value = sched.mode;
+  if (!isEditing(fieldEl(card, "sched-setpoint_c"))) fieldEl(card, "sched-setpoint_c").value = sched.setpoint_c;
+  if (!isEditing(fieldEl(card, "sched-fan"))) fieldEl(card, "sched-fan").value = sched.fan;
+  if (!isEditing(fieldEl(card, "sched-gate_enabled"))) fieldEl(card, "sched-gate_enabled").checked = sched.temp_gate.enabled;
+  if (!isEditing(fieldEl(card, "sched-gate_above_c"))) fieldEl(card, "sched-gate_above_c").value = sched.temp_gate.above_c;
+
+  const suspendSummary = fieldEl(card, "suspend-summary");
+  const cancelBtn = fieldEl(card, "cancel-suspend-btn");
+  if (unit.suspend_until) {
+    suspendSummary.hidden = false;
+    suspendSummary.textContent = "Suspended until " + new Date(unit.suspend_until).toLocaleString();
+    cancelBtn.hidden = false;
+  } else {
+    suspendSummary.hidden = true;
+    cancelBtn.hidden = true;
+  }
+}
+
+async function postJson(url, body) {
+  try {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      showError(data.detail || `Request failed (${resp.status})`);
+      return;
+    }
+    refresh();
+  } catch (err) {
+    showError(String(err));
+  }
+}
+
+async function deleteJson(url) {
+  try {
+    const resp = await fetch(url, { method: "DELETE" });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      showError(data.detail || `Request failed (${resp.status})`);
+      return;
+    }
+    refresh();
+  } catch (err) {
+    showError(String(err));
+  }
+}
+
+async function refresh() {
+  try {
+    const resp = await fetch("/api/state");
+    if (!resp.ok) {
+      showError(`Failed to load state (${resp.status})`);
+      return;
+    }
+    const data = await resp.json();
+    for (const unit of data.units) {
+      let card = cardsById.get(unit.id);
+      if (!card) card = buildCard(unit.id);
+      updateCard(card, unit);
+    }
+  } catch (err) {
+    showError(String(err));
+  }
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

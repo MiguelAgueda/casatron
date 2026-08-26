@@ -1,0 +1,216 @@
+"""FastAPI app serving the single mobile-first Casatron web UI.
+
+No app-level auth by design: the private network is the auth boundary.
+Request bodies are parsed as plain dicts (no pydantic models) so validation
+stays identical to the registry's own validation rules.
+
+``verifier`` and ``scheduler`` are duck-typed collaborators supplied by the
+caller (``casatron.verify.Verifier`` and ``casatron.scheduler.Scheduler`` in
+production, stub objects in tests):
+
+- verifier.send(unit, payload: dict) -> None
+- scheduler.reset_unit(unit_id: str) -> None
+
+This module must not import casatron.verify or casatron.scheduler.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.templating import Jinja2Templates
+
+from casatron.clock import Clock
+from casatron.config import (
+    Config,
+    ConfigError,
+    SETPOINT_MAX_C,
+    SETPOINT_MIN_C,
+    VALID_COMMAND_MODES,
+    VALID_FAN_MODES,
+    VALID_SWING_MODES,
+)
+from casatron.registry import Registry, Unit
+
+logger = logging.getLogger(__name__)
+
+TEMP_STALE_AFTER = timedelta(minutes=5)
+
+_TEMPLATES_DIR = Path(__file__).parent / "templates"
+
+
+def unit_json(unit: Unit, now: datetime) -> dict:
+    """Serialize a unit's full UI-facing state to a plain dict."""
+    temp: dict[str, Any] | None = None
+    if unit.temp is not None:
+        temp = {
+            "value_c": unit.temp.value_c,
+            "at": unit.temp.at.isoformat(),
+            "stale": (now - unit.temp.at) > TEMP_STALE_AFTER,
+        }
+    sched = unit.effective_schedule()
+    suspend_until = unit.suspension(now)
+    return {
+        "id": unit.id,
+        "name": unit.name,
+        "available": unit.available,
+        "last_seen": unit.last_seen.isoformat() if unit.last_seen else None,
+        "temp": temp,
+        "state": unit.state,
+        "last_commanded": unit.last_commanded,
+        "unconfirmed": unit.unconfirmed,
+        "suspend_until": suspend_until.isoformat() if suspend_until else None,
+        "schedule": {
+            "enabled": sched.enabled,
+            "on_time": sched.on_time.strftime("%H:%M"),
+            "off_time": sched.off_time.strftime("%H:%M"),
+            "mode": sched.mode,
+            "setpoint_c": sched.setpoint_c,
+            "fan": sched.fan,
+            "temp_gate": {
+                "enabled": sched.temp_gate.enabled,
+                "above_c": sched.temp_gate.above_c,
+            },
+        },
+    }
+
+
+def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, clock: Clock) -> FastAPI:
+    app = FastAPI()
+    templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+
+    def _unit_or_404(unit_id: str) -> Unit:
+        try:
+            return registry.get(unit_id)
+        except KeyError:
+            raise _NotFound(unit_id) from None
+
+    @app.exception_handler(_NotFound)
+    async def _not_found_handler(request: Request, exc: "_NotFound") -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": f"unknown unit {exc.unit_id!r}"})
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(request, "index.html", {})
+
+    @app.get("/api/state")
+    async def api_state() -> dict:
+        now = clock.now()
+        return {"now": now.isoformat(), "units": [unit_json(u, now) for u in registry.units]}
+
+    @app.post("/api/units/{unit_id}/command")
+    async def api_command(unit_id: str, request: Request) -> dict:
+        unit = _unit_or_404(unit_id)
+        body = await request.json()
+        if not isinstance(body, dict) or not body:
+            return _error(422, "command body must be a non-empty object")
+
+        payload: dict[str, Any] = {}
+
+        if "mode" in body:
+            mode = body["mode"]
+            if mode not in VALID_COMMAND_MODES:
+                return _error(422, f"mode must be one of {sorted(VALID_COMMAND_MODES)}")
+            payload["mode"] = mode
+
+        if "target_c" in body:
+            try:
+                target_c = float(body["target_c"])
+            except (TypeError, ValueError):
+                return _error(422, "target_c must be a number")
+            if not SETPOINT_MIN_C <= target_c <= SETPOINT_MAX_C:
+                return _error(422, f"target_c must be between {SETPOINT_MIN_C} and {SETPOINT_MAX_C}")
+            payload["target_c"] = target_c
+
+        if "fan" in body:
+            fan = body["fan"]
+            if fan not in VALID_FAN_MODES:
+                return _error(422, f"fan must be one of {sorted(VALID_FAN_MODES)}")
+            payload["fan"] = fan
+
+        if "swing" in body:
+            swing = body["swing"]
+            if swing not in VALID_SWING_MODES:
+                return _error(422, f"swing must be one of {sorted(VALID_SWING_MODES)}")
+            payload["swing"] = swing
+
+        if not payload:
+            return _error(422, "no valid command fields provided")
+
+        logger.info("command unit=%s payload=%s", unit_id, payload)
+        verifier.send(unit, payload)
+        return {"ok": True}
+
+    @app.post("/api/units/{unit_id}/name")
+    async def api_name(unit_id: str, request: Request) -> dict:
+        unit = _unit_or_404(unit_id)
+        body = await request.json()
+        name = body.get("name") if isinstance(body, dict) else None
+        if not isinstance(name, str):
+            return _error(422, "name must be a string")
+        try:
+            unit.set_name(name)
+        except ValueError as exc:
+            return _error(422, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/units/{unit_id}/schedule")
+    async def api_schedule(unit_id: str, request: Request) -> dict:
+        unit = _unit_or_404(unit_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _error(422, "schedule body must be an object")
+        try:
+            unit.update_schedule(body)
+        except (ValueError, ConfigError) as exc:
+            return _error(422, str(exc))
+        scheduler.reset_unit(unit_id)
+        return {"ok": True}
+
+    @app.post("/api/units/{unit_id}/suspend")
+    async def api_suspend(unit_id: str, request: Request) -> dict:
+        unit = _unit_or_404(unit_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _error(422, "suspend body must be an object")
+        raw_until = body.get("until")
+        if not isinstance(raw_until, str):
+            return _error(422, "until must be an ISO datetime string")
+        try:
+            until = datetime.fromisoformat(raw_until)
+        except ValueError:
+            return _error(422, f"invalid until datetime: {raw_until!r}")
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=cfg.timezone)
+        now = clock.now()
+        if until <= now:
+            return _error(422, "until must be strictly in the future")
+        turn_off_now = bool(body.get("turn_off_now", True))
+        unit.suspend_until(until)
+        if turn_off_now:
+            logger.info("suspend unit=%s until=%s turn_off_now=True", unit_id, until.isoformat())
+            verifier.send(unit, {"mode": "off"})
+        else:
+            logger.info("suspend unit=%s until=%s turn_off_now=False", unit_id, until.isoformat())
+        return {"ok": True}
+
+    @app.delete("/api/units/{unit_id}/suspend")
+    async def api_cancel_suspend(unit_id: str) -> dict:
+        unit = _unit_or_404(unit_id)
+        unit.cancel_suspension()
+        return {"ok": True}
+
+    return app
+
+
+class _NotFound(Exception):
+    def __init__(self, unit_id: str) -> None:
+        self.unit_id = unit_id
+
+
+def _error(status_code: int, detail: str) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"detail": detail})

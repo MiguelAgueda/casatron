@@ -1,0 +1,16 @@
+[Unit]
+Description=Casatron home-automation orchestrator
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust to your Pi user if not the default "pi".
+User=pi
+WorkingDirectory=/opt/casatron
+ExecStart=/opt/casatron/venv/bin/python -m casatron --config /etc/casatron/config.yaml
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

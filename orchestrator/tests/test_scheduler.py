@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+from datetime import datetime, time as dtime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from casatron.config import ScheduleConfig, TempGateConfig
+from casatron.registry import TempReading
+from casatron.scheduler import (
+    Scheduler,
+    evaluate_off,
+    evaluate_on,
+    in_off_period,
+    next_occurrence,
+)
+
+
+class RecorderVerifier:
+    """Local stub verifier: .send(unit, payload) and .tick(now), duck-typed."""
+
+    def __init__(self):
+        self.sent: list[tuple[str, dict]] = []
+        self.ticks: list[datetime] = []
+
+    def send(self, unit, payload):
+        self.sent.append((unit.id, dict(payload)))
+
+    def tick(self, now):
+        self.ticks.append(now)
+
+
+def unit(registry):
+    return registry.get("casita-1")
+
+
+# --------------------------------------------------------------------------
+# evaluate_on
+# --------------------------------------------------------------------------
+
+
+def test_on_fires_when_cool_gate_passes(registry, clock):
+    u = unit(registry)
+    now = clock.now()
+    u.temp = TempReading(25.1, now)
+    d = evaluate_on(u, now)
+    assert d.action == "fired"
+    assert d.payload == {"mode": "cool", "target_c": 22.0, "fan": "auto"}
+    assert "25.1" in d.reason
+    assert "24.5" in d.reason
+    assert "cool" in d.reason
+
+
+def test_on_skipped_when_cool_gate_fails(registry, clock):
+    u = unit(registry)
+    now = clock.now()
+    u.temp = TempReading(23.9, now)
+    d = evaluate_on(u, now)
+    assert d.action == "skipped"
+    assert "23.9" in d.reason
+    assert "24.5" in d.reason
+
+
+def test_on_heat_direction_inverts(registry, clock):
+    u = unit(registry)
+    u.update_schedule({"schedule.mode": "heat"})
+    now = clock.now()
+
+    u.temp = TempReading(23.9, now)
+    d_fire = evaluate_on(u, now)
+    assert d_fire.action == "fired"
+    assert d_fire.payload == {"mode": "heat", "target_c": 22.0, "fan": "auto"}
+
+    u.temp = TempReading(25.0, now)
+    d_skip = evaluate_on(u, now)
+    assert d_skip.action == "skipped"
+    assert "25.0" in d_skip.reason
+    assert "24.5" in d_skip.reason
+
+
+def test_on_gate_disabled_fires_without_temp(registry, clock):
+    u = unit(registry)
+    u.update_schedule({"schedule.temp_gate.enabled": False})
+    u.temp = None
+    now = clock.now()
+    d = evaluate_on(u, now)
+    assert d.action == "fired"
+    assert d.payload == {"mode": "cool", "target_c": 22.0, "fan": "auto"}
+    assert "disabled" in d.reason
+
+
+def test_on_temp_stale_fails(registry, clock):
+    u = unit(registry)
+    now = clock.now()
+    u.temp = TempReading(25.0, now - timedelta(minutes=14))
+    d = evaluate_on(u, now)
+    assert d.action == "failed"
+    assert "stale" in d.reason
+
+
+def test_on_temp_missing_fails(registry, clock):
+    u = unit(registry)
+    u.temp = None
+    d = evaluate_on(u, clock.now())
+    assert d.action == "failed"
+    assert "temperature" in d.reason
+
+
+def test_on_temp_just_within_max_age_is_not_stale(registry, clock):
+    u = unit(registry)
+    now = clock.now()
+    u.temp = TempReading(25.1, now - timedelta(minutes=9))
+    d = evaluate_on(u, now)
+    assert d.action == "fired"
+
+
+def test_suspension_skips_on_and_off_and_auto_resumes(registry, clock):
+    u = unit(registry)
+    now = clock.now()
+    until = now + timedelta(hours=1)
+    u.suspend_until(until)
+
+    d_on = evaluate_on(u, now)
+    assert d_on.action == "skipped"
+    assert "suspended" in d_on.reason
+
+    d_off = evaluate_off(u, now)
+    assert d_off.action == "skipped"
+    assert "suspended" in d_off.reason
+
+    later = until + timedelta(seconds=1)
+    u.temp = TempReading(25.1, later)
+    d_after = evaluate_on(u, later)
+    assert d_after.action == "fired"  # no explicit "resume" action needed
+
+
+def test_off_is_unconditional(registry, clock):
+    u = unit(registry)
+    u.temp = None
+    d = evaluate_off(u, clock.now())
+    assert d.action == "fired"
+    assert d.payload == {"mode": "off"}
+
+
+def test_off_skipped_when_disabled(registry, clock):
+    u = unit(registry)
+    u.update_schedule({"schedule.enabled": False})
+    d = evaluate_off(u, clock.now())
+    assert d.action == "skipped"
+    assert "disabled" in d.reason
+
+
+# --------------------------------------------------------------------------
+# next_occurrence
+# --------------------------------------------------------------------------
+
+
+def test_next_occurrence_same_day(cfg):
+    tz = cfg.timezone
+    now = datetime(2026, 8, 25, 19, 0, tzinfo=timezone.utc)  # 12:00 PDT
+    result = next_occurrence(dtime(22, 30), now, tz)
+    assert result == datetime(2026, 8, 25, 22, 30, tzinfo=tz)
+
+
+def test_next_occurrence_next_day(cfg):
+    tz = cfg.timezone
+    now = datetime(2026, 8, 26, 5, 0, tzinfo=timezone.utc)  # 22:00 PDT (past 22:30)
+    result = next_occurrence(dtime(22, 30), now, tz)
+    assert result == datetime(2026, 8, 26, 22, 30, tzinfo=tz)
+
+
+def test_next_occurrence_dst_spring_forward():
+    tz = ZoneInfo("America/Los_Angeles")
+    now_local = datetime(2026, 3, 7, 22, 0, tzinfo=tz)  # PST, evening before DST starts
+    now = now_local.astimezone(timezone.utc)
+    result = next_occurrence(dtime(22, 30), now, tz)
+    assert result.astimezone(tz) == datetime(2026, 3, 8, 22, 30, tzinfo=tz)
+    assert result.utcoffset() == timedelta(hours=-7)
+
+
+# --------------------------------------------------------------------------
+# in_off_period
+# --------------------------------------------------------------------------
+
+
+def _sched(on_time, off_time, mode="cool"):
+    return ScheduleConfig(
+        enabled=True,
+        on_time=on_time,
+        off_time=off_time,
+        mode=mode,
+        setpoint_c=22.0,
+        fan="auto",
+        temp_gate=TempGateConfig(enabled=False, above_c=0.0),
+    )
+
+
+def test_in_off_period_no_wrap():
+    tz = ZoneInfo("America/Los_Angeles")
+    sched = _sched(on_time=dtime(22, 30), off_time=dtime(7, 0))
+    assert in_off_period(sched, datetime(2026, 8, 26, 10, 0, tzinfo=tz), tz) is True
+    assert in_off_period(sched, datetime(2026, 8, 25, 23, 0, tzinfo=tz), tz) is False
+    assert in_off_period(sched, datetime(2026, 8, 26, 6, 0, tzinfo=tz), tz) is True
+    assert in_off_period(sched, datetime(2026, 8, 25, 22, 30, tzinfo=tz), tz) is False
+
+
+def test_in_off_period_wraps_midnight():
+    tz = ZoneInfo("America/Los_Angeles")
+    sched = _sched(on_time=dtime(7, 0), off_time=dtime(23, 0))
+    assert in_off_period(sched, datetime(2026, 8, 26, 23, 30, tzinfo=tz), tz) is True
+    assert in_off_period(sched, datetime(2026, 8, 26, 2, 0, tzinfo=tz), tz) is True
+    assert in_off_period(sched, datetime(2026, 8, 26, 12, 0, tzinfo=tz), tz) is False
+
+
+# --------------------------------------------------------------------------
+# Scheduler.tick
+# --------------------------------------------------------------------------
+
+
+def test_scheduler_tick_fires_on_exactly_once(registry, store, clock, cfg):
+    u = unit(registry)
+    verifier = RecorderVerifier()
+    sch = Scheduler(registry, verifier, store, clock, cfg.timezone)
+    sch.startup()
+
+    occurrence = sch._next[("casita-1", "on")]
+    u.temp = TempReading(25.1, occurrence)
+
+    sch.tick(occurrence)
+    assert verifier.sent == [("casita-1", {"mode": "cool", "target_c": 22.0, "fan": "auto"})]
+
+    sch.tick(occurrence)  # second tick, same "now" -> must not re-fire
+    assert verifier.sent == [("casita-1", {"mode": "cool", "target_c": 22.0, "fan": "auto"})]
+
+    # verifier.tick is driven every scheduler tick, outside the lock
+    assert verifier.ticks == [occurrence, occurrence]
+
+
+def test_scheduler_off_double_send_30s_apart(registry, store, clock, cfg):
+    verifier = RecorderVerifier()
+    sch = Scheduler(registry, verifier, store, clock, cfg.timezone)
+    sch.startup()
+
+    occurrence = sch._next[("casita-1", "off")]
+
+    sch.tick(occurrence)
+    assert verifier.sent == [("casita-1", {"mode": "off"})]
+
+    sch.tick(occurrence + timedelta(seconds=29))
+    assert len(verifier.sent) == 1  # not due yet
+
+    sch.tick(occurrence + timedelta(seconds=31))
+    assert verifier.sent == [
+        ("casita-1", {"mode": "off"}),
+        ("casita-1", {"mode": "off"}),
+    ]
+
+
+def test_reset_unit_recomputes_next(registry, store, clock, cfg):
+    u = unit(registry)
+    verifier = RecorderVerifier()
+    sch = Scheduler(registry, verifier, store, clock, cfg.timezone)
+    sch.startup()
+    old_on = sch._next[("casita-1", "on")]
+
+    u.update_schedule({"schedule.on_time": "20:00"})
+    sch.reset_unit("casita-1")
+
+    new_on = sch._next[("casita-1", "on")]
+    assert new_on != old_on
+    assert new_on.astimezone(cfg.timezone).time() == dtime(20, 0)
+
+
+# --------------------------------------------------------------------------
+# Scheduler.startup: missed-off rule
+# --------------------------------------------------------------------------
+
+
+def _in_off_period_now() -> datetime:
+    # 2026-08-26 15:00 UTC == 08:00 PDT, inside the fixture schedule's
+    # off period [07:00, 22:30).
+    return datetime(2026, 8, 26, 15, 0, tzinfo=timezone.utc)
+
+
+def _in_on_period_now() -> datetime:
+    # 2026-08-26 06:00 UTC == 2026-08-25 23:00 PDT, inside the on period.
+    return datetime(2026, 8, 26, 6, 0, tzinfo=timezone.utc)
+
+
+def test_startup_fires_missed_off(registry, store, clock, cfg):
+    store.set_last_mode("casita-1", "cool")
+    clock.set(_in_off_period_now())
+    verifier = RecorderVerifier()
+    sch = Scheduler(registry, verifier, store, clock, cfg.timezone)
+
+    sch.startup()
+
+    assert verifier.sent == [("casita-1", {"mode": "off"})]
+
+    sch.tick(clock.now() + timedelta(seconds=29))
+    assert len(verifier.sent) == 1
+
+    sch.tick(clock.now() + timedelta(seconds=31))
+    assert len(verifier.sent) == 2
+
+
+def test_startup_no_missed_off_when_last_mode_off(registry, store, clock, cfg):
+    store.set_last_mode("casita-1", "off")
+    clock.set(_in_off_period_now())
+    verifier = RecorderVerifier()
+    Scheduler(registry, verifier, store, clock, cfg.timezone).startup()
+    assert verifier.sent == []
+
+
+def test_startup_no_missed_off_when_last_mode_none(registry, store, clock, cfg):
+    clock.set(_in_off_period_now())
+    verifier = RecorderVerifier()
+    Scheduler(registry, verifier, store, clock, cfg.timezone).startup()
+    assert verifier.sent == []
+
+
+def test_startup_no_missed_off_when_not_in_off_period(registry, store, clock, cfg):
+    store.set_last_mode("casita-1", "cool")
+    clock.set(_in_on_period_now())
+    verifier = RecorderVerifier()
+    Scheduler(registry, verifier, store, clock, cfg.timezone).startup()
+    assert verifier.sent == []
+
+
+def test_startup_no_missed_off_when_suspended(registry, store, clock, cfg):
+    u = unit(registry)
+    store.set_last_mode("casita-1", "cool")
+    clock.set(_in_off_period_now())
+    u.suspend_until(clock.now() + timedelta(hours=1))
+    verifier = RecorderVerifier()
+    Scheduler(registry, verifier, store, clock, cfg.timezone).startup()
+    assert verifier.sent == []
+
+
+def test_startup_never_backfires_on(registry, store, clock, cfg):
+    u = unit(registry)
+    # Just after 22:30 PDT on 2026-08-25 -> 04:35 UTC on 2026-08-26, inside
+    # the on-period, so no missed off is fired either.
+    now = datetime(2026, 8, 26, 4, 35, tzinfo=timezone.utc)
+    clock.set(now)
+    store.set_last_mode("casita-1", "cool")
+    verifier = RecorderVerifier()
+    sch = Scheduler(registry, verifier, store, clock, cfg.timezone)
+
+    sch.startup()
+
+    assert verifier.sent == []  # no on ever back-fired, no off fired
+    next_on = sch._next[("casita-1", "on")]
+    assert next_on > now
+    assert next_on == next_occurrence(u.effective_schedule().on_time, now, cfg.timezone)
+    assert next_on == datetime(2026, 8, 26, 22, 30, tzinfo=cfg.timezone)

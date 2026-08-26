@@ -1,5 +1,175 @@
 # Casatron
 
-Homebrew home-automation orchestrator for ESPHome IR AC nodes ("casitas").
+Casatron is a homebrew home-automation orchestrator for IR-only Samsung wall AC units,
+controlled over WiFi by ESP32 nodes ("casitas") running ESPHome. It runs as a single
+Python service on a Pi, schedules and verifies IR commands over MQTT, and serves one
+mobile-friendly web page as its only control surface. It deliberately does not rebuild
+Home Assistant — no discovery, no dashboards, no continuous control loops.
 
-(Full README written in the infra wave — see docs/superpowers/plans/2026-08-25-casatron.md.)
+```
+ Phone / browser ───► Pi ("the Pi")
+                       ├─ Mosquitto (MQTT broker, localhost + LAN)
+                       ├─ Casatron (Python service, systemd)
+                       │   ├─ Web UI (single page, only control surface)
+                       │   ├─ Scheduler (tz-aware, one-shot evaluations)
+                       │   ├─ Suspend-until-date logic
+                       │   ├─ Command verify + retry
+                       │   └─ Heartbeat publisher (1/min)
+                                │ MQTT over LAN
+                       ┌────────▼─────────────────────────────┐
+                       │ casita node (ESP32-C6, ESPHome)      │
+                       │ climate entity + temp sensor + a     │
+                       │ dead-man's-switch watchdog. No UI,   │
+                       │ no schedule of its own.               │
+                       └────────┬─────────────────────────────┘
+                                │ IR (38kHz, line of sight)
+                          [ Samsung wall AC ]
+```
+
+## Design invariants
+
+1. **The orchestrator is the only brain.** Casitas hold no schedules and serve no UI.
+2. **Dead-man's switch on nodes.** No orchestrator heartbeat for 6h → the casita
+   transmits AC OFF once. This is the only autonomous behavior a casita has.
+3. **Scheduler is one-shot, not a thermostat.** Conditions are evaluated at trigger
+   time only — no continuous loop, no hysteresis, no overnight re-evaluation.
+4. **AC commands are absolute state**, not toggles. Sending OFF to an already-off
+   unit is safe and expected.
+5. **All persistent orchestrator state survives restarts** (suspensions especially).
+
+## Quickstart (laptop)
+
+```
+make venv         # creates orchestrator/.venv, pip installs -e "orchestrator[dev]"
+make test         # unit tests, no broker required
+```
+
+Then, in three terminals:
+
+```
+# terminal A — a local broker (any Mosquitto works; anonymous is fine for this)
+mosquitto -v
+
+# terminal B — a simulated casita node
+make fake-casita
+
+# terminal C — the orchestrator itself, against config.example.yaml
+make run-local
+```
+
+Open http://localhost:8080 — you should see the "Bedroom" unit from
+`orchestrator/config.example.yaml`, its simulated temperature drifting, and
+commands from the UI landing on `fake_casita`'s log lines within ~1s.
+
+## Testing
+
+- `make test` — pytest, no broker needed; covers scheduler gate logic (cool/heat
+  directions), suspend skip/resume/persistence, missed-off-on-startup, the
+  verify/retry state machine, and config+store merge. Time-dependent logic is
+  driven by an injected clock, never `sleep`.
+- `make integration` — spins up a throwaway anonymous Mosquitto on a high port,
+  runs `tests/test_integration.py` (which launches `fake_casita.py` itself)
+  through one full on-check → verify → off cycle on a compressed clock, then
+  tears the broker down.
+
+## MQTT contract
+
+Broker: Mosquitto on the Pi, username/password auth. ESPHome publishes under a
+per-device prefix equal to the device name; topic shapes are centralized in
+`orchestrator/src/casatron/mqtt.py` so a version drift is a one-line fix. See
+the spec (`docs/superpowers/specs/2026-08-25-casatron-spec.md`, §3) for the
+full topic table.
+
+The one command path Casatron uses is the atomic
+`<device>/climate/<object_id>/set` JSON topic — never the individual per-field
+`.../mode/command`, `.../target_temperature/command`, etc. Each individual
+ESPHome command topic triggers its own immediate IR transmission; sending a
+multi-field change as several publishes would mean several IR blasts with
+stale intermediate values, and a missed final blast could strand the AC in a
+mixed state. Casatron therefore sends every command — including plain on/off —
+as one JSON publish (`{"mode":"cool","target_c":22.0,"fan":"auto","swing":"off"}`,
+all fields optional) so the casita builds a single `ClimateCall` and transmits
+once. The individual command topics stay enabled on the node for manual
+`mosquitto_pub` debugging, but the orchestrator never publishes to them.
+
+## Config and the merge rule
+
+`config.yaml` (see `orchestrator/config.example.yaml`) defines defaults: MQTT
+connection, timezone, web bind address, and the unit registry with each unit's
+schedule. Runtime edits made from the UI — display names, schedule fields,
+suspensions — persist to the SQLite store at `db_path` as flat override keys
+and **win over the config file on restart**. The merge is intentionally
+simple: at startup, load the file, then apply any store overrides for a unit
+on top of it, key by key. There's no partial-merge logic for nested schedule
+objects beyond that — an override key like `schedule.setpoint_c` replaces just
+that field.
+
+## One-time Pi setup
+
+```
+sudo apt install mosquitto
+sudo cp deploy/mosquitto.conf /etc/mosquitto/conf.d/casatron.conf
+sudo mosquitto_passwd -c /etc/mosquitto/passwd casatron       # orchestrator's user
+sudo mosquitto_passwd /etc/mosquitto/passwd casita-1    # one per casita, if desired
+sudo systemctl restart mosquitto
+```
+
+## Deploying
+
+```
+make deploy PI_HOST=pi@raspberrypi.local
+```
+
+This runs `deploy/deploy.sh`, which: rsyncs `orchestrator/` and `deploy/` to
+`/opt/casatron` on the Pi (excluding venvs, caches, and `tests/`), creates
+`/opt/casatron/venv` if missing and installs casatron editable into it (so
+package-data templates resolve regardless of how it's installed), ensures
+`/var/log/casatron` and `/etc/casatron` exist, copies `config.example.yaml`
+to `/etc/casatron/config.yaml` **only if that file doesn't already exist**
+(it never overwrites a live config), installs/refreshes the systemd unit, and
+restarts the service — printing `systemctl status` and the last 20 journal
+lines as a smoke check. It's idempotent; re-run it any time.
+
+After the first deploy, edit `/etc/casatron/config.yaml` on the Pi directly
+for schedule/unit changes that should ship as defaults (day-to-day tweaks
+belong in the UI instead, since those persist to SQLite already).
+
+## Firmware
+
+Per casita, under `firmware/<device-name>/`:
+
+```
+cp firmware/casita-1/secrets.example.yaml firmware/casita-1/secrets.yaml
+# edit secrets.yaml with real WiFi/MQTT/OTA credentials
+cd firmware/casita-1 && esphome config casita-1.yaml   # validate first
+make flash                                                          # or: esphome run casita-1.yaml
+```
+
+`secrets.yaml` is gitignored. The GPIO pins in `casita-1.yaml` (I²C SDA/SCL,
+IR transmitter, IR receiver) are placeholders with comments — set them to match
+the physical build before flashing.
+
+## Design choices
+
+Where the spec left a detail unspecified, the simplest option that preserves
+the invariants above was chosen:
+
+- **Templates live inside the package** (`orchestrator/src/casatron/templates/`,
+  declared as package-data) rather than at the repo top level, so the web UI's
+  templates resolve under any install mode (editable install, wheel, or
+  straight `pip install .` on the Pi).
+- **`clock.py`** is an injectable clock module (`Clock` protocol + `SystemClock`)
+  used by the scheduler, verifier, and heartbeat, so all time-dependent logic
+  is testable without `sleep`.
+- **Fan and swing option sets are hardcoded** to the expected `heatpumpir` sets
+  (`auto/low/medium/high` and `off/vertical/horizontal/both`) rather than
+  introspected from the entity at runtime — simpler, and the spec allows it.
+- **`db_path` and `log_file` are config keys**, not hardcoded paths — the example
+  config uses local paths for laptop use; the Pi's `/etc/casatron/config.yaml`
+  points them at `/opt/casatron/casatron.db` and `/var/log/casatron/casatron.log`.
+- **A missed "off" job does not fire when the unit's last known mode was never
+  recorded** (e.g., first boot, or the store was wiped) — conservative, since
+  firing OFF confidently requires knowing the unit wasn't already off.
+- **FastAPI/uvicorn/pydantic wheels on the Pi's armv7 Python** come from
+  piwheels, which is preconfigured as an extra index on Raspberry Pi OS — no
+  native compilation needed, keeping first deploy fast on a Pi 3.

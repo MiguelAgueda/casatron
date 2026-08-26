@@ -1,0 +1,191 @@
+"""MQTT broker client and topic helpers.
+
+This module is the single source of truth for every ESPHome MQTT topic
+shape Casatron speaks. ESPHome's standard MQTT climate/sensor layout can
+drift slightly between releases (naming of the birth/LWT topic, per-field
+climate command/state topics, etc.) — the shapes here should be
+re-verified against the current ESPHome docs on any ESPHome upgrade.
+Because every topic string is constructed in exactly one place (this
+module), a shape drift is a one-line fix instead of a codebase-wide
+search-and-replace.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from typing import Callable
+
+import paho.mqtt.client as paho
+
+from casatron.config import MqttConfig
+from casatron.registry import Registry, TempReading
+
+logger = logging.getLogger(__name__)
+
+HEARTBEAT_TOPIC = "casatron/heartbeat"
+
+# Maps the payload field names used in the atomic climate "set" command
+# (and in Unit.state / verifier.on_state) to the ESPHome climate state
+# topic segment that reports the confirmed value for that field.
+FIELD_STATE_TOPIC = {
+    "mode": "mode",
+    "target_c": "target_temperature",
+    "fan": "fan_mode",
+    "swing": "swing_mode",
+}
+
+
+def status_topic(device: str) -> str:
+    """LWT / availability topic: payload is 'online' or 'offline'."""
+    return f"{device}/status"
+
+
+def sensor_state_topic(device: str, object_id: str) -> str:
+    """Sensor state topic: payload is a float string, e.g. room temp in C."""
+    return f"{device}/sensor/{object_id}/state"
+
+
+def climate_set_topic(device: str, object_id: str) -> str:
+    """Atomic climate command topic: the ONLY command path Casatron uses.
+
+    Payload is JSON, e.g. {"mode": "cool", "target_c": 22.0, "fan": "auto"}.
+    """
+    return f"{device}/climate/{object_id}/set"
+
+
+def climate_state_topic(device: str, object_id: str, field: str) -> str:
+    """Confirmed-state topic for one climate field (mode/target_c/fan/swing)."""
+    return f"{device}/climate/{object_id}/{FIELD_STATE_TOPIC[field]}/state"
+
+
+Handler = Callable[[str, str], None]
+
+
+class MqttClient:
+    """Threaded paho-mqtt wrapper: connect, subscribe with topic filters,
+    publish (always QoS 1), and dispatch incoming messages to handlers.
+    """
+
+    def __init__(self, cfg: MqttConfig, client_id: str = "casatron"):
+        self._cfg = cfg
+        self._handlers: list[tuple[str, Handler]] = []
+        self._connected = threading.Event()
+        self._client = paho.Client(
+            callback_api_version=paho.CallbackAPIVersion.VERSION2,
+            client_id=client_id,
+        )
+        if cfg.username:
+            self._client.username_pw_set(cfg.username, cfg.password)
+        self._client.on_connect = self._on_connect
+        self._client.on_disconnect = self._on_disconnect
+        self._client.on_message = self._on_message
+
+    def connect(self, timeout: float = 30.0) -> None:
+        self._client.connect(self._cfg.host, self._cfg.port)
+        self._client.loop_start()
+        if not self._connected.wait(timeout):
+            raise TimeoutError(
+                f"timed out connecting to MQTT broker at {self._cfg.host}:{self._cfg.port}"
+            )
+
+    def subscribe(self, topic_filter: str, handler: Handler) -> None:
+        self._handlers.append((topic_filter, handler))
+        if self._connected.is_set():
+            self._client.subscribe(topic_filter, qos=1)
+
+    def publish(self, topic: str, payload: str, retain: bool = False) -> None:
+        self._client.publish(topic, payload, qos=1, retain=retain)
+
+    def publish_json(self, topic: str, payload: dict) -> None:
+        self.publish(topic, json.dumps(payload))
+
+    def stop(self) -> None:
+        self._client.loop_stop()
+        self._client.disconnect()
+
+    def dispatch(self, topic: str, payload: str) -> None:
+        """Route an incoming (topic, payload) to every handler whose
+        registered filter matches. Public so tests can drive it directly
+        without a broker. A handler that raises is logged and does not
+        prevent other handlers from running.
+        """
+        for topic_filter, handler in self._handlers:
+            if paho.topic_matches_sub(topic_filter, topic):
+                try:
+                    handler(topic, payload)
+                except Exception:
+                    logger.exception(
+                        "handler for filter %r raised while handling topic %r", topic_filter, topic
+                    )
+
+    # -- paho callbacks (CallbackAPIVersion.VERSION2 signatures) --------
+
+    def _on_connect(self, client, userdata, connect_flags, reason_code, properties) -> None:
+        if reason_code != 0:
+            logger.warning("MQTT connect failed: %s", reason_code)
+            return
+        logger.info("MQTT connected to %s:%s", self._cfg.host, self._cfg.port)
+        for topic_filter, _handler in self._handlers:
+            client.subscribe(topic_filter, qos=1)
+        self._connected.set()
+
+    def _on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties) -> None:
+        logger.warning("MQTT disconnected: %s", reason_code)
+        self._connected.clear()
+
+    def _on_message(self, client, userdata, message) -> None:
+        payload = message.payload.decode("utf-8", errors="replace")
+        self.dispatch(message.topic, payload)
+
+
+def bind_units(client: MqttClient, registry: Registry, verifier, clock) -> None:
+    """Subscribe every unit's status/sensor/climate-state topics and route
+    incoming state into the unit's runtime attributes and into the
+    (duck-typed) verifier.
+
+    `verifier` need only provide `.on_state(unit_id, field, value_str)` —
+    this module does not import casatron.verify.
+    """
+    for unit in registry.units:
+        device = unit.cfg.id
+
+        def on_status(topic: str, payload: str, unit=unit) -> None:
+            unit.available = payload == "online"
+            unit.last_seen = clock.now()
+            logger.info("unit %s status -> %s", unit.id, payload)
+
+        client.subscribe(status_topic(device), on_status)
+
+        def on_temp(topic: str, payload: str, unit=unit) -> None:
+            try:
+                value = float(payload)
+            except ValueError:
+                logger.warning("unit %s: unparseable temperature payload %r", unit.id, payload)
+                return
+            unit.temp = TempReading(value, clock.now())
+            unit.last_seen = clock.now()
+
+        client.subscribe(sensor_state_topic(device, unit.cfg.temp_sensor_object_id), on_temp)
+
+        for field in FIELD_STATE_TOPIC:
+
+            def on_field_state(topic: str, payload: str, unit=unit, field=field) -> None:
+                unit.last_seen = clock.now()
+                if field == "target_c":
+                    try:
+                        unit.state[field] = float(payload)
+                    except ValueError:
+                        logger.warning(
+                            "unit %s: unparseable %s payload %r", unit.id, field, payload
+                        )
+                else:
+                    unit.state[field] = payload
+                    if field == "mode":
+                        unit.persist_last_mode(payload)
+                # Always feed the verifier the raw string, parseable or not.
+                verifier.on_state(unit.id, field, payload)
+
+            client.subscribe(
+                climate_state_topic(device, unit.cfg.climate_object_id, field), on_field_state
+            )

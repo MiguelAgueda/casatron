@@ -1,0 +1,165 @@
+"""Command verification: publish an atomic AC set, then confirm every field lands
+on its state topic within a timeout; retry the publish once; give up and flag the
+unit unconfirmed (spec section 4, "Command verification").
+
+``Verifier.send`` is the single entry point for every AC command in the system —
+both the scheduler and the web UI call it. Nothing else is allowed to publish an
+atomic set directly, because this is where the confirm/retry bookkeeping (and the
+"already in commanded state" pruning that makes a redundant off-resend a no-op)
+lives.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Callable
+
+from casatron.clock import Clock
+from casatron.registry import Registry, Unit
+
+logger = logging.getLogger(__name__)
+
+CONFIRM_TIMEOUT = timedelta(seconds=10)
+TARGET_C_TOLERANCE = 0.25
+
+# Performs the actual atomic-set MQTT publish for `unit` with the given payload.
+PublishFn = Callable[[Unit, dict], None]
+
+
+def _matches(field_name: str, expected: str, actual: str) -> bool:
+    """Compare a state-topic value against the expected command value.
+
+    target_c compares numerically within TARGET_C_TOLERANCE (state arrives as a
+    string like "22.0"); an unparseable value is simply "no match", never a crash.
+    Everything else compares as plain strings.
+    """
+    if field_name == "target_c":
+        try:
+            return abs(float(expected) - float(actual)) <= TARGET_C_TOLERANCE
+        except ValueError:
+            return False
+    return expected == actual
+
+
+@dataclass
+class _Pending:
+    unit_id: str
+    payload: dict
+    awaiting: dict[str, str]
+    deadline: datetime | None
+    attempt: int = 1
+
+
+class Verifier:
+    def __init__(self, registry: Registry, publish_fn: PublishFn, clock: Clock) -> None:
+        self._registry = registry
+        self._publish_fn = publish_fn
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._pending: dict[str, _Pending] = {}
+
+    def send(self, unit: Unit, payload: dict) -> None:
+        """Publish an atomic set and start (or replace) confirmation tracking."""
+        payload = dict(payload)
+        unit.last_commanded = dict(payload)
+        if "mode" in payload:
+            unit.persist_last_mode(payload["mode"])
+
+        awaiting: dict[str, str] = {}
+        for name, expected in payload.items():
+            expected_str = str(expected)
+            current = unit.state.get(name)
+            if current is None or not _matches(name, expected_str, str(current)):
+                awaiting[name] = expected_str
+
+        if not awaiting:
+            # Already in the commanded state per our confirmed mirror. Still
+            # publish (an absolute-state IR resend is deliberate — spec
+            # invariant 4) but there is nothing left to wait for.
+            with self._lock:
+                self._pending.pop(unit.id, None)
+            unit.unconfirmed = False
+            logger.info(
+                "unit=%s already in commanded state %s; resending as a no-op confirm",
+                unit.id, payload,
+            )
+        else:
+            pending = _Pending(
+                unit_id=unit.id,
+                payload=payload,
+                awaiting=awaiting,
+                deadline=self._clock.now() + CONFIRM_TIMEOUT,
+            )
+            # Register before publishing so we can't race a fast echo.
+            with self._lock:
+                self._pending[unit.id] = pending
+            logger.info(
+                "unit=%s sent %s, awaiting confirmation of %s",
+                unit.id, payload, sorted(awaiting),
+            )
+
+        self._publish_fn(unit, payload)
+
+    def on_state(self, unit_id: str, field: str, value: str) -> None:
+        """Handle an incoming state-topic value for one field of one unit."""
+        with self._lock:
+            pending = self._pending.get(unit_id)
+            if pending is None or field not in pending.awaiting:
+                return
+            if not _matches(field, pending.awaiting[field], value):
+                return
+            del pending.awaiting[field]
+            if pending.awaiting:
+                return
+            del self._pending[unit_id]
+            attempt = pending.attempt
+            payload = pending.payload
+
+        unit = self._registry.get(unit_id)
+        unit.unconfirmed = False
+        logger.info(
+            "unit=%s confirmed on attempt %d: %s", unit_id, attempt, payload,
+        )
+
+    def tick(self, now: datetime) -> None:
+        """Retry or give up on any pending command past its deadline."""
+        with self._lock:
+            due = [
+                p for p in self._pending.values()
+                if p.deadline is not None and now >= p.deadline
+            ]
+        for pending in due:
+            self._handle_expired(pending, now)
+
+    def _handle_expired(self, pending: _Pending, now: datetime) -> None:
+        unit = self._registry.get(pending.unit_id)
+        with self._lock:
+            current = self._pending.get(pending.unit_id)
+            # Guard against a concurrent on_state()/send() having already
+            # resolved or replaced this pending entry.
+            if current is not pending or pending.deadline is None or now < pending.deadline:
+                return
+            missing = sorted(pending.awaiting)
+            retry = pending.attempt == 1
+            if retry:
+                pending.attempt = 2
+                pending.deadline = now + CONFIRM_TIMEOUT
+            else:
+                # Keep the pending (with awaiting intact) so a late matching
+                # state can still clear unconfirmed via on_state(), but never
+                # schedule another retry: deadline=None is terminal.
+                pending.deadline = None
+
+        if retry:
+            logger.info(
+                "unit=%s not confirmed within %ss, retrying missing fields %s (attempt %d)",
+                pending.unit_id, CONFIRM_TIMEOUT.total_seconds(), missing, pending.attempt,
+            )
+            self._publish_fn(unit, pending.payload)
+        else:
+            logger.warning(
+                "unit=%s UNCONFIRMED after retry, missing fields %s", pending.unit_id, missing,
+            )
+            unit.unconfirmed = True
