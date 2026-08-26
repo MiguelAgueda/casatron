@@ -2,536 +2,730 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Casatron</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171c23'/%3E%3Ctext x='16' y='23' font-size='18' text-anchor='middle'%3E%E2%9D%84%EF%B8%8F%3C/text%3E%3C/svg%3E">
 <style>
+  /* Nightstand thermostat: warm blue-black, one glowing state halo.
+     All temperatures shown in °F; the API underneath speaks °C. */
   :root {
-    color-scheme: light dark;
-    --bg: #12151a;
-    --card-bg: #1c2129;
-    --card-border: #2c333d;
-    --text: #e8ebef;
-    --muted: #8b95a3;
-    --accent: #4f9dff;
-    --accent-text: #06101f;
-    --danger: #ff6b6b;
-    --warn: #ffb020;
-    --ok: #35c46a;
+    color-scheme: dark;
+    --bg: #0e1116;
+    --card: #171c23;
+    --inset: #10141a;
+    --line: #262e38;
+    --text: #e9edf2;
+    --muted: #8792a0;
+    --faint: #5b6572;
+    --warn: #ffb84f;
+    --danger: #ff7a76;
+    --ok: #58c986;
   }
   * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
   body {
     margin: 0;
-    padding: 0.75rem;
+    padding: 0 0 3rem;
     background: var(--bg);
     color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    font-size: 16px;
-    line-height: 1.4;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    font-size: 15px;
+    line-height: 1.45;
   }
-  h1 {
-    font-size: 1.1rem;
-    margin: 0.25rem 0 0.75rem;
-    color: var(--muted);
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    text-transform: uppercase;
-  }
-  .card {
-    background: var(--card-bg);
-    border: 1px solid var(--card-border);
-    border-radius: 12px;
-    padding: 1rem;
-    margin-bottom: 1rem;
-  }
-  .row {
+  .top {
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin-bottom: 0.5rem;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 1.1rem 1.25rem 0.4rem;
+    max-width: 30rem;
+    margin: 0 auto;
   }
-  .row:last-child { margin-bottom: 0; }
-  .name-input {
-    font-size: 1.15rem;
-    font-weight: 600;
+  .top h1 {
+    margin: 0;
+    font-size: 0.8rem;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .top time { font-size: 0.8rem; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+  main { max-width: 30rem; margin: 0 auto; padding: 0 0.9rem; }
+
+  .unit {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 1.1rem 1.1rem 0.6rem;
+    margin-top: 0.9rem;
+    overflow: hidden;
+  }
+
+  /* -- header ---------------------------------------------------------- */
+  .unit-head { display: flex; align-items: center; gap: 0.6rem; }
+  .name {
+    flex: 1;
+    min-width: 6rem;
+    font-size: 1.05rem;
+    font-weight: 650;
+    color: var(--text);
     background: transparent;
     border: 1px solid transparent;
-    color: var(--text);
     border-radius: 8px;
-    padding: 0.25rem 0.4rem;
-    flex: 1;
-    min-width: 8rem;
+    padding: 0.2rem 0.35rem;
+    margin-left: -0.35rem;
   }
-  .name-input:focus { border-color: var(--accent); outline: none; background: var(--bg); }
-  .temp { font-size: 1.75rem; font-weight: 700; }
-  .stale { color: var(--warn); font-size: 0.85rem; font-weight: 600; }
-  .muted { color: var(--muted); font-size: 0.85rem; }
-  .flag {
+  .name:hover { border-color: var(--line); }
+  .name:focus { border-color: var(--faint); outline: none; background: var(--inset); }
+  .status { display: flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; color: var(--muted); white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 6px rgba(88,201,134,0.7); }
+  .dot.off { background: var(--danger); }
+
+  /* -- hero: room temp + state halo ------------------------------------ */
+  .hero {
+    position: relative;
+    text-align: center;
+    padding: 1.6rem 0 1.1rem;
+  }
+  .halo {
+    position: absolute;
+    inset: -30% -15%;
+    pointer-events: none;
+    transition: background 1.2s ease;
+  }
+  @keyframes breathe {
+    0%, 100% { opacity: 0.45; }
+    50%      { opacity: 1; }
+  }
+  .halo.pulse { animation: breathe 1.8s ease-in-out infinite; }
+  .hero-temp {
+    position: relative;
+    font-size: 4.4rem;
+    font-weight: 200;
+    letter-spacing: -0.02em;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero-temp .deg { font-size: 1.6rem; font-weight: 400; color: var(--muted); vertical-align: 0.55em; margin-left: 0.1rem; }
+  .hero-sub { position: relative; margin-top: 0.35rem; font-size: 0.78rem; color: var(--faint); }
+  .hero-sub.stale { color: var(--warn); }
+  .action-line {
+    position: relative;
+    margin-top: 0.8rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .action-line .swatch {
     display: inline-block;
-    font-size: 0.75rem;
-    font-weight: 700;
-    padding: 0.15rem 0.5rem;
+    width: 9px; height: 9px;
+    border-radius: 50%;
+    margin-right: 0.45rem;
+    background: var(--faint);
+    vertical-align: 1px;
+  }
+  .badges { position: relative; margin-top: 0.55rem; display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: center; }
+  .badge {
+    font-size: 0.72rem;
+    font-weight: 650;
+    padding: 0.22rem 0.6rem;
     border-radius: 999px;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
+    background: rgba(255,184,79,0.14);
+    color: var(--warn);
   }
-  .flag.online { background: rgba(53,196,106,0.15); color: var(--ok); }
-  .flag.offline { background: rgba(255,107,107,0.15); color: var(--danger); }
-  .flag.unconfirmed { background: rgba(255,176,32,0.18); color: var(--warn); }
-  .flag.suspended { background: rgba(255,176,32,0.18); color: var(--warn); }
-  hr.sep { border: none; border-top: 1px solid var(--card-border); margin: 0.75rem 0; }
-  .btn-grid {
+  .badge.offline { background: rgba(255,122,118,0.13); color: var(--danger); }
+
+  /* -- mode chips ------------------------------------------------------- */
+  .modes {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     gap: 0.4rem;
-    margin-bottom: 0.5rem;
+    margin-top: 0.4rem;
   }
-  button, select, input {
-    font-size: 1rem;
-    font-family: inherit;
-  }
-  .btn {
-    background: var(--card-border);
-    color: var(--text);
-    border: 1px solid var(--card-border);
-    border-radius: 8px;
-    padding: 0.65rem 0.5rem;
+  @media (max-width: 370px) { .modes { grid-template-columns: repeat(3, 1fr); } }
+  .chip {
+    --mc: var(--muted);
+    --mc-soft: rgba(135,146,160,0.12);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.28rem;
+    padding: 0.55rem 0.15rem 0.5rem;
+    background: var(--inset);
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    font-size: 0.68rem;
+    font-weight: 650;
+    letter-spacing: 0.02em;
     cursor: pointer;
-    min-height: 2.75rem;
+    transition: color .15s, border-color .15s, background .15s;
+    -webkit-tap-highlight-color: transparent;
   }
-  .btn.active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 700; }
-  .btn.power-off.active { background: var(--danger); border-color: var(--danger); color: #200; }
-  .btn.wide { grid-column: span 3; }
-  .field {
+  .chip svg { width: 20px; height: 20px; display: block; }
+  .chip:active { transform: scale(0.96); }
+  .chip.active { background: var(--mc-soft); border-color: var(--mc); color: var(--mc); }
+  @keyframes chip-pulse {
+    0%, 100% { border-color: var(--mc); }
+    50%      { border-color: transparent; }
+  }
+  .chip.pending { color: var(--mc); animation: chip-pulse 1.1s ease-in-out infinite; }
+  .chip[data-mode="off"]  { --mc: #9aa4b1; --mc-soft: rgba(154,164,177,0.13); }
+  .chip[data-mode="cool"] { --mc: #52a9ff; --mc-soft: rgba(82,169,255,0.13); }
+  .chip[data-mode="heat"] { --mc: #ff9950; --mc-soft: rgba(255,153,80,0.13); }
+  .chip[data-mode="fan_only"] { --mc: #47cfc2; --mc-soft: rgba(71,207,194,0.12); }
+  .chip[data-mode="dry"]  { --mc: #e5c15f; --mc-soft: rgba(229,193,95,0.12); }
+  .chip[data-mode="auto"] { --mc: #7fd692; --mc-soft: rgba(127,214,146,0.12); }
+
+  /* -- target stepper + fan/swing --------------------------------------- */
+  .target-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1.4rem;
+    margin: 1rem 0 0.4rem;
+    transition: opacity .25s;
+  }
+  .target-row.disabled { opacity: 0.3; pointer-events: none; }
+  .step {
+    width: 3rem; height: 3rem;
+    border-radius: 50%;
+    border: 1px solid var(--line);
+    background: var(--inset);
+    color: var(--text);
+    font-size: 1.5rem;
+    line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .step:active { transform: scale(0.94); background: var(--line); }
+  .target { text-align: center; min-width: 5rem; }
+  .target-value {
+    font-size: 2rem;
+    font-weight: 300;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+    transition: color .2s;
+  }
+  .target-value .deg-sm { font-size: 1rem; color: var(--muted); }
+  .target-value.sending { color: var(--warn); }
+  .target-label { font-size: 0.68rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+
+  .selects { display: flex; gap: 0.6rem; margin: 0.6rem 0 0.9rem; }
+  .selects label {
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
-    flex: 1;
-    min-width: 6.5rem;
-  }
-  .field label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.02em; }
-  .field input, .field select {
-    background: var(--bg);
-    color: var(--text);
-    border: 1px solid var(--card-border);
-    border-radius: 8px;
-    padding: 0.5rem;
-  }
-  .apply-btn {
-    background: var(--accent);
-    color: var(--accent-text);
-    border: none;
-    border-radius: 8px;
-    padding: 0.7rem;
-    font-weight: 700;
-    cursor: pointer;
-    width: 100%;
-    margin-top: 0.5rem;
-    min-height: 2.75rem;
-  }
-  .section-title {
-    font-size: 0.8rem;
-    font-weight: 700;
+    font-size: 0.68rem;
+    letter-spacing: 0.1em;
     text-transform: uppercase;
-    letter-spacing: 0.03em;
-    color: var(--muted);
-    margin: 0 0 0.5rem;
+    color: var(--faint);
   }
-  .checkbox-row { display: flex; align-items: center; gap: 0.5rem; }
-  .checkbox-row input[type=checkbox] { width: 1.2rem; height: 1.2rem; }
-  .preset-row { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0.5rem 0; }
-  .preset-row .btn { flex: 1; min-width: 5.5rem; }
+  select, input[type="time"], input[type="number"], input[type="datetime-local"] {
+    width: 100%;
+    background: var(--inset);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 0.55rem 0.6rem;
+    font-size: 0.95rem;
+    font-family: inherit;
+  }
+
+  /* -- drawers (schedule / pause) --------------------------------------- */
+  .drawer { border-top: 1px solid var(--line); margin: 0 -1.1rem; padding: 0 1.1rem; }
+  .drawer summary {
+    list-style: none;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.85rem 0;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .drawer summary::-webkit-details-marker { display: none; }
+  .drawer summary::after {
+    content: "›";
+    color: var(--faint);
+    font-size: 1.1rem;
+    transform: rotate(90deg);
+    transition: transform .2s;
+    flex: none;
+  }
+  .drawer[open] summary::after { transform: rotate(-90deg); }
+  .drawer-title { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); flex: none; }
+  .drawer-sub {
+    font-size: 0.82rem;
+    color: var(--faint);
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .drawer-sub.warn { color: var(--warn); }
+  .drawer-body { padding: 0.1rem 0 1rem; display: grid; gap: 0.7rem; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+  .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.6rem; }
+  .field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+  .check {
+    display: flex; align-items: center; gap: 0.55rem;
+    font-size: 0.9rem; color: var(--text);
+    text-transform: none; letter-spacing: 0;
+  }
+  .check input { width: 1.15rem; height: 1.15rem; accent-color: #52a9ff; }
+  .btn {
+    background: var(--inset);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 0.65rem 0.75rem;
+    font-size: 0.92rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .btn:active { background: var(--line); }
+  .btn.primary { background: #52a9ff; border-color: #52a9ff; color: #081524; }
+  .btn.primary:active { background: #7bbcff; }
+  .btn.quiet { color: var(--muted); }
+  .preset-row { display: flex; gap: 0.5rem; }
+  .preset-row .btn { flex: 1; }
+
+  .offline-lock .modes, .offline-lock .target-row, .offline-lock .selects { opacity: 0.35; pointer-events: none; }
+  .offline-lock .hero-temp, .offline-lock .action-line { opacity: 0.55; }
+
   #toast {
     position: fixed;
-    bottom: 1rem;
-    left: 1rem;
-    right: 1rem;
-    background: var(--danger);
-    color: #200;
-    padding: 0.75rem 1rem;
-    border-radius: 8px;
-    font-weight: 600;
-    display: none;
-    z-index: 100;
+    left: 50%;
+    bottom: 1.2rem;
+    transform: translateX(-50%) translateY(150%);
+    opacity: 0;
+    visibility: hidden;
+    max-width: 26rem;
+    width: calc(100% - 2rem);
+    background: #2a1214;
+    border: 1px solid rgba(255,122,118,0.5);
+    color: #ffc9c7;
+    padding: 0.7rem 1rem;
+    border-radius: 12px;
+    font-size: 0.9rem;
+    transition: transform .25s ease, opacity .25s ease, visibility .25s;
+    z-index: 50;
+  }
+  #toast.show { transform: translateX(-50%) translateY(0); opacity: 1; visibility: visible; }
+
+  :focus-visible { outline: 2px solid #52a9ff; outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) {
+    .halo.pulse, .chip.pending { animation: none; }
+    * { transition: none !important; }
   }
 </style>
 </head>
 <body>
-<h1>Casatron</h1>
-<div id="units"></div>
-<div id="toast"></div>
+<header class="top"><h1>Casatron</h1><time id="clock"></time></header>
+<main id="units"></main>
+<div id="toast" role="status"></div>
 
 <template id="unit-card-template">
-<div class="card" data-unit>
-  <div class="row">
-    <input class="name-input" data-field="name" spellcheck="false">
-    <span class="flag" data-field="availability"></span>
-    <span class="flag unconfirmed" data-field="unconfirmed-flag" hidden>UNCONFIRMED</span>
-  </div>
-  <div class="row">
-    <span class="temp" data-field="temp">--</span>
-    <span class="stale" data-field="stale" hidden>STALE</span>
-  </div>
-  <div class="row muted">
-    <span data-field="last-seen"></span>
-  </div>
-  <div class="row muted">
-    <span data-field="commanded-summary"></span>
+<section class="unit" data-unit>
+  <div class="unit-head">
+    <input class="name" data-field="name" spellcheck="false" aria-label="Room name">
+    <div class="status"><span class="dot" data-field="dot"></span><span data-field="status-text">—</span></div>
   </div>
 
-  <hr class="sep">
-
-  <div class="section-title">Power &amp; Mode</div>
-  <div class="btn-grid" data-field="mode-buttons">
-    <button class="btn power-off wide" data-mode="off">Off</button>
-    <button class="btn" data-mode="cool">Cool</button>
-    <button class="btn" data-mode="heat">Heat</button>
-    <button class="btn" data-mode="fan_only">Fan</button>
-    <button class="btn" data-mode="dry">Dry</button>
-    <button class="btn" data-mode="auto">Auto</button>
-  </div>
-
-  <div class="row">
-    <div class="field">
-      <label>Setpoint (&deg;C)</label>
-      <input type="number" data-field="target_c" min="16" max="30" step="0.5">
+  <div class="hero">
+    <div class="halo" data-field="halo"></div>
+    <div class="hero-temp"><span data-field="temp">--</span><span class="deg">°F</span></div>
+    <div class="hero-sub" data-field="temp-meta">waiting for a sensor reading</div>
+    <div class="action-line"><span class="swatch" data-field="swatch"></span><span data-field="action">—</span></div>
+    <div class="badges">
+      <span class="badge offline" data-field="offline-badge" hidden>Node offline — commands can't reach it</span>
+      <span class="badge" data-field="unconfirmed-badge" hidden>Unit didn't confirm — check IR line of sight</span>
+      <span class="badge" data-field="paused-badge" hidden></span>
     </div>
-    <div class="field">
-      <label>Fan</label>
+  </div>
+
+  <div class="modes" role="group" aria-label="Mode">
+    <button class="chip" data-mode="off" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>
+      Off</button>
+    <button class="chip" data-mode="cool" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M4 7l16 10M4 17L20 7M12 5l-2-2m2 2 2-2M12 19l-2 2m2-2 2 2M6 8l-2.7-.7M6 16l-2.7.7M18 8l2.7-.7M18 16l2.7.7"/></svg>
+      Cool</button>
+    <button class="chip" data-mode="heat" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>
+      Heat</button>
+    <button class="chip" data-mode="fan_only" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.827 16.379a6.082 6.082 0 0 1-8.618-7.002l5.412 1.45a6.082 6.082 0 0 1 7.002-8.618l-1.45 5.412a6.082 6.082 0 0 1 8.618 7.002l-5.412-1.45a6.082 6.082 0 0 1-7.002 8.618l1.45-5.412Z"/><path d="M12 12v.01"/></svg>
+      Fan</button>
+    <button class="chip" data-mode="dry" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/></svg>
+      Dry</button>
+    <button class="chip" data-mode="auto" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 19 12 4l6.5 15M7.8 14h8.4"/></svg>
+      Auto</button>
+  </div>
+
+  <div class="target-row" data-field="target-row">
+    <button class="step" data-step="-1" aria-label="Lower target temperature">−</button>
+    <div class="target">
+      <div class="target-value" data-field="target-value"><span data-field="target">--</span><span class="deg-sm">°F</span></div>
+      <div class="target-label" data-field="target-label">target</div>
+    </div>
+    <button class="step" data-step="1" aria-label="Raise target temperature">+</button>
+  </div>
+
+  <div class="selects">
+    <label>Fan
       <select data-field="fan">
-        <option value="auto">Auto</option>
-        <option value="low">Low</option>
-        <option value="medium">Medium</option>
-        <option value="high">High</option>
-      </select>
-    </div>
-    <div class="field">
-      <label>Swing</label>
+        <option value="auto">Auto</option><option value="low">Low</option>
+        <option value="medium">Medium</option><option value="high">High</option>
+      </select></label>
+    <label>Swing
       <select data-field="swing">
-        <option value="off">Off</option>
-        <option value="vertical">Vertical</option>
-        <option value="horizontal">Horizontal</option>
-        <option value="both">Both</option>
-      </select>
-    </div>
+        <option value="off">Off</option><option value="vertical">Vertical</option>
+        <option value="horizontal">Horizontal</option><option value="both">Both</option>
+      </select></label>
   </div>
-  <button class="apply-btn" data-action="apply">Apply</button>
 
-  <hr class="sep">
+  <details class="drawer">
+    <summary><span class="drawer-title">Schedule</span><span class="drawer-sub" data-field="sched-summary"></span></summary>
+    <div class="drawer-body">
+      <label class="check"><input type="checkbox" data-field="sched-enabled"> Schedule enabled</label>
+      <div class="grid-2">
+        <label class="field">Turns on<input type="time" data-field="sched-on"></label>
+        <label class="field">Turns off<input type="time" data-field="sched-off"></label>
+      </div>
+      <div class="grid-3">
+        <label class="field">Mode<select data-field="sched-mode"><option value="cool">Cool</option><option value="heat">Heat</option></select></label>
+        <label class="field">Target °F<input type="number" data-field="sched-setpoint" min="61" max="86" step="1" inputmode="numeric"></label>
+        <label class="field">Fan<select data-field="sched-fan"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+      </div>
+      <label class="check"><input type="checkbox" data-field="gate-enabled"> <span data-field="gate-label">Only if the room is above</span></label>
+      <label class="field" style="max-width:9rem">Threshold °F<input type="number" data-field="gate-f" min="40" max="100" step="1" inputmode="numeric"></label>
+      <button class="btn primary" data-action="save-schedule">Save schedule</button>
+    </div>
+  </details>
 
-  <div class="section-title">Schedule</div>
-  <div class="row muted" data-field="schedule-summary"></div>
-  <div class="row">
-    <div class="field">
-      <label>On time</label>
-      <input type="time" data-field="sched-on_time">
+  <details class="drawer">
+    <summary><span class="drawer-title">Pause</span><span class="drawer-sub" data-field="pause-summary">schedule running normally</span></summary>
+    <div class="drawer-body">
+      <button class="btn" data-action="resume" hidden>Resume schedule now</button>
+      <label class="field">Pause the schedule until<input type="datetime-local" data-field="pause-until"></label>
+      <div class="preset-row">
+        <button class="btn quiet" data-preset="24">+24 h</button>
+        <button class="btn quiet" data-preset="48">+48 h</button>
+        <button class="btn quiet" data-preset="sunday">Sun 3 PM</button>
+      </div>
+      <label class="check"><input type="checkbox" data-field="pause-turn-off" checked> Also turn the AC off now</label>
+      <button class="btn primary" data-action="pause">Pause schedule</button>
     </div>
-    <div class="field">
-      <label>Off time</label>
-      <input type="time" data-field="sched-off_time">
-    </div>
-  </div>
-  <div class="row">
-    <div class="field">
-      <label>Mode</label>
-      <select data-field="sched-mode">
-        <option value="cool">Cool</option>
-        <option value="heat">Heat</option>
-      </select>
-    </div>
-    <div class="field">
-      <label>Setpoint (&deg;C)</label>
-      <input type="number" data-field="sched-setpoint_c" min="16" max="30" step="0.5">
-    </div>
-    <div class="field">
-      <label>Fan</label>
-      <select data-field="sched-fan">
-        <option value="auto">Auto</option>
-        <option value="low">Low</option>
-        <option value="medium">Medium</option>
-        <option value="high">High</option>
-      </select>
-    </div>
-  </div>
-  <div class="row">
-    <label class="checkbox-row">
-      <input type="checkbox" data-field="sched-enabled">
-      Schedule enabled
-    </label>
-  </div>
-  <div class="row">
-    <label class="checkbox-row">
-      <input type="checkbox" data-field="sched-gate_enabled">
-      Only if room temp beyond
-    </label>
-    <div class="field">
-      <input type="number" data-field="sched-gate_above_c" min="10" max="40" step="0.5">
-    </div>
-  </div>
-  <button class="apply-btn" data-action="save-schedule">Save Schedule</button>
-
-  <hr class="sep">
-
-  <div class="section-title">Suspend</div>
-  <div class="row muted" data-field="suspend-summary" hidden></div>
-  <button class="btn wide" data-action="cancel-suspend" hidden data-field="cancel-suspend-btn">Cancel Suspension</button>
-  <div class="row">
-    <div class="field">
-      <label>Until</label>
-      <input type="datetime-local" data-field="suspend-until">
-    </div>
-  </div>
-  <div class="preset-row">
-    <button class="btn" data-preset="24h">+24h</button>
-    <button class="btn" data-preset="48h">+48h</button>
-    <button class="btn" data-preset="sunday">Sun 15:00</button>
-  </div>
-  <div class="row">
-    <label class="checkbox-row">
-      <input type="checkbox" data-field="suspend-turn_off_now" checked>
-      Also turn off now
-    </label>
-  </div>
-  <button class="apply-btn" data-action="suspend">Suspend</button>
-</div>
+  </details>
+</section>
 </template>
 
 <script>
 "use strict";
 
+/* All display is °F; the API is °C. Setpoints step in whole °F and are sent
+   as °C rounded to 0.5 (well inside the verifier's 0.25 °C match window). */
+const cToF = (c) => c * 9 / 5 + 32;
+const fToC = (f) => Math.round((f - 32) * 5 / 9 * 2) / 2;
+const MIN_F = 61, MAX_F = 86;   /* 16–30 °C */
+
+const MODE_COLOR = {
+  off: "154,164,177", cool: "82,169,255", heat: "255,153,80",
+  fan_only: "71,207,194", dry: "229,193,95", auto: "127,214,146",
+};
+const MODE_VERB = {
+  off: "Off", cool: "Cooling", heat: "Heating",
+  fan_only: "Fan only", dry: "Drying", auto: "Auto",
+};
+
 const unitsEl = document.getElementById("units");
-const toastEl = document.getElementById("toast");
-const cardTemplate = document.getElementById("unit-card-template");
-const cardsById = new Map();
+const tmpl = document.getElementById("unit-card-template");
+const cards = new Map();     /* unit id -> {root, els, targetF, sendTimer} */
 
-function showError(msg) {
-  alert(msg);
+const $ = (root, name) => root.querySelector(`[data-field="${name}"]`);
+const editing = (el) => el === document.activeElement;
+
+let toastTimer = null;
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 4500);
 }
 
-function fieldEl(card, name) {
-  return card.querySelector(`[data-field="${name}"]`);
+async function api(url, opts) {
+  try {
+    const resp = await fetch(url, opts);
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      toast(data.detail || `Request failed (${resp.status})`);
+      return null;
+    }
+    return await resp.json();
+  } catch (err) {
+    toast("Can't reach Casatron — check your connection.");
+    return null;
+  }
 }
+const post = (url, body) => api(url, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+}).then((r) => { if (r) refresh(); return r; });
 
-function isEditing(el) {
-  return el === document.activeElement;
+function fmt12(hhmm) {
+  const [h, m] = hhmm.split(":").map(Number);
+  const ampm = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 || 12;
+  return `${h12}:${String(m).padStart(2, "0")} ${ampm}`;
 }
-
-function pad(n) { return String(n).padStart(2, "0"); }
-
-// Convert an ISO datetime string (assumed to carry an offset, e.g. from the
-// API) into the value a <input type="datetime-local"> wants: local wall time
-// with no offset, "YYYY-MM-DDTHH:MM".
-function isoToLocalInputValue(iso) {
+function fmtWhen(iso) {
   const d = new Date(iso);
+  const sameWeek = (d - Date.now()) < 6 * 864e5;
+  const day = sameWeek ? d.toLocaleDateString([], { weekday: "short" }) : d.toLocaleDateString([], { month: "short", day: "numeric" });
+  return `${day} ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+}
+function agoMinutes(iso, nowIso) {
+  return Math.max(0, Math.round((new Date(nowIso) - new Date(iso)) / 60000));
+}
+function pad(n) { return String(n).padStart(2, "0"); }
+function toLocalInput(d) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function buildCard(unitId) {
-  const node = cardTemplate.content.cloneNode(true);
-  const card = node.querySelector("[data-unit]");
-  card.dataset.unitId = unitId;
-  unitsEl.appendChild(card);
-  cardsById.set(unitId, card);
+/* A command is "in flight" while last_commanded disagrees with the confirmed
+   state mirror — the same comparison the server's verifier makes. */
+function pendingFields(unit) {
+  const cmd = unit.last_commanded, st = unit.state || {};
+  if (!cmd) return [];
+  return Object.keys(cmd).filter((k) => {
+    if (st[k] === undefined) return true;
+    if (k === "target_c") return Math.abs(Number(st[k]) - Number(cmd[k])) > 0.25;
+    return String(st[k]) !== String(cmd[k]);
+  });
+}
 
-  fieldEl(card, "name").addEventListener("change", (e) => {
-    postJson(`/api/units/${unitId}/name`, { name: e.target.value });
+function buildCard(unit) {
+  const root = tmpl.content.cloneNode(true).querySelector("[data-unit]");
+  root.dataset.unitId = unit.id;
+  unitsEl.appendChild(root);
+  const entry = { root, targetF: null, sendTimer: null };
+  cards.set(unit.id, entry);
+  const uid = unit.id;
+
+  $(root, "name").addEventListener("change", (e) => {
+    if (e.target.value.trim()) post(`/api/units/${uid}/name`, { name: e.target.value });
   });
 
-  card.querySelectorAll("[data-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      postJson(`/api/units/${unitId}/command`, { mode: btn.dataset.mode });
+  root.querySelectorAll(".chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      chip.classList.add("pending");                    /* instant feedback */
+      post(`/api/units/${uid}/command`, { mode: chip.dataset.mode });
     });
   });
 
-  card.querySelector('[data-action="apply"]').addEventListener("click", () => {
-    const target_c = parseFloat(fieldEl(card, "target_c").value);
-    const fan = fieldEl(card, "fan").value;
-    const swing = fieldEl(card, "swing").value;
-    const payload = {};
-    if (!Number.isNaN(target_c)) payload.target_c = target_c;
-    if (fan) payload.fan = fan;
-    if (swing) payload.swing = swing;
-    postJson(`/api/units/${unitId}/command`, payload);
-  });
-
-  card.querySelector('[data-action="save-schedule"]').addEventListener("click", () => {
-    const payload = {
-      "schedule.enabled": fieldEl(card, "sched-enabled").checked,
-      "schedule.on_time": fieldEl(card, "sched-on_time").value,
-      "schedule.off_time": fieldEl(card, "sched-off_time").value,
-      "schedule.mode": fieldEl(card, "sched-mode").value,
-      "schedule.setpoint_c": parseFloat(fieldEl(card, "sched-setpoint_c").value),
-      "schedule.fan": fieldEl(card, "sched-fan").value,
-      "schedule.temp_gate.enabled": fieldEl(card, "sched-gate_enabled").checked,
-      "schedule.temp_gate.above_c": parseFloat(fieldEl(card, "sched-gate_above_c").value),
-    };
-    postJson(`/api/units/${unitId}/schedule`, payload);
-  });
-
-  card.querySelectorAll("[data-preset]").forEach((btn) => {
+  root.querySelectorAll(".step").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const until = presetUntil(btn.dataset.preset);
-      fieldEl(card, "suspend-until").value = isoToLocalInputValue(until.toISOString());
+      const e = cards.get(uid);
+      if (e.targetF === null) return;
+      e.targetF = Math.min(MAX_F, Math.max(MIN_F, e.targetF + Number(btn.dataset.step)));
+      $(root, "target").textContent = e.targetF;
+      $(root, "target-value").classList.add("sending");
+      $(root, "target-label").textContent = "sending…";
+      clearTimeout(e.sendTimer);                        /* settle, then send once */
+      e.sendTimer = setTimeout(() => {
+        e.sendTimer = null;
+        post(`/api/units/${uid}/command`, { target_c: fToC(e.targetF) });
+      }, 700);
     });
   });
 
-  card.querySelector('[data-action="suspend"]').addEventListener("click", () => {
-    const raw = fieldEl(card, "suspend-until").value;
-    if (!raw) {
-      showError("Pick a date/time to suspend until.");
-      return;
-    }
-    const turnOffNow = fieldEl(card, "suspend-turn_off_now").checked;
-    postJson(`/api/units/${unitId}/suspend`, { until: raw, turn_off_now: turnOffNow });
+  $(root, "fan").addEventListener("change", (e) => post(`/api/units/${uid}/command`, { fan: e.target.value }));
+  $(root, "swing").addEventListener("change", (e) => post(`/api/units/${uid}/command`, { swing: e.target.value }));
+
+  root.querySelector('[data-action="save-schedule"]').addEventListener("click", () => {
+    const sp = Number($(root, "sched-setpoint").value);
+    const gate = Number($(root, "gate-f").value);
+    if (Number.isNaN(sp) || sp < MIN_F || sp > MAX_F) { toast(`Target must be ${MIN_F}–${MAX_F} °F.`); return; }
+    if (Number.isNaN(gate)) { toast("Threshold must be a number."); return; }
+    post(`/api/units/${uid}/schedule`, {
+      "schedule.enabled": $(root, "sched-enabled").checked,
+      "schedule.on_time": $(root, "sched-on").value,
+      "schedule.off_time": $(root, "sched-off").value,
+      "schedule.mode": $(root, "sched-mode").value,
+      "schedule.setpoint_c": fToC(sp),
+      "schedule.fan": $(root, "sched-fan").value,
+      "schedule.temp_gate.enabled": $(root, "gate-enabled").checked,
+      "schedule.temp_gate.above_c": Math.round((gate - 32) * 5 / 9 * 10) / 10,
+    }).then((r) => { if (r) toast("Schedule saved."); });
   });
 
-  card.querySelector('[data-action="cancel-suspend"]').addEventListener("click", () => {
-    deleteJson(`/api/units/${unitId}/suspend`);
+  $(root, "sched-mode").addEventListener("change", (e) => {
+    $(root, "gate-label").textContent =
+      e.target.value === "heat" ? "Only if the room is below" : "Only if the room is above";
   });
 
-  return card;
+  root.querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const d = new Date();
+      if (btn.dataset.preset === "sunday") {
+        d.setDate(d.getDate() + ((7 - d.getDay()) % 7 || 7));
+        d.setHours(15, 0, 0, 0);
+      } else {
+        d.setTime(d.getTime() + Number(btn.dataset.preset) * 3600e3);
+      }
+      $(root, "pause-until").value = toLocalInput(d);
+    });
+  });
+
+  root.querySelector('[data-action="pause"]').addEventListener("click", () => {
+    const until = $(root, "pause-until").value;
+    if (!until) { toast("Pick when the schedule should resume."); return; }
+    post(`/api/units/${uid}/suspend`, { until, turn_off_now: $(root, "pause-turn-off").checked });
+  });
+  root.querySelector('[data-action="resume"]').addEventListener("click", () => {
+    api(`/api/units/${uid}/suspend`, { method: "DELETE" }).then((r) => { if (r) refresh(); });
+  });
+
+  /* Populate the editors once from the first snapshot; afterwards they only
+     refresh while their drawer is closed, so edits are never clobbered. */
+  fillScheduleEditor(root, unit);
+  return entry;
 }
 
-function presetUntil(preset) {
-  const now = new Date();
-  if (preset === "24h") return new Date(now.getTime() + 24 * 3600 * 1000);
-  if (preset === "48h") return new Date(now.getTime() + 48 * 3600 * 1000);
-  if (preset === "sunday") {
-    const d = new Date(now);
-    const daysUntilSunday = (7 - d.getDay()) % 7 || 7;
-    d.setDate(d.getDate() + daysUntilSunday);
-    d.setHours(15, 0, 0, 0);
-    // If "next Sunday" computed as today (shouldn't happen since %7||7 skips
-    // today), or the 15:00 slot today already passed, this still lands on a
-    // future Sunday because we always add at least one day.
-    return d;
-  }
-  return now;
+function fillScheduleEditor(root, unit) {
+  const s = unit.schedule;
+  $(root, "sched-enabled").checked = s.enabled;
+  $(root, "sched-on").value = s.on_time;
+  $(root, "sched-off").value = s.off_time;
+  $(root, "sched-mode").value = s.mode;
+  $(root, "sched-setpoint").value = Math.round(cToF(s.setpoint_c));
+  $(root, "sched-fan").value = s.fan;
+  $(root, "gate-enabled").checked = s.temp_gate.enabled;
+  $(root, "gate-f").value = Math.round(cToF(s.temp_gate.above_c));
+  $(root, "gate-label").textContent =
+    s.mode === "heat" ? "Only if the room is below" : "Only if the room is above";
 }
 
-function updateCard(card, unit) {
-  if (!isEditing(fieldEl(card, "name"))) {
-    fieldEl(card, "name").value = unit.name;
-  }
+function updateCard(entry, unit, nowIso) {
+  const root = entry.root;
+  const st = unit.state || {};
+  const pending = pendingFields(unit);
+  const displayMode = pending.includes("mode") ? unit.last_commanded.mode : (st.mode || "off");
+  const rgb = MODE_COLOR[displayMode] || MODE_COLOR.off;
 
-  const availEl = fieldEl(card, "availability");
-  availEl.textContent = unit.available ? "ONLINE" : "OFFLINE";
-  availEl.className = "flag " + (unit.available ? "online" : "offline");
+  if (!editing($(root, "name"))) $(root, "name").value = unit.name;
 
-  fieldEl(card, "unconfirmed-flag").hidden = !unit.unconfirmed;
+  const dot = $(root, "dot");
+  dot.className = "dot " + (unit.available ? "on" : "off");
+  $(root, "status-text").textContent = unit.available
+    ? "online"
+    : (unit.last_seen ? `offline · ${fmtWhen(unit.last_seen)}` : "never seen");
+  root.classList.toggle("offline-lock", !unit.available);
+  $(root, "offline-badge").hidden = unit.available;
 
-  const tempEl = fieldEl(card, "temp");
-  const staleEl = fieldEl(card, "stale");
   if (unit.temp) {
-    tempEl.textContent = unit.temp.value_c.toFixed(1) + "°C";
-    staleEl.hidden = !unit.temp.stale;
+    $(root, "temp").textContent = cToF(unit.temp.value_c).toFixed(1);
+    const mins = agoMinutes(unit.temp.at, nowIso);
+    const meta = $(root, "temp-meta");
+    meta.textContent = unit.temp.stale ? `stale — last reading ${mins} min ago` : (mins < 1 ? "updated just now" : `updated ${mins} min ago`);
+    meta.classList.toggle("stale", unit.temp.stale);
   } else {
-    tempEl.textContent = "no reading";
-    staleEl.hidden = true;
+    $(root, "temp").textContent = "--";
+    $(root, "temp-meta").textContent = "waiting for a sensor reading";
   }
 
-  fieldEl(card, "last-seen").textContent = unit.last_seen
-    ? "Last seen: " + new Date(unit.last_seen).toLocaleString()
-    : "Never seen";
+  /* state halo + action line */
+  const inFlight = pending.length > 0 && !unit.unconfirmed;
+  const halo = $(root, "halo");
+  halo.style.background =
+    displayMode === "off" && !inFlight
+      ? "none"
+      : `radial-gradient(ellipse 80% 62% at 50% 42%, rgba(${rgb},0.32), transparent 72%)`;
+  halo.classList.toggle("pulse", inFlight);
+  $(root, "swatch").style.background = `rgb(${rgb})`;
+  const tgtF = st.target_c !== undefined ? Math.round(cToF(st.target_c)) : null;
+  let action = MODE_VERB[displayMode] || "—";
+  if ((displayMode === "cool" || displayMode === "heat" || displayMode === "auto") && tgtF !== null) {
+    action += ` to ${entry.targetF ?? tgtF}°`;
+  }
+  $(root, "action").textContent = inFlight ? `${action} — sending…` : action;
+  $(root, "unconfirmed-badge").hidden = !unit.unconfirmed;
 
-  const commanded = unit.last_commanded ? JSON.stringify(unit.last_commanded) : "none";
-  const confirmed = Object.keys(unit.state || {}).length ? JSON.stringify(unit.state) : "none";
-  fieldEl(card, "commanded-summary").textContent = `Commanded: ${commanded} | Confirmed: ${confirmed}`;
-
-  card.querySelectorAll("[data-mode]").forEach((btn) => {
-    const active = unit.state && unit.state.mode === btn.dataset.mode;
-    btn.classList.toggle("active", !!active);
+  root.querySelectorAll(".chip").forEach((chip) => {
+    const m = chip.dataset.mode;
+    const isConfirmed = (st.mode || "off") === m && !pending.includes("mode");
+    const isPending = pending.includes("mode") && unit.last_commanded.mode === m;
+    chip.classList.toggle("active", isConfirmed);
+    chip.classList.toggle("pending", isPending);
+    chip.setAttribute("aria-pressed", String(isConfirmed || isPending));
   });
 
-  if (!isEditing(fieldEl(card, "target_c")) && unit.state && unit.state.target_c !== undefined) {
-    fieldEl(card, "target_c").value = unit.state.target_c;
+  /* target stepper: local value wins while a send is settling */
+  const targetKnown = st.target_c !== undefined || (unit.last_commanded && unit.last_commanded.target_c !== undefined);
+  $(root, "target-row").classList.toggle("disabled", displayMode === "off" || !targetKnown);
+  if (entry.sendTimer === null) {
+    if (pending.includes("target_c")) {
+      entry.targetF = Math.round(cToF(unit.last_commanded.target_c));
+      $(root, "target-label").textContent = "sending…";
+      $(root, "target-value").classList.add("sending");
+    } else if (st.target_c !== undefined) {
+      entry.targetF = Math.round(cToF(st.target_c));
+      $(root, "target-label").textContent = "target";
+      $(root, "target-value").classList.remove("sending");
+    }
+    if (entry.targetF !== null) $(root, "target").textContent = entry.targetF;
   }
-  if (!isEditing(fieldEl(card, "fan")) && unit.state && unit.state.fan) {
-    fieldEl(card, "fan").value = unit.state.fan;
-  }
-  if (!isEditing(fieldEl(card, "swing")) && unit.state && unit.state.swing) {
-    fieldEl(card, "swing").value = unit.state.swing;
-  }
+  if (!editing($(root, "fan")) && st.fan) $(root, "fan").value = st.fan;
+  if (!editing($(root, "swing")) && st.swing) $(root, "swing").value = st.swing;
 
-  const sched = unit.schedule;
-  fieldEl(card, "schedule-summary").textContent =
-    `${sched.enabled ? "Enabled" : "Disabled"}: ${sched.on_time}→${sched.off_time} `
-    + `${sched.mode} @ ${sched.setpoint_c}°C, fan ${sched.fan}`
-    + (sched.temp_gate.enabled ? `, gate ${sched.temp_gate.above_c}°C` : "");
+  /* drawers */
+  const s = unit.schedule;
+  const gateTxt = s.temp_gate.enabled
+    ? ` if ${s.mode === "heat" ? "below" : "above"} ${Math.round(cToF(s.temp_gate.above_c))}°`
+    : "";
+  $(root, "sched-summary").textContent = s.enabled
+    ? `${fmt12(s.on_time)} → ${fmt12(s.off_time)} · ${s.mode} to ${Math.round(cToF(s.setpoint_c))}°${gateTxt}`
+    : "off";
+  const schedDrawer = $(root, "sched-summary").closest("details");
+  if (!schedDrawer.open) fillScheduleEditor(root, unit);
 
-  if (!isEditing(fieldEl(card, "sched-enabled"))) fieldEl(card, "sched-enabled").checked = sched.enabled;
-  if (!isEditing(fieldEl(card, "sched-on_time"))) fieldEl(card, "sched-on_time").value = sched.on_time;
-  if (!isEditing(fieldEl(card, "sched-off_time"))) fieldEl(card, "sched-off_time").value = sched.off_time;
-  if (!isEditing(fieldEl(card, "sched-mode"))) fieldEl(card, "sched-mode").value = sched.mode;
-  if (!isEditing(fieldEl(card, "sched-setpoint_c"))) fieldEl(card, "sched-setpoint_c").value = sched.setpoint_c;
-  if (!isEditing(fieldEl(card, "sched-fan"))) fieldEl(card, "sched-fan").value = sched.fan;
-  if (!isEditing(fieldEl(card, "sched-gate_enabled"))) fieldEl(card, "sched-gate_enabled").checked = sched.temp_gate.enabled;
-  if (!isEditing(fieldEl(card, "sched-gate_above_c"))) fieldEl(card, "sched-gate_above_c").value = sched.temp_gate.above_c;
-
-  const suspendSummary = fieldEl(card, "suspend-summary");
-  const cancelBtn = fieldEl(card, "cancel-suspend-btn");
+  const pauseSub = $(root, "pause-summary");
+  const resumeBtn = root.querySelector('[data-action="resume"]');
   if (unit.suspend_until) {
-    suspendSummary.hidden = false;
-    suspendSummary.textContent = "Suspended until " + new Date(unit.suspend_until).toLocaleString();
-    cancelBtn.hidden = false;
+    pauseSub.textContent = `paused until ${fmtWhen(unit.suspend_until)}`;
+    pauseSub.classList.add("warn");
+    $(root, "paused-badge").hidden = false;
+    $(root, "paused-badge").textContent = `Schedule paused until ${fmtWhen(unit.suspend_until)}`;
+    resumeBtn.hidden = false;
   } else {
-    suspendSummary.hidden = true;
-    cancelBtn.hidden = true;
-  }
-}
-
-async function postJson(url, body) {
-  try {
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!resp.ok) {
-      const data = await resp.json().catch(() => ({}));
-      showError(data.detail || `Request failed (${resp.status})`);
-      return;
-    }
-    refresh();
-  } catch (err) {
-    showError(String(err));
-  }
-}
-
-async function deleteJson(url) {
-  try {
-    const resp = await fetch(url, { method: "DELETE" });
-    if (!resp.ok) {
-      const data = await resp.json().catch(() => ({}));
-      showError(data.detail || `Request failed (${resp.status})`);
-      return;
-    }
-    refresh();
-  } catch (err) {
-    showError(String(err));
+    pauseSub.textContent = "schedule running normally";
+    pauseSub.classList.remove("warn");
+    $(root, "paused-badge").hidden = true;
+    resumeBtn.hidden = true;
   }
 }
 
 async function refresh() {
-  try {
-    const resp = await fetch("/api/state");
-    if (!resp.ok) {
-      showError(`Failed to load state (${resp.status})`);
-      return;
-    }
-    const data = await resp.json();
-    for (const unit of data.units) {
-      let card = cardsById.get(unit.id);
-      if (!card) card = buildCard(unit.id);
-      updateCard(card, unit);
-    }
-  } catch (err) {
-    showError(String(err));
+  const data = await api("/api/state");
+  if (!data) return;
+  document.getElementById("clock").textContent =
+    new Date(data.now).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  for (const unit of data.units) {
+    const entry = cards.get(unit.id) || buildCard(unit);
+    updateCard(entry, unit, data.now);
   }
 }
 
 refresh();
-setInterval(refresh, 5000);
+setInterval(refresh, 3000);
 </script>
 </body>
 </html>
