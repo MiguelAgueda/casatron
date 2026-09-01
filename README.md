@@ -160,9 +160,11 @@ cd firmware/casita-1 && esphome config casita-1.yaml   # validate first
 make flash                                                          # or: esphome run casita-1.yaml
 ```
 
-`secrets.yaml` is gitignored. The GPIO pins in `casita-1.yaml` (I²C SDA/SCL,
-IR transmitter, IR receiver) are placeholders with comments — set them to match
-the physical build before flashing.
+`secrets.yaml` is gitignored. The GPIO pins in `casita-1.yaml` are set for
+a Seeed XIAO ESP32-C6 build: I²C on pads D4/D5 (GPIO22/23), IR transmit on D10
+(GPIO18), IR receive on D9 (GPIO20). Note GPIO3 and GPIO4 are *not* usable on
+this board — GPIO3 is the RF antenna switch power and GPIO4 is JTAG MTMS, neither
+is broken out. On a different board, re-map these to match the physical build.
 
 ## Design choices
 
