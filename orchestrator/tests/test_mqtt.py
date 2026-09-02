@@ -6,6 +6,7 @@ called; tests drive client.dispatch(topic, payload) directly.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import pytest
 
@@ -332,3 +333,16 @@ def test_normal_unit_still_receives_temperature(registry, clock):
 
     assert registry.get(DEVICE).temp is not None
     assert registry.get(DEVICE).temp.value_c == 27.2
+
+
+def test_incoming_mode_off_clears_off_timer(bound_client, registry, clock):
+    """The node flips its climate entity to off when the AC's timer elapses:
+    the only positive evidence the unit actually stopped."""
+    unit = registry.get("casita-1")
+    unit.set_off_timer(clock.now() + timedelta(minutes=120))
+
+    bound_client.dispatch("casita-1/climate/ac/mode/state", "cool")
+    assert unit.off_timer(clock.now()) is not None
+
+    bound_client.dispatch("casita-1/climate/ac/mode/state", "off")
+    assert unit.off_timer(clock.now()) is None

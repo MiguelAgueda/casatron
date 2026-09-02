@@ -47,3 +47,22 @@ def test_persists_across_reopen(tmp_path):
     assert s2.get_suspension("u1") == datetime(2026, 8, 30, 22, 0, tzinfo=timezone.utc)
     assert s2.get_last_mode("u1") == "cool"
     s2.close()
+
+
+def test_off_timer_survives_reopen(tmp_path):
+    path = tmp_path / "casatron.db"
+    off_at = datetime(2026, 9, 2, 6, 30, tzinfo=timezone.utc)
+    s1 = Store(path)
+    assert s1.get_off_timer("u1") is None
+    s1.set_off_timer("u1", off_at)
+    s1.close()
+    s2 = Store(path)
+    assert s2.get_off_timer("u1") == off_at
+    s2.close()
+
+
+def test_clear_off_timer(store):
+    store.set_off_timer("u1", datetime(2026, 9, 2, 6, 30, tzinfo=timezone.utc))
+    store.clear_off_timer("u1")
+    assert store.get_off_timer("u1") is None
+    store.clear_off_timer("u1")  # clearing nothing is not an error

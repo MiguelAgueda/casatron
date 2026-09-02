@@ -37,6 +37,11 @@ Home Assistant — no discovery, no dashboards, no continuous control loops.
    mode plus the AC's off timer set to the gap until off_time. Nothing is
    transmitted at off_time. The only OFF frames Casatron ever sends are a
    manual Off from the UI, a suspension, and the startup missed-off rule.
+   The UI's "off in N minutes" is the third way that same timer gets armed
+   (turning the unit on first if it was off, since the AC rejects a timer
+   while off); the armed instant is persisted, so the card reads "Off at …"
+   whichever path armed it, and a restart mid-timer neither re-transmits it
+   nor fires the missed-off rule.
 4. **AC commands are absolute state**, not toggles. Sending OFF to an already-off
    unit is safe and expected.
 5. **All persistent orchestrator state survives restarts** (suspensions especially).
@@ -68,9 +73,10 @@ commands from the UI landing on `fake_casita`'s log lines within ~1s.
 ## Testing
 
 - `make test` — pytest, no broker needed; covers scheduler gate logic (cool/heat
-  directions), the off-timer follow-up and silent off_time, suspend
-  skip/resume/persistence, missed-off-on-startup, the verify/retry state
-  machine, and config+store merge. Time-dependent logic is driven by an
+  directions), the off-timer follow-up and silent off_time, the manual
+  "off in N minutes" control (rounding, the on-then-arm path, cancel),
+  suspend skip/resume/persistence, missed-off-on-startup, the verify/retry
+  state machine, and config+store merge. Time-dependent logic is driven by an
   injected clock, never `sleep`.
 - `make firmware-test` — the Samsung IR frame encoder against real remote
   captures (plain gcc).

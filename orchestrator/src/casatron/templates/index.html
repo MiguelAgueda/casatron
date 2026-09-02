@@ -295,9 +295,26 @@
   .btn.primary:active { background: #7bbcff; }
   .btn.quiet { color: var(--muted); }
   .preset-row { display: flex; gap: 0.5rem; }
+  .preset-row[hidden] { display: none; }
   .preset-row .btn { flex: 1; }
 
-  .offline-lock .modes, .offline-lock .target-row, .offline-lock .selects { opacity: 0.35; pointer-events: none; }
+  /* -- off timer row ("off in N minutes") -------------------------------- */
+  .off-timer { display: flex; align-items: center; gap: 0.6rem; margin: 0 0 0.9rem; }
+  .off-timer-label {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.72rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .off-timer-label.armed { color: var(--muted); text-transform: none; letter-spacing: 0; font-size: 0.85rem; }
+  .off-timer .preset-row { flex: none; }
+  /* Sized to their labels, not stretched: the row must stay on one line. */
+  .off-timer .btn { flex: none; white-space: nowrap; padding: 0.5rem 0.6rem; font-size: 0.85rem; }
+
+  .offline-lock .modes, .offline-lock .target-row, .offline-lock .selects,
+  .offline-lock .off-timer { opacity: 0.35; pointer-events: none; }
   .offline-lock .hero-temp, .offline-lock .action-line { opacity: 0.55; }
 
   #toast {
@@ -338,6 +355,7 @@
         "hero modes"
         "hero target"
         "hero selects"
+        "hero offtimer"
         "sched sched"
         "pause pause";
       column-gap: 1.75rem;
@@ -349,7 +367,8 @@
     .hero-temp { font-size: 5rem; }
     .modes { grid-area: modes; margin-top: 0.9rem; }
     .target-row { grid-area: target; margin: 0.8rem 0 0.2rem; }
-    .selects { grid-area: selects; margin: 0.5rem 0 1rem; }
+    .selects { grid-area: selects; margin: 0.5rem 0 0.7rem; }
+    .off-timer { grid-area: offtimer; margin: 0 0 1rem; }
     .unit > details:nth-of-type(1) { grid-area: sched; }
     .unit > details:nth-of-type(2) { grid-area: pause; }
     .drawer { margin: 0 -1.6rem; padding: 0 1.6rem; }
@@ -462,6 +481,16 @@
         <option value="off">Off</option><option value="vertical">Vertical</option>
         <option value="horizontal">Horizontal</option><option value="both">Both</option>
       </select></label>
+  </div>
+
+  <div class="off-timer">
+    <span class="off-timer-label" data-field="off-timer-label">Off in</span>
+    <div class="preset-row" data-field="off-timer-presets">
+      <button class="btn quiet" data-off-min="30">30 min</button>
+      <button class="btn quiet" data-off-min="60">1 h</button>
+      <button class="btn quiet" data-off-min="120">2 h</button>
+    </div>
+    <button class="btn quiet" data-action="cancel-off-timer" hidden>Cancel</button>
   </div>
 
   <details class="drawer">
@@ -583,12 +612,18 @@ function toLocalInput(d) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/* Fields the node acts on but never reports back on a state topic; mirrors
+   verify.UNVERIFIABLE_FIELDS. Without this they stay "pending" forever, so
+   the halo pulses and the action line sticks on "sending…" all night. */
+const UNVERIFIABLE_FIELDS = new Set(["off_timer_min", "on_timer_min"]);
+
 /* A command is "in flight" while last_commanded disagrees with the confirmed
    state mirror — the same comparison the server's verifier makes. */
 function pendingFields(unit) {
   const cmd = unit.last_commanded, st = unit.state || {};
   if (!cmd) return [];
   return Object.keys(cmd).filter((k) => {
+    if (UNVERIFIABLE_FIELDS.has(k)) return false;
     if (st[k] === undefined) return true;
     if (k === "target_c") return Math.abs(Number(st[k]) - Number(cmd[k])) > 0.25;
     return String(st[k]) !== String(cmd[k]);
@@ -632,6 +667,15 @@ function buildCard(unit) {
 
   $(root, "fan").addEventListener("change", (e) => post(`/api/units/${uid}/command`, { fan: e.target.value }));
   $(root, "swing").addEventListener("change", (e) => post(`/api/units/${uid}/command`, { swing: e.target.value }));
+
+  root.querySelectorAll("[data-off-min]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      post(`/api/units/${uid}/off_timer`, { minutes: Number(btn.dataset.offMin) });
+    });
+  });
+  root.querySelector('[data-action="cancel-off-timer"]').addEventListener("click", () => {
+    api(`/api/units/${uid}/off_timer`, { method: "DELETE" }).then((r) => { if (r) refresh(); });
+  });
 
   root.querySelector('[data-action="save-schedule"]').addEventListener("click", () => {
     const sp = Number($(root, "sched-setpoint").value);
@@ -791,6 +835,24 @@ function updateCard(entry, unit, nowIso) {
   }
   if (!editing($(root, "fan")) && st.fan) $(root, "fan").value = st.fan;
   if (!editing($(root, "swing")) && st.swing) $(root, "swing").value = st.swing;
+
+  /* off timer: the presets while nothing is armed, the armed time otherwise.
+     The record covers both arming paths, so a scheduled night reads
+     "Off at 7:00 AM" with no extra state. */
+  const offLabel = $(root, "off-timer-label");
+  const offCancel = root.querySelector('[data-action="cancel-off-timer"]');
+  const armed = unit.off_timer_at ? new Date(unit.off_timer_at) : null;
+  if (armed) {
+    const armedHhmm = `${pad(armed.getHours())}:${pad(armed.getMinutes())}`;
+    const schedOff = unit.schedule.enabled && unit.schedule.off_time !== armedHhmm
+      ? ` · instead of ${fmt12(unit.schedule.off_time)}` : "";
+    offLabel.textContent = `Off at ${fmt12(armedHhmm)}${schedOff}`;
+  } else {
+    offLabel.textContent = displayMode === "off" ? "Turn on, then off in" : "Off in";
+  }
+  offLabel.classList.toggle("armed", armed !== null);
+  $(root, "off-timer-presets").hidden = armed !== null;
+  offCancel.hidden = armed === null;
 
   /* drawers */
   const s = unit.schedule;

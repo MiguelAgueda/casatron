@@ -10,6 +10,7 @@ production, stub objects in tests):
 
 - verifier.send(unit, payload: dict) -> None
 - scheduler.reset_unit(unit_id: str) -> None
+- scheduler.arm_off_timer(unit_id: str, minutes: int, delay_s: float) -> None
 
 This module must not import casatron.verify or casatron.scheduler.
 """
@@ -28,6 +29,10 @@ from casatron.clock import Clock
 from casatron.config import (
     Config,
     ConfigError,
+    OFF_TIMER_FOLLOWUP_DELAY_S,
+    OFF_TIMER_MAX_MIN,
+    OFF_TIMER_MIN_MIN,
+    OFF_TIMER_STEP_MIN,
     SETPOINT_MAX_C,
     SETPOINT_MIN_C,
     VALID_COMMAND_MODES,
@@ -54,6 +59,7 @@ def unit_json(unit: Unit, now: datetime) -> dict:
         }
     sched = unit.effective_schedule()
     suspend_until = unit.suspension(now)
+    off_timer_at = unit.off_timer(now)
     return {
         "id": unit.id,
         "name": unit.name,
@@ -67,6 +73,9 @@ def unit_json(unit: Unit, now: datetime) -> dict:
         "last_commanded": unit.last_commanded,
         "unconfirmed": unit.unconfirmed,
         "suspend_until": suspend_until.isoformat() if suspend_until else None,
+        # When the AC will shut itself down on its own off timer, whether the
+        # schedule armed it or the UI did. None once it has elapsed.
+        "off_timer_at": off_timer_at.isoformat() if off_timer_at else None,
         "schedule": {
             "enabled": sched.enabled,
             "on_time": sched.on_time.strftime("%H:%M"),
@@ -111,6 +120,11 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         body = await request.json()
         if not isinstance(body, dict) or not body:
             return _error(422, "command body must be a non-empty object")
+
+        if "off_timer_min" in body:
+            # One body, one payload, one send: the off-unit case needs two
+            # frames five seconds apart, so it gets its own endpoint.
+            return _error(422, "use POST /api/units/{id}/off_timer")
 
         payload: dict[str, Any] = {}
 
@@ -172,6 +186,60 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         except (ValueError, ConfigError) as exc:
             return _error(422, str(exc))
         scheduler.reset_unit(unit_id)
+        return {"ok": True}
+
+    @app.post("/api/units/{unit_id}/off_timer")
+    async def api_off_timer(unit_id: str, request: Request) -> dict:
+        """Arm the AC's own off timer: "off in N minutes"."""
+        unit = _unit_or_404(unit_id)
+        body = await request.json()
+        raw = body.get("minutes") if isinstance(body, dict) else None
+        if not isinstance(raw, int) or isinstance(raw, bool):
+            return _error(422, "minutes must be an integer")
+        if not OFF_TIMER_MIN_MIN <= raw <= OFF_TIMER_MAX_MIN:
+            return _error(
+                422, f"minutes must be between {OFF_TIMER_MIN_MIN} and {OFF_TIMER_MAX_MIN}"
+            )
+        # The AC's timer floors to 10-minute steps, so round half up here and
+        # report the effective time back: round() would make 45 into 40.
+        minutes = ((raw + OFF_TIMER_STEP_MIN // 2) // OFF_TIMER_STEP_MIN) * OFF_TIMER_STEP_MIN
+        off_at = clock.now() + timedelta(minutes=minutes)
+
+        mode = unit.state.get("mode")
+        if mode is not None and mode != "off":
+            logger.info(
+                "off-timer unit=%s -> ARMING %d min (off at %s)",
+                unit_id, minutes, off_at.isoformat(),
+            )
+            verifier.send(unit, {"mode": mode, "off_timer_min": minutes})
+            return {"ok": True, "off_at": off_at.isoformat(), "minutes": minutes,
+                    "pending_on": False}
+
+        # The AC silently swallows a timer while it is off, so turn it on with
+        # the schedule's own settings and let the scheduler send the timer on a
+        # second frame a few seconds later. The temp gate is deliberately not
+        # evaluated: a manual tap is not a schedule.
+        sched = unit.effective_schedule()
+        logger.info(
+            "off-timer unit=%s -> ON then ARMING %d min in %ss (off at %s)",
+            unit_id, minutes, OFF_TIMER_FOLLOWUP_DELAY_S, off_at.isoformat(),
+        )
+        verifier.send(unit, {"mode": sched.mode, "target_c": sched.setpoint_c, "fan": sched.fan})
+        scheduler.arm_off_timer(unit_id, minutes, delay_s=OFF_TIMER_FOLLOWUP_DELAY_S)
+        return {"ok": True, "off_at": off_at.isoformat(), "minutes": minutes,
+                "pending_on": True}
+
+    @app.delete("/api/units/{unit_id}/off_timer")
+    async def api_cancel_off_timer(unit_id: str) -> dict:
+        unit = _unit_or_404(unit_id)
+        mode = unit.state.get("mode")
+        if mode is not None and mode != "off":
+            logger.info("off-timer unit=%s -> CANCELLED", unit_id)
+            verifier.send(unit, {"mode": mode, "off_timer_min": 0})
+        else:
+            # An off unit holds no timer to cancel; a frame would only beep.
+            logger.info("off-timer unit=%s -> CANCELLED (unit off, nothing sent)", unit_id)
+            unit.clear_off_timer()
         return {"ok": True}
 
     @app.post("/api/units/{unit_id}/suspend")

@@ -28,18 +28,17 @@ from datetime import datetime, time as dtime, timedelta
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from casatron.config import ScheduleConfig
+from casatron.config import (
+    OFF_TIMER_FOLLOWUP_DELAY_S,
+    OFF_TIMER_STEP_MIN,
+    ScheduleConfig,
+)
 from casatron.registry import Registry, Unit
 from casatron.store import Store
 
 logger = logging.getLogger(__name__)
 
 TEMP_MAX_AGE = timedelta(minutes=10)
-# The off timer is sent on a second frame after ON: the AC must already be
-# running to accept it. Long enough for the ON frame to land and be acted on.
-OFF_TIMER_FOLLOWUP_DELAY_S = 5.0
-# The AC's timer has 10-minute resolution and floors; see off_timer_minutes.
-OFF_TIMER_STEP_MIN = 10
 
 
 class Verifier(Protocol):
@@ -179,7 +178,8 @@ class Scheduler(threading.Thread):
         self.clock = clock
         self.tz = tz
         self._next: dict[tuple[str, _Kind], datetime] = {}
-        self._followups: list[tuple[datetime, str]] = []
+        # (when, unit_id, minutes); minutes None == compute from the schedule.
+        self._followups: list[tuple[datetime, str, int | None]] = []
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
 
@@ -211,6 +211,18 @@ class Scheduler(threading.Thread):
             unit = self.registry.get(unit_id)
             self._recompute_next_locked(unit, self.clock.now())
 
+    def arm_off_timer(self, unit_id: str, minutes: int, delay_s: float) -> None:
+        """Queue a manual "off in `minutes`" frame `delay_s` from now.
+
+        Used by the web UI when it turns an off unit on: the AC only accepts a
+        timer while it is already running, so the timer cannot ride on the ON
+        frame itself.
+        """
+        with self._lock:
+            self._followups.append(
+                (self.clock.now() + timedelta(seconds=delay_s), unit_id, minutes)
+            )
+
     def tick(self, now: datetime) -> None:
         with self._lock:
             due = [key for key, when in self._next.items() if now >= when]
@@ -222,7 +234,7 @@ class Scheduler(threading.Thread):
                     if decision.action == "fired":
                         self.verifier.send(unit, decision.payload)
                         self._followups.append(
-                            (now + timedelta(seconds=OFF_TIMER_FOLLOWUP_DELAY_S), unit_id)
+                            (now + timedelta(seconds=OFF_TIMER_FOLLOWUP_DELAY_S), unit_id, None)
                         )
                 else:
                     # Silent: the AC is on its own timer. Log only.
@@ -232,12 +244,12 @@ class Scheduler(threading.Thread):
                 # unit is armed for its next occurrence (tomorrow).
                 self._recompute_next_locked(unit, now)
 
-            remaining: list[tuple[datetime, str]] = []
-            for when, unit_id in self._followups:
+            remaining: list[tuple[datetime, str, int | None]] = []
+            for when, unit_id, minutes in self._followups:
                 if now >= when:
-                    self._arm_off_timer_locked(self.registry.get(unit_id), now)
+                    self._arm_off_timer_locked(self.registry.get(unit_id), now, minutes)
                 else:
-                    remaining.append((when, unit_id))
+                    remaining.append((when, unit_id, minutes))
             self._followups = remaining
 
         # Outside the lock: the scheduler tick is what drives command
@@ -267,6 +279,15 @@ class Scheduler(threading.Thread):
                 "startup unit=%s -> SKIPPED (last mode was %s)", unit.id, last_mode
             )
             return
+        armed = unit.off_timer(now)
+        if armed is not None:
+            # The AC is already counting down on a manual timer; an OFF frame
+            # here would beep and end the nap early (design ruling A1).
+            logger.info(
+                "startup unit=%s -> SKIPPED (manual off timer armed until %s)",
+                unit.id, armed.isoformat(),
+            )
+            return
 
         logger.info(
             "startup unit=%s -> FIRED missed off (last mode was %s)", unit.id, last_mode
@@ -277,14 +298,21 @@ class Scheduler(threading.Thread):
         """Send one OFF frame now (startup missed-off only)."""
         self.verifier.send(unit, {"mode": "off"})
 
-    def _arm_off_timer_locked(self, unit: Unit, now: datetime) -> None:
+    def _arm_off_timer_locked(
+        self, unit: Unit, now: datetime, minutes: int | None = None
+    ) -> None:
         """Second frame after ON: same mode plus the AC's off timer, so the
-        unit shuts itself down at off_time with no further transmission."""
+        unit shuts itself down with no further transmission.
+
+        `minutes` is the explicit duration of a manual "off in N minutes";
+        None means compute the gap to the schedule's own off_time.
+        """
         sched = unit.effective_schedule()
-        minutes = off_timer_minutes(sched, now, self.tz)
+        if minutes is None:
+            minutes = off_timer_minutes(sched, now, self.tz)
         logger.info(
             "off-timer unit=%s -> ARMED %d min (unit will shut itself down at %s)",
-            unit.id, minutes, next_occurrence(sched.off_time, now, self.tz).isoformat(),
+            unit.id, minutes, (now + timedelta(minutes=minutes)).isoformat(),
         )
         self.verifier.send(unit, {"mode": sched.mode, "off_timer_min": minutes})
 

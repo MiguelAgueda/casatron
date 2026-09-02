@@ -28,9 +28,13 @@ class StubVerifier:
 class StubScheduler:
     def __init__(self) -> None:
         self.reset_calls: list[str] = []
+        self.armed: list[tuple[str, int]] = []
 
     def reset_unit(self, unit_id: str) -> None:
         self.reset_calls.append(unit_id)
+
+    def arm_off_timer(self, unit_id: str, minutes: int, delay_s: float) -> None:
+        self.armed.append((unit_id, minutes))
 
 
 @pytest.fixture
@@ -379,3 +383,118 @@ def test_enabling_gate_on_remote_only_unit_is_rejected(sensorless_client):
         json={"schedule.temp_gate.enabled": True},
     )
     assert r.status_code == 422
+
+
+# --- off timer ------------------------------------------------------------
+
+
+def test_off_timer_arms_while_running(client, registry, verifier, clock):
+    u = unit(registry)
+    u.state = {"mode": "cool"}
+
+    resp = client.post(f"/api/units/{UNIT_ID}/off_timer", json={"minutes": 120})
+
+    assert resp.status_code == 200
+    off_at = clock.now() + timedelta(minutes=120)
+    assert resp.json() == {
+        "ok": True, "off_at": off_at.isoformat(), "minutes": 120, "pending_on": False,
+    }
+    assert verifier.sent == [(UNIT_ID, {"mode": "cool", "off_timer_min": 120})]
+
+    # The record itself is written by Verifier.send (see test_verify); once
+    # written, /api/state renders it.
+    u.set_off_timer(off_at)
+    state = client.get("/api/state").json()["units"][0]
+    assert state["off_timer_at"] == off_at.isoformat()
+
+
+def test_off_timer_rounds_half_up(client, registry, verifier, clock):
+    """The AC floors to 10-minute steps, so round half up before sending:
+    round() would turn 45 into 40 (Python rounds half to even)."""
+    u = unit(registry)
+    u.state = {"mode": "cool"}
+
+    assert client.post(f"/api/units/{UNIT_ID}/off_timer", json={"minutes": 45}).json()["minutes"] == 50
+    assert client.post(f"/api/units/{UNIT_ID}/off_timer", json={"minutes": 44}).json()["minutes"] == 40
+    assert [p["off_timer_min"] for _, p in verifier.sent] == [50, 40]
+
+
+@pytest.mark.parametrize("minutes", [0, 5, 1441, "30", 30.5, True, None])
+def test_off_timer_rejects_out_of_range(client, registry, verifier, minutes):
+    unit(registry).state = {"mode": "cool"}
+    resp = client.post(f"/api/units/{UNIT_ID}/off_timer", json={"minutes": minutes})
+    assert resp.status_code == 422
+    assert verifier.sent == []
+
+
+def test_off_timer_while_off_sends_on_then_queues_followup(
+    client, registry, verifier, scheduler, clock
+):
+    """The AC rejects a timer while it is off, so turn it on with the
+    schedule's own settings and queue the timer for five seconds later. The
+    temp gate is not evaluated: a manual tap is not a schedule."""
+    u = unit(registry)
+    u.state = {"mode": "off"}
+    u.temp = TempReading(value_c=15.0, at=clock.now())  # gate would fail
+
+    resp = client.post(f"/api/units/{UNIT_ID}/off_timer", json={"minutes": 120})
+
+    assert resp.status_code == 200
+    assert resp.json()["pending_on"] is True
+    assert verifier.sent == [(UNIT_ID, {"mode": "cool", "target_c": 22.0, "fan": "auto"})]
+    assert scheduler.armed == [(UNIT_ID, 120)]
+
+
+def test_off_timer_unknown_state_treated_as_off(client, registry, verifier, scheduler):
+    resp = client.post(f"/api/units/{UNIT_ID}/off_timer", json={"minutes": 30})
+    assert resp.json()["pending_on"] is True
+    assert scheduler.armed == [(UNIT_ID, 30)]
+
+
+def test_delete_off_timer_sends_zero_while_running(client, registry, verifier):
+    unit(registry).state = {"mode": "cool"}
+
+    resp = client.delete(f"/api/units/{UNIT_ID}/off_timer")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+    assert verifier.sent == [(UNIT_ID, {"mode": "cool", "off_timer_min": 0})]
+
+
+def test_delete_off_timer_sends_nothing_while_off(client, registry, verifier, clock):
+    """An off unit has no timer to cancel; publishing would only beep."""
+    u = unit(registry)
+    u.state = {"mode": "off"}
+    u.set_off_timer(clock.now() + timedelta(minutes=120))
+
+    resp = client.delete(f"/api/units/{UNIT_ID}/off_timer")
+
+    assert resp.status_code == 200
+    assert verifier.sent == []
+    assert u.off_timer(clock.now()) is None
+
+
+def test_off_timer_unknown_unit_404(client):
+    assert client.post("/api/units/nope/off_timer", json={"minutes": 30}).status_code == 404
+    assert client.delete("/api/units/nope/off_timer").status_code == 404
+
+
+def test_command_rejects_off_timer_min(client, verifier):
+    resp = client.post(
+        f"/api/units/{UNIT_ID}/command", json={"mode": "cool", "off_timer_min": 120}
+    )
+    assert resp.status_code == 422
+    assert "off_timer" in resp.json()["detail"]
+    assert verifier.sent == []
+
+
+def test_unit_json_omits_elapsed_off_timer(registry, clock):
+    u = unit(registry)
+    assert unit_json(u, clock.now())["off_timer_at"] is None
+
+    off_at = clock.now() + timedelta(minutes=30)
+    u.set_off_timer(off_at)
+    assert unit_json(u, clock.now())["off_timer_at"] == off_at.isoformat()
+
+    clock.advance(31 * 60)
+    assert unit_json(u, clock.now())["off_timer_at"] is None

@@ -400,3 +400,72 @@ def test_startup_never_backfires_on(registry, store, clock, cfg):
     assert next_on > now
     assert next_on == next_occurrence(u.effective_schedule().on_time, now, cfg.timezone)
     assert next_on == datetime(2026, 8, 26, 22, 30, tzinfo=cfg.timezone)
+
+
+# --------------------------------------------------------------------------
+# Manual "off in N minutes" (queued by the web UI after turning a unit on)
+# --------------------------------------------------------------------------
+
+
+def test_arm_off_timer_queues_manual_followup(registry, store, clock, cfg):
+    """The AC only accepts a timer while it is already running, so a manual
+    timer on an off unit rides on a second frame a few seconds after ON."""
+    verifier = RecorderVerifier()
+    sch = Scheduler(registry, verifier, store, clock, cfg.timezone)
+    sch.startup()
+    now = clock.now()
+
+    sch.arm_off_timer("casita-1", 120, delay_s=OFF_TIMER_FOLLOWUP_DELAY_S)
+
+    sch.tick(now + timedelta(seconds=OFF_TIMER_FOLLOWUP_DELAY_S - 1))
+    assert verifier.sent == []  # not due yet
+
+    sch.tick(now + timedelta(seconds=OFF_TIMER_FOLLOWUP_DELAY_S + 1))
+    assert verifier.sent == [("casita-1", {"mode": "cool", "off_timer_min": 120})]
+
+    sch.tick(now + timedelta(seconds=60))  # consumed: never fires twice
+    assert len(verifier.sent) == 1
+
+
+def test_scheduled_on_overwrites_a_live_manual_timer(registry, store, clock, cfg):
+    """Last frame wins: there is deliberately no min() rule. The AC holds one
+    timer, so preserving a nap timer would cancel the night instead."""
+    u = unit(registry)
+    verifier = RecorderVerifier()
+    sch = Scheduler(registry, verifier, store, clock, cfg.timezone)
+    sch.startup()
+
+    occurrence = sch._next[("casita-1", "on")]
+    u.temp = TempReading(25.1, occurrence)
+    u.set_off_timer(occurrence + timedelta(minutes=30))
+
+    sch.tick(occurrence)
+    sch.tick(occurrence + timedelta(seconds=OFF_TIMER_FOLLOWUP_DELAY_S + 1))
+
+    assert verifier.sent[1] == ("casita-1", {"mode": "cool", "off_timer_min": 510})
+
+
+def test_startup_missed_off_skipped_when_off_timer_live(registry, store, clock, cfg):
+    """A restart in the middle of a manual nap timer must not end the nap:
+    the AC is already counting down, and an OFF frame would beep."""
+    u = unit(registry)
+    store.set_last_mode("casita-1", "cool")
+    clock.set(_in_off_period_now())
+    u.set_off_timer(clock.now() + timedelta(hours=2))
+    verifier = RecorderVerifier()
+
+    Scheduler(registry, verifier, store, clock, cfg.timezone).startup()
+
+    assert verifier.sent == []
+
+
+def test_startup_missed_off_still_fires_when_off_timer_elapsed(registry, store, clock, cfg):
+    u = unit(registry)
+    store.set_last_mode("casita-1", "cool")
+    clock.set(_in_off_period_now())
+    u.set_off_timer(clock.now() - timedelta(minutes=1))
+    verifier = RecorderVerifier()
+
+    Scheduler(registry, verifier, store, clock, cfg.timezone).startup()
+
+    assert verifier.sent == [("casita-1", {"mode": "off"})]

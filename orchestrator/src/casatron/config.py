@@ -19,6 +19,17 @@ VALID_SWING_MODES = {"off", "vertical", "horizontal", "both"}
 SETPOINT_MIN_C = 16.0
 SETPOINT_MAX_C = 30.0
 
+# The AC's own off timer: 10-minute resolution (it floors), never accepted
+# below 10 minutes, never longer than 24 hours. Lives here rather than in
+# scheduler.py because web.py serves the manual "off in N minutes" control
+# and must not import the scheduler.
+OFF_TIMER_STEP_MIN = 10
+OFF_TIMER_MIN_MIN = 10
+OFF_TIMER_MAX_MIN = 1440
+# The off timer is sent on a second frame after ON: the AC must already be
+# running to accept it. Long enough for the ON frame to land and be acted on.
+OFF_TIMER_FOLLOWUP_DELAY_S = 5.0
+
 
 class ConfigError(Exception):
     """Raised when config.yaml is missing, malformed, or invalid."""

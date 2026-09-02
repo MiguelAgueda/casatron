@@ -117,6 +117,21 @@ class Unit:
     def cancel_suspension(self) -> None:
         suspend.clear_suspension(self._store, self.id)
 
+    def off_timer(self, now: datetime) -> datetime | None:
+        """When the AC will shut itself down on its own off timer, if armed.
+
+        A row whose instant has passed is hidden rather than deleted: the next
+        arm replaces it and the node's own `mode=off` echo clears it.
+        """
+        off_at = self._store.get_off_timer(self.id)
+        return off_at if off_at is not None and off_at > now else None
+
+    def set_off_timer(self, off_at: datetime) -> None:
+        self._store.set_off_timer(self.id, off_at)
+
+    def clear_off_timer(self) -> None:
+        self._store.clear_off_timer(self.id)
+
     def persist_last_mode(self, mode: str) -> None:
         self._store.set_last_mode(self.id, mode)
 

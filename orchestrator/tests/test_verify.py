@@ -7,6 +7,7 @@ sleep — tick()/on_state() are driven directly against the FakeClock.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 from casatron.verify import CONFIRM_TIMEOUT, TARGET_C_TOLERANCE, Verifier
 
@@ -210,3 +211,55 @@ def test_unverifiable_field_alongside_unconfirmed_mode_awaits_only_mode(registry
     clock.advance(11)
     v.tick(clock.now())
     assert len(pub.calls) == 1
+
+
+# --------------------------------------------------------------------------
+# off-timer record (a mirror of the last commanded timer; the AC never
+# reports one back). Written here so both arming paths produce one row.
+# --------------------------------------------------------------------------
+
+
+def test_send_records_off_timer(registry, clock):
+    unit = registry.get("casita-1")
+    unit.state = {"mode": "cool"}
+    v = Verifier(registry, Recorder(), clock)
+
+    v.send(unit, {"mode": "cool", "off_timer_min": 120})
+
+    assert unit.off_timer(clock.now()) == clock.now() + timedelta(minutes=120)
+
+
+def test_send_zero_clears_off_timer(registry, clock):
+    unit = registry.get("casita-1")
+    unit.state = {"mode": "cool"}
+    v = Verifier(registry, Recorder(), clock)
+
+    v.send(unit, {"mode": "cool", "off_timer_min": 120})
+    v.send(unit, {"mode": "cool", "off_timer_min": 0})
+
+    assert unit.off_timer(clock.now()) is None
+
+
+def test_send_mode_off_clears_off_timer(registry, clock):
+    unit = registry.get("casita-1")
+    unit.state = {"mode": "cool"}
+    v = Verifier(registry, Recorder(), clock)
+
+    v.send(unit, {"mode": "cool", "off_timer_min": 120})
+    v.send(unit, {"mode": "off"})
+
+    assert unit.off_timer(clock.now()) is None
+
+
+def test_send_short_frame_leaves_off_timer_alone(registry, clock):
+    """A fan/target change is a short frame: the AC keeps its countdown."""
+    unit = registry.get("casita-1")
+    unit.state = {"mode": "cool"}
+    v = Verifier(registry, Recorder(), clock)
+
+    v.send(unit, {"mode": "cool", "off_timer_min": 120})
+    armed = unit.off_timer(clock.now())
+    clock.advance(60)
+    v.send(unit, {"fan": "low"})
+
+    assert unit.off_timer(clock.now()) == armed

@@ -188,6 +188,11 @@ def bind_units(client: MqttClient, registry: Registry, verifier, clock) -> None:
                     unit.state[field] = payload
                     if field == "mode":
                         unit.persist_last_mode(payload)
+                        if payload == "off":
+                            # The node flips its climate entity to off when the
+                            # AC's own off timer elapses -- the only positive
+                            # evidence the unit actually stopped.
+                            unit.clear_off_timer()
                 # Always feed the verifier the raw string, parseable or not.
                 verifier.on_state(unit.id, field, payload)
 

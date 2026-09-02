@@ -71,6 +71,7 @@ class Verifier:
         unit.last_commanded = dict(payload)
         if "mode" in payload:
             unit.persist_last_mode(payload["mode"])
+        self._record_off_timer(unit, payload)
 
         awaiting: dict[str, str] = {}
         for name, expected in payload.items():
@@ -108,6 +109,21 @@ class Verifier:
             )
 
         self._publish_fn(unit, payload)
+
+    def _record_off_timer(self, unit: Unit, payload: dict) -> None:
+        """Mirror the AC's off timer into persistent state, like last_mode.
+
+        The AC never reports its timer back, so the record is whatever we last
+        commanded. Both arming paths (the nightly schedule and a manual "off in
+        N minutes" from the UI) funnel through send(), so both produce a row.
+        A short frame (fan, target) carries no timer field and leaves the
+        record alone: the AC keeps counting down.
+        """
+        minutes = payload.get("off_timer_min")
+        if minutes:
+            unit.set_off_timer(self._clock.now() + timedelta(minutes=minutes))
+        elif minutes == 0 or payload.get("mode") == "off":
+            unit.clear_off_timer()
 
     def on_state(self, unit_id: str, field: str, value: str) -> None:
         """Handle an incoming state-topic value for one field of one unit."""
