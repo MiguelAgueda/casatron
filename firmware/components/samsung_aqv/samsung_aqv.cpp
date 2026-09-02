@@ -127,18 +127,23 @@ void SamsungAQVClimate::transmit_state() {
   // is the only way the rest of the system learns the unit went off.
   if (extended && this->off_timer_pending_) {
     this->cancel_timeout("off_timer");
+    this->off_timer_active_ = false;
     uint16_t armed = this->off_timer_min_;
     if (armed > SAMSUNG_AQV_MAX_TIMER_MIN) armed = SAMSUNG_AQV_MAX_TIMER_MIN;
     armed = (uint16_t) ((armed / 10) * 10);  // the AC floors to 10-minute steps
     if (armed > 0 && st.power) {
+      this->off_timer_active_ = true;
+      ESP_LOGI(TAG, "off timer armed for %u min: dead-man's switch suppressed until it elapses", (unsigned) armed);
       this->set_timeout("off_timer", (uint32_t) armed * 60000UL, [this]() {
         ESP_LOGI(TAG, "off timer elapsed: marking climate OFF (no IR sent)");
+        this->off_timer_active_ = false;
         this->mode = climate::CLIMATE_MODE_OFF;
         this->publish_state();
       });
     }
   } else if (!st.power) {
     this->cancel_timeout("off_timer");  // an explicit OFF makes any countdown moot
+    this->off_timer_active_ = false;
   }
 
   this->off_timer_pending_ = false;

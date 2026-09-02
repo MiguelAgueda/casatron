@@ -44,12 +44,18 @@ class SamsungAQVClimate : public climate_ir::ClimateIR {
     this->off_timer_pending_ = true;  // shares the "send extended, one-shot" flag
   }
 
+  /* True while the AC is counting down an off timer that this node armed.
+   * The AC will shut itself down when it elapses, so the dead-man's switch
+   * must not transmit a redundant OFF (and chime) in the meantime. */
+  bool off_timer_active() const { return this->off_timer_active_; }
+
  protected:
   void transmit_state() override;
   void send_frame_(const uint8_t *frame, size_t len);
 
   samsung_aqv_mode_t last_active_mode_{SAMSUNG_AQV_MODE_COOL};
   bool off_timer_pending_{false};
+  bool off_timer_active_{false};
   uint16_t off_timer_min_{0};
   uint16_t on_timer_min_{0};
 };

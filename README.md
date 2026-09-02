@@ -30,7 +30,10 @@ Home Assistant — no discovery, no dashboards, no continuous control loops.
 
 1. **The orchestrator is the only brain.** Casitas hold no schedules and serve no UI.
 2. **Dead-man's switch on nodes.** No orchestrator heartbeat for 6h → the casita
-   transmits AC OFF once. This is the only autonomous behavior a casita has.
+   transmits AC OFF once. This is the only autonomous behavior a casita has,
+   and it is suppressed while the AC is counting down an off timer the node
+   armed: the AC will shut itself off silently, and a fallback OFF would only
+   add a chime, likely at night.
 3. **Scheduler is one-shot, not a thermostat.** Conditions are evaluated at trigger
    time only — no continuous loop, no hysteresis, no overnight re-evaluation.
    Off is silent: the on-time job sends ON, then five seconds later the same
