@@ -142,10 +142,19 @@ reads broker credentials from `secrets.yaml` itself:
 cd firmware/casita-1 && ../.venv/bin/esphome logs casita-1.yaml --device MQTT
 ```
 
-**`heatpumpir` transmits blind.** The AC sends nothing back. A confirmed climate
-state in the orchestrator means the node executed the transmit call — not that
-photons left the LED, and not that the AC heard it. Everything past GPIO18 has to
-be verified physically.
+**IR transmits blind.** The AC sends nothing back. A confirmed climate state in
+the orchestrator means the node executed the transmit call — not that photons
+left the LED, and not that the AC heard it. Everything past GPIO18 has to be
+verified physically. The node logs every frame it sends
+(`samsung_aqv.climate: TX ...` with the hex bytes), which is the fastest way to
+see exactly what was encoded.
+
+**OFF frames carry a mode byte, and the AC remembers it.** Recorded failure
+(2026-09-02): the stock `heatpumpir` platform hardcodes mode=HEAT into every
+Samsung power-OFF frame, so after any Casatron OFF the unit came back on in
+HEAT. The in-tree `samsung_aqv` component sends OFF with the last active mode
+instead. If the unit ever powers on in the wrong mode again, read the last
+`TX` line in the node log before suspecting anything else.
 
 **The orchestrator's `/api/state` is the fastest way to check the software half:**
 
@@ -182,6 +191,18 @@ correctly but has effective gain below 1 and won't saturate is the signature of
 reverse-active gain collapses from ~100 to roughly 1–5. Root cause was a mirrored
 TO-92 pinout. Not the protocol, not the firmware, not MQTT.
 
-Only once the LED is confirmed emitting is the protocol worth suspecting.
-`samsung_fjm` and `samsung_aqv12msan` are the other valid `heatpumpir` enum
-values for Samsung wall units.
+**Off timer facts (measured 2026-09-02).** The AC rejects a timer frame while
+it is off: no beep, nothing happens. Send ON first, then the timer on a second
+frame a few seconds later. It accepts 10-minute values even though the OEM
+remote only offers whole hours, and it shuts down silently when the timer
+elapses. The timer lives in the middle section of the 21-byte frame, in the
+fields IRremoteESP8266 labels "off"; the OEM remote for this unit was only
+ever seen setting the "on" fields, so those labels were confirmed by the
+10-minute shutdown test rather than by capture.
+
+Only once the LED is confirmed emitting is the protocol worth suspecting. The
+encoder is checked on the host against real remote captures (`make
+firmware-test`), so a protocol fault is far more likely to be timing than
+bytes: `samsung_aqv_frame.h` documents the alternative captured timings to try.
+To compare against the OEM remote directly, add `dump: raw` under
+`remote_receiver:` and hold the remote up to the TSOP.

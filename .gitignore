@@ -8,3 +8,4 @@ __pycache__/
 firmware/**/secrets.yaml
 firmware/**/.esphome/
 .playwright-mcp/
+firmware/tests/.build/

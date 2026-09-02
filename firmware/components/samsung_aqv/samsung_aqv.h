@@ -1,0 +1,56 @@
+#pragma once
+
+#include "esphome/components/climate_ir/climate_ir.h"
+
+#include "samsung_aqv_frame.h"
+
+namespace esphome::samsung_aqv {
+
+/* climate_ir subclass that encodes the Samsung AQV frame itself (see
+ * samsung_aqv_frame.h for why heatpumpir was dropped).
+ *
+ * Behaviour that differs from heatpumpir, on purpose:
+ *  - OFF frames carry the last active mode, never a hardcoded HEAT.
+ *  - Ordinary changes send the 14-byte short frame; power changes and
+ *    timer sets send the 21-byte extended frame, like the OEM remote.
+ *  - set_off_timer_minutes() arms a one-shot off timer that rides on the
+ *    next transmitted frame (and forces that frame to be extended). 0
+ *    explicitly clears any timer the AC is holding.
+ */
+class SamsungAQVClimate : public climate_ir::ClimateIR {
+ public:
+  SamsungAQVClimate()
+      : climate_ir::ClimateIR(SAMSUNG_AQV_MIN_TEMP_C, SAMSUNG_AQV_MAX_TEMP_C, 1.0f, true, true,
+                              {climate::CLIMATE_FAN_AUTO, climate::CLIMATE_FAN_LOW, climate::CLIMATE_FAN_MEDIUM,
+                               climate::CLIMATE_FAN_HIGH},
+                              {climate::CLIMATE_SWING_OFF, climate::CLIMATE_SWING_VERTICAL,
+                               climate::CLIMATE_SWING_HORIZONTAL, climate::CLIMATE_SWING_BOTH}) {}
+
+  void setup() override;
+  void dump_config() override;
+
+  /* Minutes from now until the AC turns itself off; 0 clears. Consumed by
+   * the next transmit_state(), so call it right before ClimateCall::perform(). */
+  void set_off_timer_minutes(uint16_t minutes) {
+    this->off_timer_min_ = minutes;
+    this->off_timer_pending_ = true;
+  }
+  /* Same, for the AC's on timer (turn on N minutes from now). */
+  void set_on_timer_minutes(uint16_t minutes) {
+    this->on_timer_min_ = minutes;
+    this->off_timer_pending_ = true;  // shares the "send extended, one-shot" flag
+  }
+
+ protected:
+  void transmit_state() override;
+  void send_frame_(const uint8_t *frame, size_t len);
+
+  samsung_aqv_mode_t last_active_mode_{SAMSUNG_AQV_MODE_COOL};
+  bool force_extended_{true};  // first frame after boot is always extended
+  bool last_sent_power_{false};
+  bool off_timer_pending_{false};
+  uint16_t off_timer_min_{0};
+  uint16_t on_timer_min_{0};
+};
+
+}  // namespace esphome::samsung_aqv

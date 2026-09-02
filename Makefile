@@ -5,7 +5,7 @@ PYTEST := $(VENV)/bin/pytest
 PI_HOST ?= pi@raspberrypi.local
 MOSQ_PORT ?= 18830
 
-.PHONY: venv test integration run-local fake-casita deploy flash
+.PHONY: venv test integration run-local fake-casita deploy flash firmware-test
 
 venv:
 	$(PY) -m venv $(VENV)
@@ -31,3 +31,10 @@ deploy:
 
 flash:
 	cd firmware/casita-1 && esphome run casita-1.yaml
+
+# Host-side check of the Samsung AQV IR frame encoder against real remote
+# captures (plain C, no toolchain beyond gcc). Run before any firmware flash.
+firmware-test:
+	mkdir -p firmware/tests/.build
+	$(CC) -std=c11 -Wall -Wextra -Werror -o firmware/tests/.build/test_samsung_aqv_frame firmware/tests/test_samsung_aqv_frame.c
+	firmware/tests/.build/test_samsung_aqv_frame
