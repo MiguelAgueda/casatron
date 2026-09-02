@@ -135,6 +135,13 @@ class Unit:
     def persist_last_mode(self, mode: str) -> None:
         self._store.set_last_mode(self.id, mode)
 
+    def desired_state(self) -> dict:
+        """Casatron's own record of the full climate state it last sent."""
+        return self._store.get_desired(self.id)
+
+    def set_desired_state(self, fields: dict) -> None:
+        self._store.set_desired(self.id, fields)
+
 
 class Registry:
     def __init__(self, cfg: Config, store: Store):

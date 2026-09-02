@@ -138,7 +138,9 @@ def test_full_on_verify_off_cycle(rig):
     _pump(scheduler, clock, seconds=6.0)
     wait_for(lambda: len(set_commands) >= on_commands + 1, desc="off-timer follow-up publish")
     timer_cmd = json.loads(set_commands[-1])
-    assert timer_cmd == {"mode": "cool", "off_timer_min": 510}
+    # Full state on every frame (Casatron owns it), plus the one-shot timer.
+    assert timer_cmd == {"mode": "cool", "target_c": 22.0, "fan": "auto", "swing": "off",
+                         "off_timer_min": 510}
     # The timer field has no state topic; it must not leave the unit unconfirmed.
     _pump(scheduler, clock, seconds=11.0)
     assert unit.unconfirmed is False

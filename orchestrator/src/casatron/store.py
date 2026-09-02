@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS suspensions (
 CREATE TABLE IF NOT EXISTS last_modes (
   unit_id TEXT PRIMARY KEY, mode TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS desired_state (
+  unit_id TEXT NOT NULL, field TEXT NOT NULL, value_json TEXT NOT NULL,
+  PRIMARY KEY (unit_id, field)
+);
 CREATE TABLE IF NOT EXISTS off_timers (
   unit_id TEXT PRIMARY KEY, off_at_utc TEXT NOT NULL
 );
@@ -70,6 +74,23 @@ class Store:
     def clear_suspension(self, unit_id: str) -> None:
         with self._lock, self._db:
             self._db.execute("DELETE FROM suspensions WHERE unit_id = ?", (unit_id,))
+
+    def get_desired(self, unit_id: str) -> dict:
+        """The full climate state Casatron last commanded (mode/target_c/fan/swing)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT field, value_json FROM desired_state WHERE unit_id = ?", (unit_id,)
+            ).fetchall()
+        return {k: json.loads(v) for k, v in rows}
+
+    def set_desired(self, unit_id: str, fields: dict) -> None:
+        """Merge `fields` into the unit's desired state (partial updates allowed)."""
+        with self._lock, self._db:
+            self._db.executemany(
+                "INSERT INTO desired_state (unit_id, field, value_json) VALUES (?, ?, ?) "
+                "ON CONFLICT (unit_id, field) DO UPDATE SET value_json = excluded.value_json",
+                [(unit_id, k, json.dumps(v)) for k, v in fields.items()],
+            )
 
     def get_last_mode(self, unit_id: str) -> str | None:
         with self._lock:

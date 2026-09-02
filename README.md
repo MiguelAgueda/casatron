@@ -102,9 +102,14 @@ ESPHome command topic triggers its own immediate IR transmission; sending a
 multi-field change as several publishes would mean several IR blasts with
 stale intermediate values, and a missed final blast could strand the AC in a
 mixed state. Casatron therefore sends every command — including plain on/off —
-as one JSON publish (`{"mode":"cool","target_c":22.0,"fan":"auto","swing":"off"}`,
-all fields optional) so the casita builds a single `ClimateCall` and transmits
-once. The individual command topics stay enabled on the node for manual
+as one JSON publish (`{"mode":"cool","target_c":22.0,"fan":"auto","swing":"off"}`)
+so the casita builds a single `ClimateCall` and transmits once. Every publish
+carries all four fields: Casatron persists the full desired state per unit
+(SQLite `desired_state`) and merges each partial UI or scheduler command over
+it, so the node never fills in a field from its own memory and a frame can
+only contain what Casatron decided. On a fresh store the record is seeded
+from the node's last-transmitted state, then from the configured schedule
+settings with swing off. The individual command topics stay enabled on the node for manual
 `mosquitto_pub` debugging, but the orchestrator never publishes to them.
 
 One extra field: `"off_timer_min": N` arms the AC's own off timer (N minutes

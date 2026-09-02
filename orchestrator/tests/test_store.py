@@ -66,3 +66,11 @@ def test_clear_off_timer(store):
     store.clear_off_timer("u1")
     assert store.get_off_timer("u1") is None
     store.clear_off_timer("u1")  # clearing nothing is not an error
+
+
+def test_desired_state_roundtrip(store):
+    assert store.get_desired("u1") == {}
+    store.set_desired("u1", {"mode": "cool", "target_c": 23.0, "fan": "medium", "swing": "off"})
+    store.set_desired("u1", {"fan": "high"})  # partial update merges
+    assert store.get_desired("u1") == {"mode": "cool", "target_c": 23.0, "fan": "high", "swing": "off"}
+    assert store.get_desired("u2") == {}

@@ -29,6 +29,11 @@ TARGET_C_TOLERANCE = 0.25
 # retry would re-transmit (another IR blast, another beep) for nothing.
 UNVERIFIABLE_FIELDS = {"off_timer_min", "on_timer_min"}
 
+# The climate state every published command carries in full, in this order.
+# Casatron owns it (persisted per unit); the node never fills in a field from
+# its own memory, so a frame can only ever contain what Casatron decided.
+DESIRED_FIELDS = ("mode", "target_c", "fan", "swing")
+
 # Performs the actual atomic-set MQTT publish for `unit` with the given payload.
 PublishFn = Callable[[Unit, dict], None]
 
@@ -66,8 +71,14 @@ class Verifier:
         self._pending: dict[str, _Pending] = {}
 
     def send(self, unit: Unit, payload: dict) -> None:
-        """Publish an atomic set and start (or replace) confirmation tracking."""
-        payload = dict(payload)
+        """Publish an atomic set and start (or replace) confirmation tracking.
+
+        `payload` may be partial (e.g. {"fan": "high"}); it is merged over the
+        unit's persisted desired state so the published command always
+        carries every DESIRED_FIELDS entry, plus any unverifiable extras.
+        """
+        payload = self._full_state(unit, payload)
+        unit.set_desired_state({k: payload[k] for k in DESIRED_FIELDS})
         unit.last_commanded = dict(payload)
         if "mode" in payload:
             unit.persist_last_mode(payload["mode"])
@@ -109,6 +120,34 @@ class Verifier:
             )
 
         self._publish_fn(unit, payload)
+
+    def _full_state(self, unit: Unit, payload: dict) -> dict:
+        """Merge a possibly partial command over Casatron's desired state.
+
+        Seeding order when a field has never been recorded: the node's
+        confirmed mirror (the last thing it transmitted, the best available
+        guess on a fresh store), then the unit's configured schedule settings
+        with swing off. After the first send, Casatron's record wins forever.
+        """
+        desired = unit.desired_state()
+        sched = unit.cfg.schedule
+        defaults = {
+            "mode": sched.mode, "target_c": sched.setpoint_c, "fan": sched.fan, "swing": "off",
+        }
+        full: dict = {}
+        for field in DESIRED_FIELDS:
+            if field in payload:
+                full[field] = payload[field]
+            elif field in desired:
+                full[field] = desired[field]
+            elif unit.state.get(field) is not None:
+                full[field] = unit.state[field]
+            else:
+                full[field] = defaults[field]
+        for name, value in payload.items():
+            if name not in DESIRED_FIELDS:
+                full[name] = value
+        return full
 
     def _record_off_timer(self, unit: Unit, payload: dict) -> None:
         """Mirror the AC's off timer into persistent state, like last_mode.

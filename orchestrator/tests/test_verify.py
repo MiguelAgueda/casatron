@@ -30,12 +30,14 @@ def test_full_confirm_single_publish_no_retry(registry, store, clock):
     v.send(unit, {"mode": "cool", "target_c": 22.0, "fan": "auto"})
 
     assert len(pub.calls) == 1
-    assert unit.last_commanded == {"mode": "cool", "target_c": 22.0, "fan": "auto"}
+    # Full state on every send: swing came from the config default ("off").
+    assert unit.last_commanded == {"mode": "cool", "target_c": 22.0, "fan": "auto", "swing": "off"}
     assert store.get_last_mode("casita-1") == "cool"
 
     v.on_state("casita-1", "mode", "cool")
     v.on_state("casita-1", "target_c", "22.0")
     v.on_state("casita-1", "fan", "auto")
+    v.on_state("casita-1", "swing", "off")
     assert unit.unconfirmed is False
 
     clock.advance(11)
@@ -107,6 +109,7 @@ def test_no_confirmation_warns_after_two_attempts(registry, clock, caplog):
 
 def test_late_state_after_unconfirmed_clears_flag(registry, clock):
     unit = registry.get("casita-1")
+    unit.state = {"target_c": 22.0, "fan": "auto", "swing": "off"}  # only mode will be awaited
     pub = Recorder()
     v = Verifier(registry, pub, clock)
 
@@ -123,7 +126,7 @@ def test_late_state_after_unconfirmed_clears_flag(registry, clock):
 
 def test_mirror_pruning_makes_resend_instant_noop(registry, clock):
     unit = registry.get("casita-1")
-    unit.state = {"mode": "off"}
+    unit.state = {"mode": "off", "target_c": 22.0, "fan": "auto", "swing": "off"}
     pub = Recorder()
     v = Verifier(registry, pub, clock)
 
@@ -139,6 +142,7 @@ def test_mirror_pruning_makes_resend_instant_noop(registry, clock):
 
 def test_new_send_replaces_old_pending(registry, clock):
     unit = registry.get("casita-1")
+    unit.state = {"target_c": 22.0, "fan": "auto", "swing": "off"}  # only mode will be awaited
     pub = Recorder()
     v = Verifier(registry, pub, clock)
 
@@ -186,12 +190,14 @@ def test_unverifiable_fields_are_published_but_not_awaited(registry, clock):
     part of the confirmation set (else it times out and the retry re-arms
     the timer with another IR blast and another beep)."""
     unit = registry.get("casita-1")
-    unit.state = {"mode": "cool"}
+    unit.state = {"mode": "cool", "target_c": 22.0, "fan": "auto", "swing": "off"}
     pub = Recorder()
     v = Verifier(registry, pub, clock)
 
     v.send(unit, {"mode": "cool", "off_timer_min": 510})
-    assert pub.calls == [("casita-1", {"mode": "cool", "off_timer_min": 510})]
+    assert len(pub.calls) == 1
+    sent = pub.calls[0][1]
+    assert sent["mode"] == "cool" and sent["off_timer_min"] == 510
     assert unit.unconfirmed is False
 
     clock.advance(11)
@@ -201,6 +207,7 @@ def test_unverifiable_fields_are_published_but_not_awaited(registry, clock):
 
 def test_unverifiable_field_alongside_unconfirmed_mode_awaits_only_mode(registry, clock):
     unit = registry.get("casita-1")
+    unit.state = {"target_c": 22.0, "fan": "auto", "swing": "off"}  # only mode will be awaited
     pub = Recorder()
     v = Verifier(registry, pub, clock)
 
@@ -263,3 +270,63 @@ def test_send_short_frame_leaves_off_timer_alone(registry, clock):
     v.send(unit, {"fan": "low"})
 
     assert unit.off_timer(clock.now()) == armed
+
+
+# --------------------------------------------------------------------------
+# Full-state sends: Casatron owns the desired state, the node fills in nothing
+# --------------------------------------------------------------------------
+
+
+def test_send_always_publishes_full_state(registry, store, clock):
+    """A partial command is merged over Casatron's persisted desired state so
+    every frame carries mode/target_c/fan/swing. The node's own memory must
+    never decide a field (2026-09-02: a plain 'cool' went out with swing
+    vertical because the node remembered it)."""
+    unit = registry.get("casita-1")
+    store.set_desired("casita-1", {"mode": "cool", "target_c": 23.0, "fan": "medium", "swing": "off"})
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"target_c": 21.0})
+
+    assert pub.calls == [("casita-1", {"mode": "cool", "target_c": 21.0, "fan": "medium", "swing": "off"})]
+    assert unit.last_commanded == {"mode": "cool", "target_c": 21.0, "fan": "medium", "swing": "off"}
+
+
+def test_send_persists_desired_state(registry, store, clock):
+    unit = registry.get("casita-1")
+    store.set_desired("casita-1", {"mode": "cool", "target_c": 23.0, "fan": "medium", "swing": "off"})
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"fan": "high", "off_timer_min": 60})
+
+    assert store.get_desired("casita-1") == {"mode": "cool", "target_c": 23.0, "fan": "high", "swing": "off"}
+    sent = pub.calls[0][1]
+    assert sent["off_timer_min"] == 60 and sent["fan"] == "high"
+
+
+def test_send_seeds_desired_from_mirror_when_no_record(registry, store, clock):
+    """First command ever on a fresh store: the node's last-transmitted state
+    is the best available guess, and from then on Casatron owns it."""
+    unit = registry.get("casita-1")
+    unit.state = {"mode": "heat", "target_c": 24.0, "fan": "low", "swing": "vertical"}
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"mode": "cool"})
+
+    assert pub.calls == [("casita-1", {"mode": "cool", "target_c": 24.0, "fan": "low", "swing": "vertical"})]
+    assert store.get_desired("casita-1") == {"mode": "cool", "target_c": 24.0, "fan": "low", "swing": "vertical"}
+
+
+def test_send_seeds_desired_from_config_when_nothing_known(registry, store, clock):
+    """No record and an empty mirror: fall back to the schedule's own
+    settings and swing off, so a frame is never built from node memory."""
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"mode": "off"})
+
+    assert pub.calls == [("casita-1", {"mode": "off", "target_c": 22.0, "fan": "auto", "swing": "off"})]
