@@ -190,7 +190,10 @@ The AC is driven by an in-tree ESPHome external component,
 `samsung_aqv_frame.h` is a pure, C-compatible encoder for the Samsung AQV
 14/21-byte frames (layout and checksum per IRremoteESP8266's captures);
 `samsung_aqv.cpp` is the thin `climate_ir` subclass that turns bytes into
-marks and spaces. `make firmware-test` compiles the encoder with plain gcc and
+marks and spaces. Frame shape is stateless: OFF and timer frames are the
+21-byte extended form, everything else (power ON included) the 14-byte short
+form, exactly as the OEM remote was captured doing. The node keeps no memory
+of what it sent before, so a reboot cannot change the next frame. `make firmware-test` compiles the encoder with plain gcc and
 checks it byte-for-byte against real remote captures; run it before flashing.
 
 Why not heatpumpir: its Samsung encoder is stateless and hardcodes mode=HEAT

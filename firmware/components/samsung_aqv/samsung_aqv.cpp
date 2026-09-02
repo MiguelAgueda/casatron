@@ -93,7 +93,10 @@ void SamsungAQVClimate::transmit_state() {
   st.fan = fan_code(this->fan_mode.value_or(climate::CLIMATE_FAN_AUTO));
   st.swing = swing_code(this->swing_mode);
 
-  const bool extended = this->force_extended_ || st.power != this->last_sent_power_ || this->off_timer_pending_;
+  // Stateless: extended iff this frame is an OFF or carries a timer. An
+  // extended frame with zero timer fields is the AC's "cancel timer" shape,
+  // so it must never be sent for an ordinary settings change.
+  const bool extended = !st.power || this->off_timer_pending_;
 
   uint8_t frame[SAMSUNG_AQV_EXT_LEN];
   size_t len;
@@ -138,8 +141,6 @@ void SamsungAQVClimate::transmit_state() {
     this->cancel_timeout("off_timer");  // an explicit OFF makes any countdown moot
   }
 
-  this->last_sent_power_ = st.power;
-  this->force_extended_ = false;
   this->off_timer_pending_ = false;
   this->off_timer_min_ = 0;
   this->on_timer_min_ = 0;

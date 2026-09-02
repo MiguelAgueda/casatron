@@ -11,11 +11,14 @@ namespace esphome::samsung_aqv {
  *
  * Behaviour that differs from heatpumpir, on purpose:
  *  - OFF frames carry the last active mode, never a hardcoded HEAT.
- *  - Ordinary changes send the 14-byte short frame; power changes and
- *    timer sets send the 21-byte extended frame, like the OEM remote.
+ *  - Frame shape is a pure function of the frame's own content, with no
+ *    memory of what was sent before: OFF and anything carrying a timer go
+ *    as the 21-byte extended frame, everything else (including power ON)
+ *    as the 14-byte short frame. That is exactly what the OEM remote was
+ *    captured doing on 2026-09-02, and it means a node reboot can never
+ *    change what the next frame looks like.
  *  - set_off_timer_minutes() arms a one-shot off timer that rides on the
- *    next transmitted frame (and forces that frame to be extended). 0
- *    explicitly clears any timer the AC is holding.
+ *    next transmitted frame. 0 explicitly clears any timer the AC holds.
  */
 class SamsungAQVClimate : public climate_ir::ClimateIR {
  public:
@@ -46,8 +49,6 @@ class SamsungAQVClimate : public climate_ir::ClimateIR {
   void send_frame_(const uint8_t *frame, size_t len);
 
   samsung_aqv_mode_t last_active_mode_{SAMSUNG_AQV_MODE_COOL};
-  bool force_extended_{true};  // first frame after boot is always extended
-  bool last_sent_power_{false};
   bool off_timer_pending_{false};
   uint16_t off_timer_min_{0};
   uint16_t on_timer_min_{0};
