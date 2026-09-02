@@ -60,7 +60,11 @@ class UnitConfig:
     id: str
     name: str
     climate_object_id: str
-    temp_sensor_object_id: str
+    # None == a "remote-only" unit: Casatron commands the AC but no sensor
+    # reports its room temperature. Set explicitly with `temp_sensor_object_id:
+    # null`; omitting the key keeps the default, so existing configs are
+    # unaffected.
+    temp_sensor_object_id: str | None
     schedule: ScheduleConfig
 
 
@@ -142,12 +146,20 @@ def load_config(path: str | Path) -> Config:
         if uid in seen:
             raise ConfigError(f"{ctx}: duplicate unit id {uid!r}")
         seen.add(uid)
+        sensor_obj = u.get("temp_sensor_object_id", "room_temperature")
+        schedule = _schedule(u.get("schedule") or {}, f"{ctx}.schedule")
+        if sensor_obj is None and schedule.temp_gate.enabled:
+            raise ConfigError(
+                f"{ctx}: unit {uid!r} has temp_sensor_object_id: null but enables "
+                "schedule.temp_gate -- a gate with no sensor can never pass, so the "
+                "on-time job would never fire. Disable the gate or give the unit a sensor."
+            )
         units.append(UnitConfig(
             id=uid,
             name=u.get("name", uid),
             climate_object_id=u.get("climate_object_id", "ac"),
-            temp_sensor_object_id=u.get("temp_sensor_object_id", "room_temperature"),
-            schedule=_schedule(u.get("schedule") or {}, f"{ctx}.schedule"),
+            temp_sensor_object_id=sensor_obj,
+            schedule=schedule,
         ))
     return Config(
         mqtt=MqttConfig(

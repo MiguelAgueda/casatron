@@ -1,9 +1,15 @@
 # Casita node wiring (casita-1)
 
 Physical build for a casita node: a Seeed XIAO ESP32-C6 driving a Samsung wall
-AC over IR, with a TMP102 for room temperature and a TSOP38238 for capture and
-debug. Pin assignments here match `firmware/casita-1/casita-1.yaml`
-— change both together or neither.
+AC over IR, with a TSOP38238 for capture and debug. Pin assignments here match
+`firmware/casita-1/casita-1.yaml` — change both together or neither.
+
+**`casita-1` is remote-only**: it carries no temperature sensor. Room
+temperature is intended to come from a separate standalone sensor node that can
+be sited away from the AC (or outside). The TMP102 wiring is kept below for the
+integrated build, which is still supported — set `temp_sensor_object_id` in the
+orchestrator config to `null` for a remote-only unit, or to the sensor's object
+id for an integrated one.
 
 ## Pin map
 
@@ -12,8 +18,8 @@ YAML wants.
 
 | Pad   | GPIO | Net      | Connects to                              |
 |-------|------|----------|------------------------------------------|
-| D4    | 22   | I²C SDA  | TMP102 breakout `SDA`                    |
-| D5    | 23   | I²C SCL  | TMP102 breakout `SCL`                    |
+| D4    | 22   | I²C SDA  | TMP102 `SDA` (integrated build only)     |
+| D5    | 23   | I²C SCL  | TMP102 `SCL` (integrated build only)     |
 | D9    | 20   | IR_RX    | TSOP38238 output net                     |
 | D10   | 18   | IR_TX    | 330 Ω → transistor base net              |
 | 3V3   | —    | +3V3     | TMP102 supply; TSOP supply via 100 Ω     |
@@ -42,7 +48,8 @@ no boot-mode trap to design around.
 IR transmitter goes dark while everything else keeps working, which looks like a
 protocol fault and isn't one.
 
-**TMP102 breakout** (silkscreen-labeled, so pads are named directly)
+**TMP102 breakout** — *integrated build only; not fitted on `casita-1`.*
+Silkscreen-labeled, so pads are named directly.
 
 | Pad    | Goes to | Note                                          |
 |--------|---------|-----------------------------------------------|
@@ -114,8 +121,9 @@ Power up between stages rather than building the whole thing and hoping.
 
 1. **Rails only.** Flash and confirm WiFi associates and MQTT connects with
    nothing else attached.
-2. **TMP102.** Watch for the I²C scan finding `0x48` and a plausible
-   `Got Temperature=` line. Nothing found means SDA/SCL swapped or no supply.
+2. **TMP102** *(integrated build only)*. Watch for the I²C scan finding `0x48`
+   and a plausible `Got Temperature=` line. Nothing found means SDA/SCL swapped
+   or no supply. Skip this stage on a remote-only node.
 3. **IR transmitter.** Send a command and confirm the AC responds.
 4. **TSOP receiver.** Optional; add `dump: raw` under `remote_receiver:`
    temporarily to capture the OEM remote, then remove it — it's noisy.

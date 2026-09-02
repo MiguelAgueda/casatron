@@ -157,16 +157,21 @@ def bind_units(client: MqttClient, registry: Registry, verifier, clock) -> None:
 
         client.subscribe(status_topic(device), on_status)
 
-        def on_temp(topic: str, payload: str, unit=unit) -> None:
-            try:
-                value = float(payload)
-            except ValueError:
-                logger.warning("unit %s: unparseable temperature payload %r", unit.id, payload)
-                return
-            unit.temp = TempReading(value, clock.now())
-            unit.last_seen = clock.now()
+        # A remote-only unit (temp_sensor_object_id: null) has no sensor topic
+        # to subscribe to. Skipping it entirely keeps unit.temp permanently
+        # None rather than leaving a frozen last-known reading in the UI.
+        if unit.cfg.temp_sensor_object_id is not None:
 
-        client.subscribe(sensor_state_topic(device, unit.cfg.temp_sensor_object_id), on_temp)
+            def on_temp(topic: str, payload: str, unit=unit) -> None:
+                try:
+                    value = float(payload)
+                except ValueError:
+                    logger.warning("unit %s: unparseable temperature payload %r", unit.id, payload)
+                    return
+                unit.temp = TempReading(value, clock.now())
+                unit.last_seen = clock.now()
+
+            client.subscribe(sensor_state_topic(device, unit.cfg.temp_sensor_object_id), on_temp)
 
         for field in FIELD_STATE_TOPIC:
 

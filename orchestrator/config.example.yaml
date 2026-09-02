@@ -16,6 +16,12 @@ units:
   - id: casita-1     # must match the ESPHome device name
     name: "Bedroom"
     climate_object_id: ac
+    # The ESPHome sensor object publishing this room's temperature. Set to
+    # `null` for a "remote-only" unit -- one Casatron commands but that
+    # reports no temperature (no sensor on the node). A remote-only unit
+    # hides the temperature readout in the UI and may not enable temp_gate;
+    # doing so is rejected at startup, since a gate with no sensor could
+    # never pass. Omitting the key entirely keeps the default below.
     temp_sensor_object_id: room_temperature
     schedule:
       enabled: true

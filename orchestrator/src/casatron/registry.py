@@ -54,6 +54,11 @@ class Unit:
         return self.cfg.id
 
     @property
+    def has_temp_sensor(self) -> bool:
+        """False for a "remote-only" unit: commanded, but reports no room temp."""
+        return self.cfg.temp_sensor_object_id is not None
+
+    @property
     def name(self) -> str:
         return self._store.get_overrides(self.id).get("name", self.cfg.name)
 
@@ -95,6 +100,11 @@ class Unit:
                 raise ValueError(f"fan must be one of {sorted(VALID_FAN_MODES)}")
             elif key == "schedule.setpoint_c":
                 validate_setpoint(value, key)
+            elif key == "schedule.temp_gate.enabled" and value and not self.has_temp_sensor:
+                raise ValueError(
+                    "cannot enable the temperature gate on a unit with no temperature "
+                    "sensor -- it could never pass, so the schedule would never fire"
+                )
         for key, value in changes.items():
             self._store.set_override(self.id, key, value)
 

@@ -80,3 +80,41 @@ def test_rejects_missing_file(tmp_path):
 def test_rejects_no_units(tmp_path):
     with pytest.raises(ConfigError, match="no units"):
         load_config(write(tmp_path, BASE.split("units:")[0]))
+
+
+# --- remote-only units (no temperature sensor) -------------------------
+
+SENSORLESS = """
+mqtt: {host: 127.0.0.1, port: 1883, username: u, password: p}
+timezone: America/Los_Angeles
+web: {bind: 127.0.0.1, port: 8080}
+units:
+  - id: casita-1
+    name: "Bedroom"
+    temp_sensor_object_id: null
+    schedule:
+      enabled: true
+      on_time: "22:30"
+      off_time: "07:00"
+      mode: cool
+      setpoint_c: 22
+      fan: auto
+      temp_gate: {enabled: %s, above_c: 24.5}
+"""
+
+
+def test_null_temp_sensor_means_remote_only(tmp_path):
+    cfg = load_config(write(tmp_path, SENSORLESS % "false"))
+    assert cfg.units[0].temp_sensor_object_id is None
+
+
+def test_omitted_temp_sensor_still_defaults(tmp_path):
+    """Omitting the key must NOT silently turn an existing unit remote-only."""
+    cfg = load_config(write(tmp_path, BASE))
+    assert cfg.units[0].temp_sensor_object_id == "room_temperature"
+
+
+def test_rejects_temp_gate_on_sensorless_unit(tmp_path):
+    with pytest.raises(ConfigError) as exc:
+        load_config(write(tmp_path, SENSORLESS % "true"))
+    assert "casita-1" in str(exc.value)

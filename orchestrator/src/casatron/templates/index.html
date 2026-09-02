@@ -477,8 +477,8 @@
         <label class="field">Target °F<input type="number" data-field="sched-setpoint" min="61" max="86" step="1" inputmode="numeric"></label>
         <label class="field">Fan<select data-field="sched-fan"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
       </div>
-      <label class="check"><input type="checkbox" data-field="gate-enabled"> <span data-field="gate-label">Only if the room is above</span></label>
-      <label class="field" style="max-width:9rem">Threshold °F<input type="number" data-field="gate-f" min="40" max="100" step="1" inputmode="numeric"></label>
+      <label class="check" data-field="gate-check"><input type="checkbox" data-field="gate-enabled"> <span data-field="gate-label">Only if the room is above</span></label>
+      <label class="field" data-field="gate-field" style="max-width:9rem">Threshold °F<input type="number" data-field="gate-f" min="40" max="100" step="1" inputmode="numeric"></label>
       <button class="btn primary" data-action="save-schedule">Save schedule</button>
     </div>
   </details>
@@ -695,6 +695,13 @@ function fillScheduleEditor(root, unit) {
   $(root, "gate-f").value = Math.round(cToF(s.temp_gate.above_c));
   $(root, "gate-label").textContent =
     s.mode === "heat" ? "Only if the room is below" : "Only if the room is above";
+  /* A gate needs a sensor to read; without one the API rejects enabling it,
+     so don't offer the control at all. */
+  const hasSensor = unit.has_temp_sensor !== false;
+  $(root, "gate-check").hidden = !hasSensor;
+  $(root, "gate-field").hidden = !hasSensor;
+  $(root, "gate-enabled").disabled = !hasSensor;
+  if (!hasSensor) $(root, "gate-enabled").checked = false;
 }
 
 function updateCard(entry, unit, nowIso) {
@@ -716,7 +723,21 @@ function updateCard(entry, unit, nowIso) {
   root.classList.toggle("offline-lock", !unit.available);
   $(root, "offline-badge").hidden = unit.available;
 
-  if (unit.temp) {
+  /* Remote-only units report no room temperature, so the hero shows the
+     target setpoint instead of an empty readout. */
+  if (unit.has_temp_sensor === false) {
+    const target = pending.includes("target_c") && unit.last_commanded
+      ? unit.last_commanded.target_c
+      : st.target_c;
+    const meta = $(root, "temp-meta");
+    $(root, "temp").textContent = (target === undefined || target === null)
+      ? "--"
+      : Math.round(cToF(target));
+    meta.textContent = displayMode === "off"
+      ? "off"
+      : `set to ${displayMode.replace("_", " ")}`;
+    meta.classList.remove("stale");
+  } else if (unit.temp) {
     $(root, "temp").textContent = cToF(unit.temp.value_c).toFixed(1);
     const mins = agoMinutes(unit.temp.at, nowIso);
     const meta = $(root, "temp-meta");

@@ -59,6 +59,9 @@ def unit_json(unit: Unit, now: datetime) -> dict:
         "name": unit.name,
         "available": unit.available,
         "last_seen": unit.last_seen.isoformat() if unit.last_seen else None,
+        # False => remote-only unit; the UI hides the temperature hero and the
+        # gate controls rather than showing an empty reading.
+        "has_temp_sensor": unit.has_temp_sensor,
         "temp": temp,
         "state": unit.state,
         "last_commanded": unit.last_commanded,

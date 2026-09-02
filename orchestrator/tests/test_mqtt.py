@@ -248,3 +248,87 @@ def test_publish_uses_qos1_and_retain_flag(cfg, monkeypatch):
     assert payload == "12345"
     assert qos == 1
     assert retain is False
+
+
+# --- remote-only units: no sensor subscription --------------------------
+
+SENSORLESS_YAML = """
+mqtt: {host: 127.0.0.1, port: 1883, username: u, password: p}
+timezone: America/Los_Angeles
+web: {bind: 127.0.0.1, port: 8080}
+db_path: ":memory:"
+units:
+  - id: casita-1
+    name: "Bedroom"
+    climate_object_id: ac
+    temp_sensor_object_id: null
+    schedule:
+      enabled: true
+      on_time: "22:30"
+      off_time: "07:00"
+      mode: cool
+      setpoint_c: 22
+      fan: auto
+      temp_gate: {enabled: false, above_c: 24.5}
+"""
+
+
+def _sensorless_registry(tmp_path):
+    from casatron.config import load_config
+    from casatron.registry import Registry
+    from casatron.store import Store
+    p = tmp_path / "sensorless.yaml"
+    p.write_text(SENSORLESS_YAML)
+    return Registry(load_config(p), Store(":memory:"))
+
+
+def test_remote_only_unit_subscribes_to_no_sensor_topic(tmp_path, clock):
+    """Without this, bind_units subscribes to the garbage topic
+    '<device>/sensor/None/state' -- harmless-looking, but a real
+    subscription that can still land a reading on a unit that has no sensor.
+    """
+    from casatron.config import MqttConfig
+
+    reg = _sensorless_registry(tmp_path)
+    client = MqttClient(MqttConfig("127.0.0.1", 1883, "u", "p"))
+
+    class _V:
+        def on_state(self, unit_id, field, value):
+            pass
+
+    bind_units(client, reg, _V(), clock)
+
+    sensor_filters = [f for f, _ in client._handlers if "/sensor/" in f]
+    assert sensor_filters == []
+
+
+def test_remote_only_unit_ignores_a_publish_on_its_sensor_topic(tmp_path, clock):
+    from casatron.config import MqttConfig
+
+    reg = _sensorless_registry(tmp_path)
+    client = MqttClient(MqttConfig("127.0.0.1", 1883, "u", "p"))
+
+    class _V:
+        def on_state(self, unit_id, field, value):
+            pass
+
+    bind_units(client, reg, _V(), clock)
+    client.dispatch(f"{DEVICE}/sensor/None/state", "27.2")
+
+    assert reg.get(DEVICE).temp is None
+
+
+def test_normal_unit_still_receives_temperature(registry, clock):
+    from casatron.config import MqttConfig
+
+    client = MqttClient(MqttConfig("127.0.0.1", 1883, "u", "p"))
+
+    class _V:
+        def on_state(self, unit_id, field, value):
+            pass
+
+    bind_units(client, registry, _V(), clock)
+    client.dispatch(sensor_state_topic(DEVICE, SENSOR_OBJ), "27.2")
+
+    assert registry.get(DEVICE).temp is not None
+    assert registry.get(DEVICE).temp.value_c == 27.2

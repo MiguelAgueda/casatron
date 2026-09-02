@@ -327,3 +327,55 @@ def test_suspend_unknown_unit_404(client, clock):
 def test_suspend_delete_unknown_unit_404(client):
     resp = client.delete("/api/units/nope/suspend")
     assert resp.status_code == 404
+
+
+# --- remote-only units --------------------------------------------------
+
+SENSORLESS_YAML = """
+mqtt: {host: 127.0.0.1, port: 1883, username: u, password: p}
+timezone: America/Los_Angeles
+web: {bind: 127.0.0.1, port: 8080}
+db_path: ":memory:"
+units:
+  - id: casita-1
+    name: "Bedroom"
+    climate_object_id: ac
+    temp_sensor_object_id: null
+    schedule:
+      enabled: true
+      on_time: "22:30"
+      off_time: "07:00"
+      mode: cool
+      setpoint_c: 22
+      fan: auto
+      temp_gate: {enabled: false, above_c: 24.5}
+"""
+
+
+@pytest.fixture
+def sensorless_client(tmp_path, store, verifier, scheduler, clock):
+    from casatron.config import load_config
+    p = tmp_path / "sensorless.yaml"
+    p.write_text(SENSORLESS_YAML)
+    c = load_config(p)
+    reg = Registry(c, store)
+    return TestClient(create_app(c, reg, verifier, scheduler, clock))
+
+
+def test_unit_json_reports_has_temp_sensor_true(registry, clock):
+    payload = unit_json(registry.get(UNIT_ID), clock.now())
+    assert payload["has_temp_sensor"] is True
+
+
+def test_state_api_reports_has_temp_sensor_false_for_remote_only(sensorless_client):
+    u = sensorless_client.get("/api/state").json()["units"][0]
+    assert u["has_temp_sensor"] is False
+    assert u["temp"] is None
+
+
+def test_enabling_gate_on_remote_only_unit_is_rejected(sensorless_client):
+    r = sensorless_client.post(
+        f"/api/units/{UNIT_ID}/schedule",
+        json={"schedule.temp_gate.enabled": True},
+    )
+    assert r.status_code == 422

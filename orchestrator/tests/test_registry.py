@@ -80,3 +80,59 @@ def test_persist_last_mode(registry, store):
 def test_unknown_unit_raises(registry):
     with pytest.raises(KeyError):
         registry.get("nope")
+
+
+# --- remote-only units --------------------------------------------------
+
+SENSORLESS_YAML = """
+mqtt: {host: 127.0.0.1, port: 1883, username: u, password: p}
+timezone: America/Los_Angeles
+web: {bind: 127.0.0.1, port: 8080}
+db_path: ":memory:"
+units:
+  - id: casita-1
+    name: "Bedroom"
+    climate_object_id: ac
+    temp_sensor_object_id: null
+    schedule:
+      enabled: true
+      on_time: "22:30"
+      off_time: "07:00"
+      mode: cool
+      setpoint_c: 22
+      fan: auto
+      temp_gate: {enabled: false, above_c: 24.5}
+"""
+
+
+@pytest.fixture
+def sensorless_registry(tmp_path, store):
+    from casatron.config import load_config
+    p = tmp_path / "sensorless.yaml"
+    p.write_text(SENSORLESS_YAML)
+    return Registry(load_config(p), store)
+
+
+def test_has_temp_sensor_true_for_normal_unit(registry):
+    assert unit(registry).has_temp_sensor is True
+
+
+def test_has_temp_sensor_false_for_remote_only_unit(sensorless_registry):
+    assert unit(sensorless_registry).has_temp_sensor is False
+
+
+def test_update_schedule_rejects_enabling_gate_without_sensor(sensorless_registry):
+    with pytest.raises(ValueError):
+        unit(sensorless_registry).update_schedule({"schedule.temp_gate.enabled": True})
+
+
+def test_update_schedule_allows_disabling_gate_without_sensor(sensorless_registry):
+    u = unit(sensorless_registry)
+    u.update_schedule({"schedule.temp_gate.enabled": False})
+    assert u.effective_schedule().temp_gate.enabled is False
+
+
+def test_update_schedule_still_allows_gate_with_sensor(registry):
+    u = unit(registry)
+    u.update_schedule({"schedule.temp_gate.enabled": True})
+    assert u.effective_schedule().temp_gate.enabled is True
