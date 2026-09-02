@@ -24,6 +24,11 @@ logger = logging.getLogger(__name__)
 CONFIRM_TIMEOUT = timedelta(seconds=10)
 TARGET_C_TOLERANCE = 0.25
 
+# Payload fields the node acts on but never reports on a state topic. They
+# are published as-is and never awaited: awaiting one would time out and the
+# retry would re-transmit (another IR blast, another beep) for nothing.
+UNVERIFIABLE_FIELDS = {"off_timer_min", "on_timer_min"}
+
 # Performs the actual atomic-set MQTT publish for `unit` with the given payload.
 PublishFn = Callable[[Unit, dict], None]
 
@@ -69,6 +74,8 @@ class Verifier:
 
         awaiting: dict[str, str] = {}
         for name, expected in payload.items():
+            if name in UNVERIFIABLE_FIELDS:
+                continue
             expected_str = str(expected)
             current = unit.state.get(name)
             if current is None or not _matches(name, expected_str, str(current)):

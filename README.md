@@ -33,6 +33,10 @@ Home Assistant — no discovery, no dashboards, no continuous control loops.
    transmits AC OFF once. This is the only autonomous behavior a casita has.
 3. **Scheduler is one-shot, not a thermostat.** Conditions are evaluated at trigger
    time only — no continuous loop, no hysteresis, no overnight re-evaluation.
+   Off is silent: the on-time job sends ON, then five seconds later the same
+   mode plus the AC's off timer set to the gap until off_time. Nothing is
+   transmitted at off_time. The only OFF frames Casatron ever sends are a
+   manual Off from the UI, a suspension, and the startup missed-off rule.
 4. **AC commands are absolute state**, not toggles. Sending OFF to an already-off
    unit is safe and expected.
 5. **All persistent orchestrator state survives restarts** (suspensions especially).
@@ -64,9 +68,12 @@ commands from the UI landing on `fake_casita`'s log lines within ~1s.
 ## Testing
 
 - `make test` — pytest, no broker needed; covers scheduler gate logic (cool/heat
-  directions), suspend skip/resume/persistence, missed-off-on-startup, the
-  verify/retry state machine, and config+store merge. Time-dependent logic is
-  driven by an injected clock, never `sleep`.
+  directions), the off-timer follow-up and silent off_time, suspend
+  skip/resume/persistence, missed-off-on-startup, the verify/retry state
+  machine, and config+store merge. Time-dependent logic is driven by an
+  injected clock, never `sleep`.
+- `make firmware-test` — the Samsung IR frame encoder against real remote
+  captures (plain gcc).
 - `make integration` — spins up a throwaway anonymous broker on a high port,
   runs `tests/test_integration.py` (which launches `fake_casita.py` itself)
   through one full on-check → verify → off cycle on a compressed clock, then
@@ -93,6 +100,16 @@ as one JSON publish (`{"mode":"cool","target_c":22.0,"fan":"auto","swing":"off"}
 all fields optional) so the casita builds a single `ClimateCall` and transmits
 once. The individual command topics stay enabled on the node for manual
 `mosquitto_pub` debugging, but the orchestrator never publishes to them.
+
+One extra field: `"off_timer_min": N` arms the AC's own off timer (N minutes
+from now, 10-minute resolution, max 24h; 0 clears it) on the same IR frame as
+the rest of the command. The unit then shuts itself down later with no second
+transmission and no beep. Two rules learned from the physical unit: the AC
+only accepts a timer while it is already running (a combined power-on plus
+timer frame is silently rejected), and it floors the value to 10 minutes. The
+field is one-shot and has no state topic; the verifier publishes it but never
+waits on it. The node mirrors the countdown locally and flips its climate
+entity to `off` when it elapses, so the state topics agree with the AC.
 
 ## Config and the merge rule
 
@@ -160,7 +177,23 @@ cd firmware/casita-1 && esphome config casita-1.yaml   # validate first
 make flash                                                          # or: esphome run casita-1.yaml
 ```
 
-`secrets.yaml` is gitignored. The GPIO pins in `casita-1.yaml` are set for
+`secrets.yaml` is gitignored.
+
+The AC is driven by an in-tree ESPHome external component,
+`firmware/components/samsung_aqv`, not by the stock `heatpumpir` platform.
+`samsung_aqv_frame.h` is a pure, C-compatible encoder for the Samsung AQV
+14/21-byte frames (layout and checksum per IRremoteESP8266's captures);
+`samsung_aqv.cpp` is the thin `climate_ir` subclass that turns bytes into
+marks and spaces. `make firmware-test` compiles the encoder with plain gcc and
+checks it byte-for-byte against real remote captures; run it before flashing.
+
+Why not heatpumpir: its Samsung encoder is stateless and hardcodes mode=HEAT
+into every power-OFF frame. The AC remembers that byte, so every Casatron OFF
+left the unit primed to heat the next time it powered on. It also has no way
+to set the AC's off timer. The in-tree encoder sends OFF with the last active
+mode and exposes the timer.
+
+The GPIO pins in `casita-1.yaml` are set for
 a Seeed XIAO ESP32-C6 build: I²C on pads D4/D5 (GPIO22/23), IR transmit on D10
 (GPIO18), IR receive on D9 (GPIO20). Note GPIO3 and GPIO4 are *not* usable on
 this board — GPIO3 is the RF antenna switch power and GPIO4 is JTAG MTMS, neither
@@ -178,9 +211,10 @@ the invariants above was chosen:
 - **`clock.py`** is an injectable clock module (`Clock` protocol + `SystemClock`)
   used by the scheduler, verifier, and heartbeat, so all time-dependent logic
   is testable without `sleep`.
-- **Fan and swing option sets are hardcoded** to the expected `heatpumpir` sets
-  (`auto/low/medium/high` and `off/vertical/horizontal/both`) rather than
-  introspected from the entity at runtime — simpler, and the spec allows it.
+- **Fan and swing option sets are hardcoded** to what the `samsung_aqv`
+  component exposes (`auto/low/medium/high` and `off/vertical/horizontal/both`)
+  rather than introspected from the entity at runtime — simpler, and the spec
+  allows it.
 - **`db_path` and `log_file` are config keys**, not hardcoded paths — the example
   config uses local paths for laptop use; the Pi's `/etc/casatron/config.yaml`
   points them at `/opt/casatron/casatron.db` and `/var/log/casatron/casatron.log`.

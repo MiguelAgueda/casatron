@@ -6,11 +6,13 @@ from zoneinfo import ZoneInfo
 from casatron.config import ScheduleConfig, TempGateConfig
 from casatron.registry import TempReading
 from casatron.scheduler import (
+    OFF_TIMER_FOLLOWUP_DELAY_S,
     Scheduler,
     evaluate_off,
     evaluate_on,
     in_off_period,
     next_occurrence,
+    off_timer_minutes,
 )
 
 
@@ -137,7 +139,8 @@ def test_off_is_unconditional(registry, clock):
     u.temp = None
     d = evaluate_off(u, clock.now())
     assert d.action == "fired"
-    assert d.payload == {"mode": "off"}
+    assert d.payload is None  # log-only: nothing is transmitted at off_time
+    assert "timer" in d.reason
 
 
 def test_off_skipped_when_disabled(registry, clock):
@@ -234,24 +237,71 @@ def test_scheduler_tick_fires_on_exactly_once(registry, store, clock, cfg):
     assert verifier.ticks == [occurrence, occurrence]
 
 
-def test_scheduler_off_double_send_30s_apart(registry, store, clock, cfg):
+def test_scheduler_on_sends_off_timer_followup(registry, store, clock, cfg):
+    """The ON frame cannot carry the AC's off timer (the AC rejects a timer
+    while it is off), so the timer rides on a second frame a few seconds
+    later: same mode, plus minutes until off_time (22:30 -> 07:00 = 510)."""
+    u = unit(registry)
+    verifier = RecorderVerifier()
+    sch = Scheduler(registry, verifier, store, clock, cfg.timezone)
+    sch.startup()
+
+    occurrence = sch._next[("casita-1", "on")]
+    u.temp = TempReading(25.1, occurrence)
+
+    sch.tick(occurrence)
+    assert verifier.sent == [("casita-1", {"mode": "cool", "target_c": 22.0, "fan": "auto"})]
+
+    sch.tick(occurrence + timedelta(seconds=OFF_TIMER_FOLLOWUP_DELAY_S - 1))
+    assert len(verifier.sent) == 1  # not due yet
+
+    sch.tick(occurrence + timedelta(seconds=OFF_TIMER_FOLLOWUP_DELAY_S + 1))
+    assert verifier.sent[1] == ("casita-1", {"mode": "cool", "off_timer_min": 510})
+    assert len(verifier.sent) == 2
+
+
+def test_scheduler_on_skipped_sends_no_timer_followup(registry, store, clock, cfg):
+    u = unit(registry)
+    verifier = RecorderVerifier()
+    sch = Scheduler(registry, verifier, store, clock, cfg.timezone)
+    sch.startup()
+
+    occurrence = sch._next[("casita-1", "on")]
+    u.temp = TempReading(20.0, occurrence)  # gate fails
+
+    sch.tick(occurrence)
+    sch.tick(occurrence + timedelta(seconds=OFF_TIMER_FOLLOWUP_DELAY_S + 1))
+    assert verifier.sent == []
+
+
+def test_scheduler_off_time_transmits_nothing(registry, store, clock, cfg):
+    """The AC shuts itself down on the timer armed at on-time. Sending OFF
+    here would only make an already-off unit beep (the 2026-09-02 wake-up)."""
     verifier = RecorderVerifier()
     sch = Scheduler(registry, verifier, store, clock, cfg.timezone)
     sch.startup()
 
     occurrence = sch._next[("casita-1", "off")]
-
     sch.tick(occurrence)
-    assert verifier.sent == [("casita-1", {"mode": "off"})]
-
-    sch.tick(occurrence + timedelta(seconds=29))
-    assert len(verifier.sent) == 1  # not due yet
-
     sch.tick(occurrence + timedelta(seconds=31))
-    assert verifier.sent == [
-        ("casita-1", {"mode": "off"}),
-        ("casita-1", {"mode": "off"}),
-    ]
+    assert verifier.sent == []
+    # ...and the occurrence is consumed so it is re-armed for tomorrow.
+    assert sch._next[("casita-1", "off")] > occurrence
+
+
+def test_off_timer_minutes_rounds_to_nearest_ten():
+    tz = ZoneInfo("America/Los_Angeles")
+    sched = _sched(on_time=dtime(22, 30), off_time=dtime(7, 0))
+    # Exactly on time: 8h30 = 510.
+    assert off_timer_minutes(sched, datetime(2026, 8, 25, 22, 30, 0, tzinfo=tz), tz) == 510
+    # Fired a second late (1s tick granularity): still 510, not 509, because
+    # the AC itself floors to 10-minute steps and 509 would become 500.
+    assert off_timer_minutes(sched, datetime(2026, 8, 25, 22, 30, 1, tzinfo=tz), tz) == 510
+    # A five-second-late followup likewise.
+    assert off_timer_minutes(sched, datetime(2026, 8, 25, 22, 30, 6, tzinfo=tz), tz) == 510
+    # Same-day off (on 07:00, off 09:15): 2h15 -> nearest ten = 140.
+    sched2 = _sched(on_time=dtime(7, 0), off_time=dtime(9, 15))
+    assert off_timer_minutes(sched2, datetime(2026, 8, 25, 7, 0, 0, tzinfo=tz), tz) == 140
 
 
 def test_reset_unit_recomputes_next(registry, store, clock, cfg):
@@ -295,11 +345,9 @@ def test_startup_fires_missed_off(registry, store, clock, cfg):
 
     assert verifier.sent == [("casita-1", {"mode": "off"})]
 
-    sch.tick(clock.now() + timedelta(seconds=29))
-    assert len(verifier.sent) == 1
-
+    # No 30s resend anywhere any more: a second OFF to an off unit only beeps.
     sch.tick(clock.now() + timedelta(seconds=31))
-    assert len(verifier.sent) == 2
+    assert len(verifier.sent) == 1
 
 
 def test_startup_no_missed_off_when_last_mode_off(registry, store, clock, cfg):

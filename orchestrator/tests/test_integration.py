@@ -7,6 +7,7 @@ short sleeps for MQTT round-trips.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -132,17 +133,25 @@ def test_full_on_verify_off_cycle(rig):
     on_commands = len(set_commands)
     assert on_commands >= 1
 
+    # Five seconds after ON, the off-timer follow-up goes out on the set
+    # topic: same mode plus minutes until 07:00 (22:30 -> 07:00 = 510).
+    _pump(scheduler, clock, seconds=6.0)
+    wait_for(lambda: len(set_commands) >= on_commands + 1, desc="off-timer follow-up publish")
+    timer_cmd = json.loads(set_commands[-1])
+    assert timer_cmd == {"mode": "cool", "off_timer_min": 510}
+    # The timer field has no state topic; it must not leave the unit unconfirmed.
+    _pump(scheduler, clock, seconds=11.0)
+    assert unit.unconfirmed is False
+    after_timer = len(set_commands)
+
     # Jump to 07:00 PDT off job (on-check also due but fails harmlessly on stale temp).
+    # Off is silent: nothing is published, the AC is on its own timer.
     clock.set(datetime(2026, 8, 26, 13, 0, 1, tzinfo=timezone.utc))
     scheduler.tick(clock.now())
-    wait_for(lambda: unit.state.get("mode") == "off", desc="off state echoed")
-
-    # The +30s resend fires and is a no-op confirm (mirror already off).
-    clock.advance(31)
-    scheduler.tick(clock.now())
-    wait_for(lambda: len(set_commands) >= on_commands + 2, desc="second off publish")
-    _pump(scheduler, clock, seconds=1.0)
-    assert unit.unconfirmed is False
+    _pump(scheduler, clock, seconds=32.0, step=1.0)
+    time.sleep(0.5)
+    assert len(set_commands) == after_timer
+    assert unit.state.get("mode") == "cool"  # fake casita never heard an OFF
 
 
 @pytest.mark.parametrize("fake_casita_proc", [["--drop-first-command"]], indirect=True)

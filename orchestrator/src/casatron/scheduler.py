@@ -5,11 +5,19 @@ evaluated once, at trigger time, when an on-check or off-check comes due.
 There is no continuous control loop or hysteresis.
 
 Two kinds of one-shot jobs per unit: "on" (fires at schedule.on_time, subject
-to the temp gate) and "off" (fires at schedule.off_time, unconditional, sent
-twice 30s apart as cheap insurance against a missed IR shot). On startup, a
-missed "off" is back-fired if the service was down when it should have fired;
-a missed "on" is never back-fired (spec: don't blast the AC on just because
-the service happened to restart during what would have been an on-window).
+to the temp gate) and "off" (comes due at schedule.off_time).
+
+Off is silent by design. The AC shuts itself down on its own off timer, which
+the scheduler arms a few seconds after the ON command (the AC rejects a timer
+while it is off, so the timer cannot ride on the ON frame itself). Nothing is
+transmitted at off_time: an OFF frame to an already-off Samsung unit still
+beeps, which can wake whoever is asleep in the room. There is no
+30s resend any more for the same reason.
+
+On startup, a missed "off" is back-fired (one OFF frame) if the service was
+down when it should have fired and the unit's last known mode was not off; a
+missed "on" is never back-fired (spec: don't blast the AC on just because the
+service happened to restart during what would have been an on-window).
 """
 from __future__ import annotations
 
@@ -27,7 +35,11 @@ from casatron.store import Store
 logger = logging.getLogger(__name__)
 
 TEMP_MAX_AGE = timedelta(minutes=10)
-OFF_RESEND_DELAY_S = 30.0
+# The off timer is sent on a second frame after ON: the AC must already be
+# running to accept it. Long enough for the ON frame to land and be acted on.
+OFF_TIMER_FOLLOWUP_DELAY_S = 5.0
+# The AC's timer has 10-minute resolution and floors; see off_timer_minutes.
+OFF_TIMER_STEP_MIN = 10
 
 
 class Verifier(Protocol):
@@ -87,10 +99,11 @@ def evaluate_on(unit: Unit, now: datetime) -> Decision:
 
 
 def evaluate_off(unit: Unit, now: datetime) -> Decision:
-    """Evaluate whether the off-schedule should fire for `unit` at `now`.
+    """Evaluate the off-schedule for `unit` at `now` -- for the log only.
 
-    Off is unconditional (no temp gate): AC commands are absolute state, so
-    sending OFF is always safe, even to an already-off unit.
+    Nothing is transmitted at off_time (see module docstring): a "fired" here
+    means the unit is expected to be shutting itself down on the timer armed
+    at on-time. It carries no payload.
     """
     susp = unit.suspension(now)
     if susp is not None:
@@ -100,7 +113,7 @@ def evaluate_off(unit: Unit, now: datetime) -> Decision:
     if not sched.enabled:
         return Decision("skipped", "schedule disabled")
 
-    return Decision("fired", "unconditional off", {"mode": "off"})
+    return Decision("fired", "unit shuts itself down on its off timer; nothing sent")
 
 
 def next_occurrence(t: dtime, now: datetime, tz: ZoneInfo) -> datetime:
@@ -116,6 +129,19 @@ def next_occurrence(t: dtime, now: datetime, tz: ZoneInfo) -> datetime:
     if candidate <= now:
         candidate = datetime.combine(local.date() + timedelta(days=1), t, tzinfo=tz)
     return candidate
+
+
+def off_timer_minutes(sched: ScheduleConfig, now: datetime, tz: ZoneInfo) -> int:
+    """Minutes from `now` until the next off_time, rounded to the nearest
+    10 minutes.
+
+    The AC floors its timer to 10-minute steps, so a value like 509 (an ON
+    that fired one tick late) would shut the unit down ten minutes early.
+    Rounding to nearest keeps a late-by-seconds fire on the intended time.
+    """
+    seconds = (next_occurrence(sched.off_time, now, tz) - now).total_seconds()
+    step = OFF_TIMER_STEP_MIN * 60
+    return int(round(seconds / step)) * OFF_TIMER_STEP_MIN
 
 
 def in_off_period(sched: ScheduleConfig, now: datetime, tz: ZoneInfo) -> bool:
@@ -195,11 +221,13 @@ class Scheduler(threading.Thread):
                     self._log_decision("on-check", unit_id, decision)
                     if decision.action == "fired":
                         self.verifier.send(unit, decision.payload)
+                        self._followups.append(
+                            (now + timedelta(seconds=OFF_TIMER_FOLLOWUP_DELAY_S), unit_id)
+                        )
                 else:
+                    # Silent: the AC is on its own timer. Log only.
                     decision = evaluate_off(unit, now)
                     self._log_decision("off-check", unit_id, decision)
-                    if decision.action == "fired":
-                        self._fire_off_locked(unit, now)
                 # Recompute so this occurrence never fires twice, and the
                 # unit is armed for its next occurrence (tomorrow).
                 self._recompute_next_locked(unit, now)
@@ -207,8 +235,7 @@ class Scheduler(threading.Thread):
             remaining: list[tuple[datetime, str]] = []
             for when, unit_id in self._followups:
                 if now >= when:
-                    unit = self.registry.get(unit_id)
-                    self.verifier.send(unit, {"mode": "off"})
+                    self._arm_off_timer_locked(self.registry.get(unit_id), now)
                 else:
                     remaining.append((when, unit_id))
             self._followups = remaining
@@ -247,9 +274,19 @@ class Scheduler(threading.Thread):
         self._fire_off_locked(unit, now)
 
     def _fire_off_locked(self, unit: Unit, now: datetime) -> None:
-        """Send OFF now and queue the 30s-later resend (cheap insurance)."""
+        """Send one OFF frame now (startup missed-off only)."""
         self.verifier.send(unit, {"mode": "off"})
-        self._followups.append((now + timedelta(seconds=OFF_RESEND_DELAY_S), unit.id))
+
+    def _arm_off_timer_locked(self, unit: Unit, now: datetime) -> None:
+        """Second frame after ON: same mode plus the AC's off timer, so the
+        unit shuts itself down at off_time with no further transmission."""
+        sched = unit.effective_schedule()
+        minutes = off_timer_minutes(sched, now, self.tz)
+        logger.info(
+            "off-timer unit=%s -> ARMED %d min (unit will shut itself down at %s)",
+            unit.id, minutes, next_occurrence(sched.off_time, now, self.tz).isoformat(),
+        )
+        self.verifier.send(unit, {"mode": sched.mode, "off_timer_min": minutes})
 
     def _recompute_next_locked(self, unit: Unit, now: datetime) -> None:
         sched = unit.effective_schedule()

@@ -178,3 +178,35 @@ def test_unparseable_target_c_in_mirror_does_not_crash_on_send(registry, clock):
 
     v.send(unit, {"target_c": 22.0})  # must not raise
     assert len(pub.calls) == 1
+
+
+def test_unverifiable_fields_are_published_but_not_awaited(registry, clock):
+    """off_timer_min has no state topic on the node, so it must never be
+    part of the confirmation set (else it times out and the retry re-arms
+    the timer with another IR blast and another beep)."""
+    unit = registry.get("casita-1")
+    unit.state = {"mode": "cool"}
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"mode": "cool", "off_timer_min": 510})
+    assert pub.calls == [("casita-1", {"mode": "cool", "off_timer_min": 510})]
+    assert unit.unconfirmed is False
+
+    clock.advance(11)
+    v.tick(clock.now())
+    assert len(pub.calls) == 1  # nothing pending: no retry, no second beep
+
+
+def test_unverifiable_field_alongside_unconfirmed_mode_awaits_only_mode(registry, clock):
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"mode": "cool", "off_timer_min": 510})
+    v.on_state("casita-1", "mode", "cool")
+    assert unit.unconfirmed is False
+
+    clock.advance(11)
+    v.tick(clock.now())
+    assert len(pub.calls) == 1
