@@ -148,7 +148,9 @@ deploy/setup-pi.sh pi@raspberrypi.local casita-1   # extra args = extra MQTT use
 ```
 
 Afterwards edit `/etc/casatron/config.yaml` on the Pi so `mqtt.password`
-matches the `casatron` password you set, then `sudo systemctl restart casatron`.
+matches the `casatron` password you set and `web.port` is `80` (the systemd
+unit grants `CAP_NET_BIND_SERVICE`, so no root and no proxy), then
+`sudo systemctl restart casatron`. The UI is then at http://raspberrypi.local/.
 
 Or manually:
 

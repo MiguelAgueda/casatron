@@ -9,7 +9,7 @@ mqtt:
 timezone: America/New_York
 web:
   bind: 0.0.0.0            # your private network is the auth boundary; no app auth
-  port: 8080
+  port: 8080               # Pi: 80 (the systemd unit grants CAP_NET_BIND_SERVICE)
 db_path: casatron.db       # Pi: /opt/casatron/casatron.db
 log_file: null             # Pi: /var/log/casatron/casatron.log (size-rotated)
 units:
