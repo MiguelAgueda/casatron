@@ -164,6 +164,20 @@ class Verifier:
         elif minutes == 0 or payload.get("mode") == "off":
             unit.clear_off_timer()
 
+    def is_awaiting(self, unit_id: str) -> bool:
+        """True while a command is inside the confirm/retry window.
+
+        This is the only correct definition of "sending" for the UI. Comparing
+        last_commanded against the state mirror is not: the AC turning itself
+        off on its own timer (or the node's dead-man's switch) changes the
+        mirror without any command, and that comparison would then read as a
+        command in flight forever. Once the verifier has given up
+        (deadline=None) the unit is flagged unconfirmed instead.
+        """
+        with self._lock:
+            pending = self._pending.get(unit_id)
+            return pending is not None and pending.deadline is not None
+
     def on_state(self, unit_id: str, field: str, value: str) -> None:
         """Handle an incoming state-topic value for one field of one unit."""
         with self._lock:

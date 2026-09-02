@@ -330,3 +330,34 @@ def test_send_seeds_desired_from_config_when_nothing_known(registry, store, cloc
     v.send(unit, {"mode": "off"})
 
     assert pub.calls == [("casita-1", {"mode": "off", "target_c": 22.0, "fan": "auto", "swing": "off"})]
+
+
+def test_is_awaiting_only_inside_confirm_window(registry, clock):
+    UNIT_ID = "casita-1"
+    """is_awaiting mirrors the verifier's own window: true from send until the
+    echo lands, false once confirmed, and false after it gives up (the UI shows
+    the unconfirmed badge instead). An uncommanded state change afterwards --
+    the AC turning itself off on its timer -- never makes it true again."""
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+    u = registry.get(UNIT_ID)
+    assert v.is_awaiting(UNIT_ID) is False
+
+    v.send(u, {"mode": "cool", "target_c": 22.0, "fan": "auto", "swing": "off"})
+    assert v.is_awaiting(UNIT_ID) is True
+    for f, val in (("mode", "cool"), ("target_c", "22.0"), ("fan", "auto"), ("swing", "off")):
+        v.on_state(UNIT_ID, f, val)
+    assert v.is_awaiting(UNIT_ID) is False
+
+    # The AC's own off timer elapses: the node reports off, nothing was sent.
+    v.on_state(UNIT_ID, "mode", "off")
+    assert v.is_awaiting(UNIT_ID) is False
+
+    # Give-up path: two timeouts -> unconfirmed, and no longer awaiting.
+    v.send(u, {"mode": "heat", "target_c": 22.0, "fan": "auto", "swing": "off"})
+    assert v.is_awaiting(UNIT_ID) is True
+    clock.advance(11); v.tick(clock.now())
+    assert v.is_awaiting(UNIT_ID) is True
+    clock.advance(11); v.tick(clock.now())
+    assert v.is_awaiting(UNIT_ID) is False
+    assert u.unconfirmed is True

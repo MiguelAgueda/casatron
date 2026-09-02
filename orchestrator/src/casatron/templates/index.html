@@ -617,11 +617,14 @@ function toLocalInput(d) {
    the halo pulses and the action line sticks on "sending…" all night. */
 const UNVERIFIABLE_FIELDS = new Set(["off_timer_min", "on_timer_min"]);
 
-/* A command is "in flight" while last_commanded disagrees with the confirmed
-   state mirror — the same comparison the server's verifier makes. */
+/* Which commanded fields the node has not echoed yet — the same comparison
+   the server's verifier makes, and only meaningful while the verifier is
+   actually awaiting (`unit.awaiting`). Outside that window the mirror can
+   legitimately disagree with the last command: the AC turns itself off on
+   its own timer with nothing sent, and that must not read as "sending…". */
 function pendingFields(unit) {
   const cmd = unit.last_commanded, st = unit.state || {};
-  if (!cmd) return [];
+  if (!cmd || !unit.awaiting) return [];
   return Object.keys(cmd).filter((k) => {
     if (UNVERIFIABLE_FIELDS.has(k)) return false;
     if (st[k] === undefined) return true;

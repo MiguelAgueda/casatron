@@ -48,8 +48,12 @@ TEMP_STALE_AFTER = timedelta(minutes=5)
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 
-def unit_json(unit: Unit, now: datetime) -> dict:
-    """Serialize a unit's full UI-facing state to a plain dict."""
+def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
+    """Serialize a unit's full UI-facing state to a plain dict.
+
+    `awaiting` is the verifier's own "inside the confirm window" flag; the UI
+    shows "sending…" only while it is true.
+    """
     temp: dict[str, Any] | None = None
     if unit.temp is not None:
         temp = {
@@ -72,6 +76,7 @@ def unit_json(unit: Unit, now: datetime) -> dict:
         "state": unit.state,
         "last_commanded": unit.last_commanded,
         "unconfirmed": unit.unconfirmed,
+        "awaiting": awaiting,
         "suspend_until": suspend_until.isoformat() if suspend_until else None,
         # When the AC will shut itself down on its own off timer, whether the
         # schedule armed it or the UI did. None once it has elapsed.
@@ -112,7 +117,10 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
     @app.get("/api/state")
     async def api_state() -> dict:
         now = clock.now()
-        return {"now": now.isoformat(), "units": [unit_json(u, now) for u in registry.units]}
+        return {
+            "now": now.isoformat(),
+            "units": [unit_json(u, now, verifier.is_awaiting(u.id)) for u in registry.units],
+        }
 
     @app.post("/api/units/{unit_id}/command")
     async def api_command(unit_id: str, request: Request) -> dict:

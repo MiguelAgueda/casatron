@@ -20,9 +20,13 @@ UNIT_ID = "casita-1"
 class StubVerifier:
     def __init__(self) -> None:
         self.sent: list[tuple[str, dict]] = []
+        self.awaiting: set[str] = set()
 
     def send(self, unit, payload: dict) -> None:
         self.sent.append((unit.id, dict(payload)))
+
+    def is_awaiting(self, unit_id: str) -> bool:
+        return unit_id in self.awaiting
 
 
 class StubScheduler:
@@ -498,3 +502,19 @@ def test_unit_json_omits_elapsed_off_timer(registry, clock):
 
     clock.advance(31 * 60)
     assert unit_json(u, clock.now())["off_timer_at"] is None
+
+
+def test_api_state_awaiting_mirrors_verifier_not_state_diff(client, registry, verifier):
+    """After the AC shuts itself off on its timer, state says off while the last
+    command still says cool. That is not a command in flight: the API must
+    report awaiting=False so the UI stops showing "sending...". Only the
+    verifier's own window turns it on."""
+    u = unit(registry)
+    u.state = {"mode": "off", "target_c": 23.0, "fan": "medium", "swing": "off"}
+    u.last_commanded = {"mode": "cool", "target_c": 23.0, "fan": "medium", "swing": "off", "off_timer_min": 10}
+    data = client.get("/api/state").json()["units"][0]
+    assert data["awaiting"] is False
+
+    verifier.awaiting.add(UNIT_ID)
+    data = client.get("/api/state").json()["units"][0]
+    assert data["awaiting"] is True
