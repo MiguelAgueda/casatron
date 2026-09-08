@@ -125,6 +125,20 @@ field is one-shot and has no state topic; the verifier publishes it but never
 waits on it. The node mirrors the countdown locally and flips its climate
 entity to `off` when it elapses, so the state topics agree with the AC.
 
+**IR self-check.** The verifier's confirmation only proves the node
+transmitted; IR is one-way and the AC never answers. Since 2026-09-07 the node
+also publishes every frame it sends to `<device>/ir/tx` and every burst its
+receiver decodes to `<device>/ir/rx` (`{"bytes": "02 92 ...", "len": 14,
+"ok": true, "edges": 231}`). The receiver sees the node's own LED reflected
+off the AC as well as the OEM remote. Casatron (`ir_log.py`) names each frame
+in the log, writes `IR self-check ok` when a TX is echoed within two seconds,
+`IR self-check FAILED` (WARNING) when it is not -- nothing left the LED, or
+the receiver cannot see it -- and `IR RX external` for remote presses. It
+never changes state. The decoder (`samsung_aqv_decode` in
+`samsung_aqv_frame.h`) is tested against the OEM remote captures kept in
+`firmware/tests/captures/`; regenerate `capture_vectors.h` with
+`gen_capture_vectors.py` if those change.
+
 ## Config and the merge rule
 
 `config.yaml` (see `orchestrator/config.example.yaml`) defines defaults: MQTT

@@ -18,6 +18,7 @@ import uvicorn
 from casatron.clock import SystemClock
 from casatron.config import load_config
 from casatron.heartbeat import Heartbeat
+from casatron.ir_log import IrSelfCheck
 from casatron.mqtt import MqttClient, bind_units, climate_set_topic
 from casatron.registry import Registry, Unit
 from casatron.scheduler import Scheduler
@@ -62,8 +63,10 @@ def main() -> None:
         client.publish_json(climate_set_topic(unit.cfg.id, unit.cfg.climate_object_id), payload)
 
     verifier = Verifier(registry, publish_set, clock)
-    bind_units(client, registry, verifier, clock)
+    ir_check = IrSelfCheck(clock)
+    bind_units(client, registry, verifier, clock, ir_check=ir_check)
     client.connect()
+    ir_check.start()
 
     scheduler = Scheduler(registry, verifier, store, clock, cfg.timezone)
     scheduler.start()
@@ -77,6 +80,7 @@ def main() -> None:
     log.info("shutting down")
     heartbeat.stop()
     scheduler.stop()
+    ir_check.stop()
     client.stop()
     store.close()
 

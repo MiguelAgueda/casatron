@@ -38,3 +38,5 @@ firmware-test:
 	mkdir -p firmware/tests/.build
 	$(CC) -std=c11 -Wall -Wextra -Werror -o firmware/tests/.build/test_samsung_aqv_frame firmware/tests/test_samsung_aqv_frame.c
 	firmware/tests/.build/test_samsung_aqv_frame
+	$(CC) -std=c11 -Wall -Wextra -Werror -o firmware/tests/.build/test_samsung_aqv_decode firmware/tests/test_samsung_aqv_decode.c
+	firmware/tests/.build/test_samsung_aqv_decode

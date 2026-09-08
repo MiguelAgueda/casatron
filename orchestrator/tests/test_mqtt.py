@@ -346,3 +346,42 @@ def test_incoming_mode_off_clears_off_timer(bound_client, registry, clock):
 
     bound_client.dispatch("casita-1/climate/ac/mode/state", "off")
     assert unit.off_timer(clock.now()) is None
+
+
+# --- IR self-check topics ------------------------------------------------
+
+
+def test_ir_topics():
+    from casatron.mqtt import ir_rx_topic, ir_tx_topic
+
+    assert ir_tx_topic(DEVICE) == "casita-1/ir/tx"
+    assert ir_rx_topic(DEVICE) == "casita-1/ir/rx"
+
+
+def test_bind_units_routes_ir_tx_and_rx_to_the_self_check(cfg, registry, verifier, clock):
+    from casatron.mqtt import ir_rx_topic, ir_tx_topic
+
+    class _Check:
+        def __init__(self):
+            self.tx: list[tuple[str, str]] = []
+            self.rx: list[tuple[str, str]] = []
+
+        def on_tx(self, unit_id, payload):
+            self.tx.append((unit_id, payload))
+
+        def on_rx(self, unit_id, payload):
+            self.rx.append((unit_id, payload))
+
+    check = _Check()
+    client = MqttClient(cfg.mqtt)
+    bind_units(client, registry, verifier, clock, ir_check=check)
+    client.dispatch(ir_tx_topic(DEVICE), '{"bytes":"02","len":1}')
+    client.dispatch(ir_rx_topic(DEVICE), '{"bytes":"02","len":1,"ok":true,"edges":231}')
+    assert check.tx == [("casita-1", '{"bytes":"02","len":1}')]
+    assert check.rx == [("casita-1", '{"bytes":"02","len":1,"ok":true,"edges":231}')]
+
+
+def test_bind_units_without_self_check_ignores_ir_topics(bound_client):
+    from casatron.mqtt import ir_tx_topic
+
+    bound_client.dispatch(ir_tx_topic(DEVICE), '{"bytes":"02","len":1}')  # must not raise

@@ -59,6 +59,17 @@ def climate_state_topic(device: str, object_id: str, field: str) -> str:
     return f"{device}/climate/{object_id}/{FIELD_STATE_TOPIC[field]}/state"
 
 
+def ir_tx_topic(device: str) -> str:
+    """Every frame the node transmits: {"bytes": "02 92 ...", "len": 14}."""
+    return f"{device}/ir/tx"
+
+
+def ir_rx_topic(device: str) -> str:
+    """Every burst the node's receiver decoded (its own LED or the OEM remote):
+    {"bytes": "...", "len": N, "ok": <checksums pass>, "edges": <raw edge count>}."""
+    return f"{device}/ir/rx"
+
+
 Handler = Callable[[str, str], None]
 
 
@@ -139,16 +150,30 @@ class MqttClient:
         self.dispatch(message.topic, payload)
 
 
-def bind_units(client: MqttClient, registry: Registry, verifier, clock) -> None:
+def bind_units(client: MqttClient, registry: Registry, verifier, clock, ir_check=None) -> None:
     """Subscribe every unit's status/sensor/climate-state topics and route
     incoming state into the unit's runtime attributes and into the
     (duck-typed) verifier.
 
     `verifier` need only provide `.on_state(unit_id, field, value_str)` —
-    this module does not import casatron.verify.
+    this module does not import casatron.verify. `ir_check`, if given, gets
+    `.on_tx(unit_id, payload)` / `.on_rx(unit_id, payload)` for the node's
+    IR self-check topics (casatron.ir_log); without it those topics are not
+    subscribed.
     """
     for unit in registry.units:
         device = unit.cfg.id
+
+        if ir_check is not None:
+
+            def on_ir_tx(topic: str, payload: str, unit=unit) -> None:
+                ir_check.on_tx(unit.id, payload)
+
+            def on_ir_rx(topic: str, payload: str, unit=unit) -> None:
+                ir_check.on_rx(unit.id, payload)
+
+            client.subscribe(ir_tx_topic(device), on_ir_tx)
+            client.subscribe(ir_rx_topic(device), on_ir_rx)
 
         def on_status(topic: str, payload: str, unit=unit) -> None:
             unit.available = payload == "online"

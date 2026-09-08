@@ -49,9 +49,18 @@ class SamsungAQVClimate : public climate_ir::ClimateIR {
    * must not transmit a redundant OFF (and chime) in the meantime. */
   bool off_timer_active() const { return this->off_timer_active_; }
 
+  /* IR self-check, receiver side. Every burst the node's receiver captures
+   * (its own LED reflected off the AC, or the OEM remote) is decoded and
+   * published to <device>/ir/rx as JSON, so the orchestrator's log holds
+   * proof of what actually left the LED and what the remote was used for.
+   * Never changes climate state; returns false so other listeners still run. */
+  bool on_receive(remote_base::RemoteReceiveData data) override;
+
  protected:
   void transmit_state() override;
   void send_frame_(const uint8_t *frame, size_t len);
+  /* Publish {"bytes":..,"len":..[,extra]} on <device>/ir/<kind>. No-op without MQTT. */
+  void publish_ir_(const char *kind, const uint8_t *frame, size_t len, const char *extra);
 
   samsung_aqv_mode_t last_active_mode_{SAMSUNG_AQV_MODE_COOL};
   bool off_timer_pending_{false};

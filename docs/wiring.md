@@ -66,7 +66,7 @@ more.
 **IR transmit**
 
 - D10 → 330 Ω → transistor **base** net
-- 5 V rail → 33 Ω → LED **anode**
+- 5 V rail → 22 Ω → LED **anode**
 - LED **cathode** → transistor **collector** net
 - transistor **emitter** net → GND
 
@@ -101,17 +101,25 @@ already cost one debugging session.
 | Component        | Value           | Why                                                                                                                    |
 |------------------|-----------------|------------------------------------------------------------------------------------------------------------------------|
 | Base resistor    | 330 Ω           | (3.3 − 0.7) ÷ 330 ≈ 7.9 mA base drive; forced β ≈ 13 at 100 mA, so the transistor saturates hard. The 1 kΩ in the original spec gives only ~2.6 mA — switches, but doesn't saturate, and costs range. |
-| Series resistor  | 33 Ω            | (5 − 1.35 LED − 0.2 sat) ÷ 0.1 A ≈ 34.5 Ω → nearest standard value, ~105 mA through the LED.                            |
+| Series resistor  | 22 Ω            | (5 − 1.35 LED − 0.2 sat) ÷ 22 ≈ 157 mA peak (145 mA at the 1.6 V max VF), under the TSAL6400's 200 mA peak rating at 50% duty. Fitted 2026-09-07. Until then the board carried 47 Ω (~70 mA), not the 33 Ω (~105 mA) this table used to claim, and that shortfall was a large part of the range failure that day. 10 Ω would exceed the rating with one LED. |
 | Bulk capacitance | 100 µF + 0.1 µF | Local reserve so 100 mA bursts don't sag VBUS and brown out the radio.                                                  |
 | TSOP supply      | 100 Ω + 0.1 µF  | Vishay's recommended supply filter.                                                                                     |
 
-100 mA is fine for a part rated ~100 mA continuous: IR frames are short bursts of
-a 38 kHz carrier at 50% duty, sent a handful of times a day. Peak current buys
-range; average dissipation is negligible.
+The LED is a Vishay TSAL6400 (`datasheets/tsal6400.pdf`, rev 2.1). Its limits:
+100 mA continuous; 200 mA peak at 50% duty (Fig. 3 holds that line flat for any
+pulse length, and our 38 kHz carrier is exactly a 50% duty train inside each
+mark); 1.5 A single 100 µs surge, irrelevant here. VF is 1.35 V typical but
+1.6 V max at 100 mA, so budget the resistor with 1.6 V. Radiant intensity at
+100 mA is 25 to 125 mW/sr, a 5x part-to-part spread, and roughly proportional
+to current (Fig. 5), so a weak specimen at 100 mA can emit less than a good
+one at 30 mA; range problems can be the part, not the circuit. Half-intensity
+angle is ±25°: aim matters. Peak current buys range; average dissipation over a
+handful of 250 ms frames a day is negligible.
 
-Substitutions, if the exact values aren't on hand: anything 27–47 Ω works for the
-series resistor (lower current, less range), or parallel what you have — 2×68 Ω,
-3×100 Ω. The 0.1 µF on the 5 V rail can be skipped since a 38 kHz carrier is slow
+Substitutions, if the exact values aren't on hand: 18–27 Ω keeps the LED near
+its rated peak; anything up to 47 Ω still works but costs range (47 Ω is what
+failed at distance on 2026-09-07). Parallel what you have if needed — 2×47 Ω,
+3×68 Ω. The 0.1 µF on the 5 V rail can be skipped since a 38 kHz carrier is slow
 enough for the 100 µF to cover alone; the one on the TSOP supply is not fussy and
 any 0.01–1 µF ceramic, or even an electrolytic, does the job.
 
@@ -146,8 +154,26 @@ cd firmware/casita-1 && ../.venv/bin/esphome logs casita-1.yaml --device MQTT
 the orchestrator means the node executed the transmit call — not that photons
 left the LED, and not that the AC heard it. Everything past GPIO18 has to be
 verified physically. The node logs every frame it sends
-(`samsung_aqv.climate: TX ...` with the hex bytes), which is the fastest way to
-see exactly what was encoded.
+(`samsung_aqv.climate: TX ...` with the hex bytes), and since 2026-09-07 it also
+publishes each transmitted frame and each frame its own receiver decodes (see
+"IR self-check" in the README): `IR self-check ok` in the Casatron log proves
+the LED emitted a correct frame, and `IR self-check FAILED` proves it did not.
+
+**Range margin is thin, and it shrinks while the AC runs (2026-09-07).** The
+AC ignored every node frame for two hours while the self-check confirmed each
+one left the LED correctly, and the OEM remote worked throughout. Node frames
+had landed only when the AC was off. The remote held at the node's own position
+turned the unit off, so the signal, not the line of sight, was short: the
+receiver in the indoor unit needs more light while its fan and inverter are
+running than the LED delivered from its original spot. Moving the node about
+two feet closer fixed it on the spot. Lessons: site the node as close to the
+receiver window as the room allows, test it with the AC *running* (an ON from
+the off state is the easiest frame to land and proves nothing about the rest),
+and if range is ever marginal again, measure the actual LED current before
+changing anything else — the bring-up checks below tell you how. More current
+(a lower series resistor within the LED's and transistor's pulsed ratings, per
+their datasheets) or a second LED in series are the hardware options; the
+alternative captured timings in `samsung_aqv_frame.h` are the software one.
 
 **OFF frames carry a mode byte, and the AC remembers it.** Recorded failure
 (2026-09-02): the stock `heatpumpir` platform hardcodes mode=HEAT into every

@@ -40,6 +40,11 @@ enum {
   SAMSUNG_AQV_MIN_TEMP_C = 16,
   SAMSUNG_AQV_MAX_TEMP_C = 30,
   SAMSUNG_AQV_MAX_TIMER_MIN = 24 * 60,
+  /* Edges in an emitted frame: per section a header pair, 56 bit pairs and a
+   * trailing mark (115), plus one gap between sections: 231 short, 347 extended. */
+  SAMSUNG_AQV_MAX_DURATIONS = 3 * (2 + 8 * SAMSUNG_AQV_SECTION_LEN * 2 + 1) + 2,
+  /* A receiver burst with fewer edges than one section cannot be a frame. */
+  SAMSUNG_AQV_MIN_RX_EDGES = 2 + 8 * SAMSUNG_AQV_SECTION_LEN * 2 + 1,
 };
 
 /* Mode, bits 4-6 of the data section's byte 5. */
@@ -207,6 +212,73 @@ static inline size_t samsung_aqv_encode_extended(const samsung_aqv_state_t *st,
   samsung_aqv_timer_section_(tm, out + SAMSUNG_AQV_SECTION_LEN);
   samsung_aqv_data_section_(st, out + 2 * SAMSUNG_AQV_SECTION_LEN);
   return SAMSUNG_AQV_EXT_LEN;
+}
+
+/* Expand a frame into the mark/space sequence the transmitter emits, in
+ * ESPHome's convention: +microseconds for a mark, -microseconds for a space.
+ * Returns the number of entries written (0 if `cap` is too small). Sections
+ * are separated by a section gap; the last section ends on its final mark. */
+static inline size_t samsung_aqv_durations(const uint8_t *frame, size_t len, int32_t *out, size_t cap) {
+  size_t n = 0;
+  size_t need = (len / SAMSUNG_AQV_SECTION_LEN) * (2 + 8 * SAMSUNG_AQV_SECTION_LEN * 2 + 1) +
+                (len / SAMSUNG_AQV_SECTION_LEN - 1);
+  if (cap < need) return 0;
+  for (size_t sec = 0; sec < len; sec += SAMSUNG_AQV_SECTION_LEN) {
+    out[n++] = SAMSUNG_AQV_SECTION_MARK_US;
+    out[n++] = -SAMSUNG_AQV_SECTION_SPACE_US;
+    for (size_t i = sec; i < sec + SAMSUNG_AQV_SECTION_LEN; i++) {
+      uint8_t byte = frame[i];
+      for (int bit = 0; bit < 8; bit++) { /* LSB first */
+        out[n++] = SAMSUNG_AQV_BIT_MARK_US;
+        out[n++] = (byte & 0x01) ? -SAMSUNG_AQV_ONE_SPACE_US : -SAMSUNG_AQV_ZERO_SPACE_US;
+        byte >>= 1;
+      }
+    }
+    out[n++] = SAMSUNG_AQV_BIT_MARK_US;
+    if (sec + SAMSUNG_AQV_SECTION_LEN < len) out[n++] = -SAMSUNG_AQV_SECTION_GAP_US;
+  }
+  return n;
+}
+
+/* Decode a receiver dump (same +mark/-space convention) back into frame
+ * bytes. Tolerances are wide on purpose: the OEM remote's captured timings
+ * wander by +-15% and its inter-section gap by more than 2x.
+ *
+ * Walks section by section: a section header is a mark >= 2000us followed by
+ * a space >= 6000us; then 56 bits, each a mark of 200..900us and a space that
+ * is a one if longer than 1000us and a zero otherwise (anything past 4000us
+ * ends the frame); then the section's trailing mark. Returns the number of
+ * complete sections decoded times 7 (0 when there is no complete section),
+ * writing at most SAMSUNG_AQV_EXT_LEN bytes. *checksum_ok is 1 only when
+ * every decoded section's checksum nibbles match. */
+static inline size_t samsung_aqv_decode(const int32_t *d, size_t n, uint8_t *out, int *checksum_ok) {
+  size_t i = 0, len = 0;
+  int ok = 1;
+  while (len + SAMSUNG_AQV_SECTION_LEN <= SAMSUNG_AQV_EXT_LEN) {
+    /* Find the next section header; anything before it is noise. */
+    while (i + 1 < n && !(d[i] >= 2000 && d[i + 1] <= -6000)) i++;
+    if (i + 1 >= n) break;
+    i += 2;
+    uint8_t sec[SAMSUNG_AQV_SECTION_LEN] = {0};
+    size_t bits = 0;
+    for (; bits < 8 * SAMSUNG_AQV_SECTION_LEN; bits++) {
+      if (i + 1 >= n) break;
+      int32_t mark = d[i], space = -d[i + 1];
+      if (mark < 200 || mark > 900 || space < 200 || space > 4000) break;
+      if (space > 1000) sec[bits / 8] |= (uint8_t) (1u << (bits % 8));
+      i += 2;
+    }
+    if (bits < 8 * SAMSUNG_AQV_SECTION_LEN) break; /* incomplete section */
+    if (i < n && d[i] >= 200 && d[i] <= 900) i++;    /* trailing mark */
+    uint8_t check[SAMSUNG_AQV_SECTION_LEN];
+    for (int k = 0; k < SAMSUNG_AQV_SECTION_LEN; k++) check[k] = sec[k];
+    samsung_aqv_checksum_section_(check);
+    if (check[1] != sec[1] || check[2] != sec[2]) ok = 0;
+    for (int k = 0; k < SAMSUNG_AQV_SECTION_LEN; k++) out[len + k] = sec[k];
+    len += SAMSUNG_AQV_SECTION_LEN;
+  }
+  *checksum_ok = len ? ok : 0;
+  return len;
 }
 
 #ifdef __cplusplus
