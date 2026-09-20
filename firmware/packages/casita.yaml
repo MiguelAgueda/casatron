@@ -1,0 +1,179 @@
+# The casita firmware, shared by every node. A device config is just:
+#
+#   substitutions:
+#     device_name: casita-<room>      # ESPHome name, MQTT topic prefix, broker user
+#     friendly_name: Casita <Room>
+#   packages:
+#     casita: !include ../packages/casita.yaml
+#
+# plus a secrets.yaml next to it (see casita-1/secrets.example.yaml).
+# `!secret` below resolves against the *device* directory's secrets.yaml, so
+# each node carries its own broker credentials while sharing WiFi/OTA/host.
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  variant: esp32c6
+  framework:
+    type: esp-idf
+
+logger:
+
+# In-tree Samsung AQV encoder (firmware/components/samsung_aqv). Replaces the
+# heatpumpir platform, whose Samsung OFF frame hardcodes mode=HEAT and which
+# cannot set the AC's own off timer. See samsung_aqv_frame.h for the why.
+# Path is relative to the device config directory (firmware/<device>/).
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+# Required for json::parse_json() used below (drift fix: the spec's original
+# draft used json::parse_json without declaring this component; current
+# ESPHome docs are explicit that `json:` must be present at the root level
+# for that helper to be available). https://esphome.io/components/json/
+json:
+
+mqtt:
+  broker: !secret mqtt_host
+  username: !secret mqtt_user
+  password: !secret mqtt_password
+  discovery: false          # no HA; we use plain topics
+  topic_prefix: ${device_name}
+  birth_message:
+    topic: ${device_name}/status
+    payload: online
+  will_message:
+    topic: ${device_name}/status
+    payload: offline
+  on_message:
+    - topic: casatron/heartbeat
+      then:
+        - lambda: |-
+            id(last_heartbeat_ms) = millis();
+    - topic: ${device_name}/climate/ac/set
+      then:
+        - lambda: |-
+            // Atomic multi-field command: one ClimateCall, one IR transmission.
+            // `x` is the MQTT payload string for this on_message trigger.
+            json::parse_json(x, [](JsonObject root) -> bool {
+              auto call = id(ac_unit).make_call();
+              if (root["mode"].is<const char*>()) {
+                std::string m = root["mode"].as<const char*>();
+                if (m == "off") call.set_mode(CLIMATE_MODE_OFF);
+                else if (m == "cool") call.set_mode(CLIMATE_MODE_COOL);
+                else if (m == "heat") call.set_mode(CLIMATE_MODE_HEAT);
+                else if (m == "fan_only") call.set_mode(CLIMATE_MODE_FAN_ONLY);
+                else if (m == "dry") call.set_mode(CLIMATE_MODE_DRY);
+                else if (m == "auto") call.set_mode(CLIMATE_MODE_HEAT_COOL);
+              }
+              if (root["target_c"].is<float>())
+                call.set_target_temperature(root["target_c"].as<float>());
+              if (root["fan"].is<const char*>())
+                call.set_fan_mode(std::string(root["fan"].as<const char*>()));
+              if (root["swing"].is<const char*>())
+                call.set_swing_mode(std::string(root["swing"].as<const char*>()));
+              // Optional one-shot off timer, minutes from now (0 clears the
+              // AC's timer). Rides on this same frame so the unit shuts
+              // itself down later without a second IR blast (and no beep).
+              if (root["off_timer_min"].is<int>()) {
+                int m = root["off_timer_min"].as<int>();
+                if (m < 0) m = 0;
+                if (m > 24 * 60) m = 24 * 60;
+                id(ac_unit).set_off_timer_minutes((uint16_t) m);
+              }
+              if (root["on_timer_min"].is<int>()) {
+                int m = root["on_timer_min"].as<int>();
+                if (m < 0) m = 0;
+                if (m > 24 * 60) m = 24 * 60;
+                id(ac_unit).set_on_timer_minutes((uint16_t) m);
+              }
+              call.perform();
+              return true;
+            });
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: America/New_York
+
+globals:
+  - id: last_heartbeat_ms
+    type: unsigned long
+    restore_value: no
+    initial_value: '0'
+
+# Pin map is for the Seeed XIAO ESP32-C6. Silkscreen pad -> GPIO:
+#   D9=GPIO20  D10=GPIO18
+# Do NOT use GPIO3 (RF switch power) or GPIO4 (MTMS/JTAG, not broken out).
+#
+# No temperature sensor on this node: room temp comes from a separate
+# standalone sensor node so it can be sited away from the AC (or outside).
+# That makes D4/D5 (GPIO22/23) free for a future I2C bus here.
+
+remote_transmitter:
+  pin: GPIO18        # pad D10 — drives the 2N4401 base through 330R
+  carrier_duty_percent: 50%
+
+# The receiver is the IR self-check: it sees the node's own LED (off the AC's
+# front panel) as well as the OEM remote. Every burst it captures is decoded
+# by the climate component and published to <device>/ir/rx; every frame
+# the node transmits goes to <device>/ir/tx. Casatron logs both and
+# warns when a TX has no matching RX, i.e. nothing left the LED.
+remote_receiver:
+  id: ir_rx
+  pin:
+    number: GPIO20   # pad D9 — TSOP38238 demodulated output
+    inverted: true
+    mode:
+      input: true
+      pullup: true
+  tolerance: 55%
+  # Samsung AC frames are ~350 edges; the defaults truncate them. For a raw
+  # timing capture (not normally needed: ir/rx carries the decoded bytes),
+  # add `dump: raw` temporarily and decode the node log with
+  # firmware/tests/decode_samsung_raw.py.
+  buffer_size: 4kb
+  idle: 25ms
+
+climate:
+  - platform: samsung_aqv
+    id: ac_unit
+    name: "AC"                 # object-id becomes `ac`
+    receiver_id: ir_rx         # IR self-check + remote logging, see remote_receiver above
+    # Samsung AQV protocol, CONFIRMED against the physical wall unit on
+    # 2026-08-31 (mode/setpoint/fan changes all land). The encoder lives in
+    # firmware/components/samsung_aqv and is checked on the host against
+    # real remote captures: `make firmware-test`.
+    # NB: IR is one-way. A confirmed climate state here proves the node
+    # transmitted, never that the AC heard it. See docs/wiring.md.
+
+# Dead-man's switch: no orchestrator heartbeat for 6h → transmit OFF once,
+# but only if the AC is running with no off timer armed. While a timer the
+# node sent is counting down, the AC will shut itself off with no IR and no
+# chime; a fallback OFF then would be a redundant chime, likely at night.
+interval:
+  - interval: 60s
+    then:
+      - lambda: |-
+          const unsigned long WINDOW_MS = 6UL * 3600UL * 1000UL;
+          unsigned long hb = id(last_heartbeat_ms);
+          // hb==0 → never heard a heartbeat since boot; do nothing until first contact
+          if (hb != 0 && (millis() - hb) > WINDOW_MS) {
+            if (id(ac_unit).mode != CLIMATE_MODE_OFF && !id(ac_unit).off_timer_active()) {
+              auto call = id(ac_unit).make_call();
+              call.set_mode(CLIMATE_MODE_OFF);
+              call.perform();
+            }
+            id(last_heartbeat_ms) = millis();  // re-arm; retry hourly-ish, not every 60s
+          }

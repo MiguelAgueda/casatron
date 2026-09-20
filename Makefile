@@ -3,6 +3,7 @@ VENV ?= orchestrator/.venv
 PIP := $(VENV)/bin/pip
 PYTEST := $(VENV)/bin/pytest
 PI_HOST ?= pi@raspberrypi.local
+DEVICE ?= casita-1      # which firmware/<device>/ to flash
 MOSQ_PORT ?= 18830
 
 .PHONY: venv test integration run-local fake-casita deploy flash firmware-test
@@ -29,8 +30,12 @@ fake-casita:
 deploy:
 	./deploy/deploy.sh $(PI_HOST)
 
+# Always pick the USB port; every casita shares one firmware and an OTA
+# target chosen by mDNS name could land on the wrong board while two are up.
+# e.g. make flash DEVICE=casita-2 PORT=/dev/ttyACM0
+PORT ?= /dev/ttyACM0
 flash:
-	cd firmware/casita-1 && esphome run casita-1.yaml
+	cd firmware/$(DEVICE) && ../.venv/bin/esphome run $(DEVICE).yaml --device $(PORT)
 
 # Host-side check of the Samsung AQV IR frame encoder against real remote
 # captures (plain C, no toolchain beyond gcc). Run before any firmware flash.

@@ -198,14 +198,24 @@ belong in the UI instead, since those persist to SQLite already).
 
 ## Firmware
 
-Per casita, under `firmware/<device-name>/`:
+One firmware, many nodes. The whole node lives in `firmware/packages/casita.yaml`;
+each physical board gets a directory `firmware/<device-name>/` holding a
+two-line `<device-name>.yaml` (substitutions for the name, then the package)
+and its own `secrets.yaml` with that node's broker user. The device name is the
+ESPHome name, the MQTT topic prefix, and the `units[].id` in the Pi config.
+
+Nodes are named `casita-1`, `casita-2` and so on.
 
 ```
-cp firmware/casita-1/secrets.example.yaml firmware/casita-1/secrets.yaml
-# edit secrets.yaml with real WiFi/MQTT/OTA credentials
-cd firmware/casita-1 && esphome config casita-1.yaml   # validate first
-make flash                                                          # or: esphome run casita-1.yaml
+cp firmware/casita-1/secrets.example.yaml firmware/<device>/secrets.yaml
+# edit secrets.yaml: real WiFi/OTA creds, and this node's broker user
+cd firmware/<device> && ../.venv/bin/esphome config <device>.yaml   # validate first
+make flash DEVICE=<device> PORT=/dev/ttyACM0                         # USB only, see Makefile
 ```
+
+A new node also needs a broker user on the Pi (`sudo mosquitto_passwd
+/etc/mosquitto/passwd <device>` then `sudo systemctl reload mosquitto`) and a
+`units:` entry in `/etc/casatron/config.yaml`.
 
 `secrets.yaml` is gitignored.
 
@@ -226,7 +236,7 @@ left the unit primed to heat the next time it powered on. It also has no way
 to set the AC's off timer. The in-tree encoder sends OFF with the last active
 mode and exposes the timer.
 
-The GPIO pins in `casita-1.yaml` are set for
+The GPIO pins in `packages/casita.yaml` are set for
 a Seeed XIAO ESP32-C6 build: I²C on pads D4/D5 (GPIO22/23), IR transmit on D10
 (GPIO18), IR receive on D9 (GPIO20). Note GPIO3 and GPIO4 are *not* usable on
 this board — GPIO3 is the RF antenna switch power and GPIO4 is JTAG MTMS, neither
