@@ -33,3 +33,19 @@ units:
       temp_gate:           # fire only if room temp is beyond threshold
         enabled: true
         above_c: 24.5      # mode=cool: fire if temp > value; mode=heat: fire if temp < value
+# Zigbee ambient lights (optional; sunset only needs a city-level location).
+location: { lat: 40.71, lon: -74.01 }
+light_groups:
+  - id: living-room
+    name: "Living Room"
+    z2m_group: living_room                        # Z2M group friendly name
+    lights: [play_left, play_right, floor_lamp]   # Z2M friendly names (status only)
+    remote: living_room_dimmer                    # Z2M friendly name
+    ladder:
+      steps: 10
+      bright: { brightness_pct: 100, kelvin: 4000 }
+      soft:   { brightness_pct: 25,  kelvin: 2200 }
+    schedule:
+      enabled: true
+      on_offset_min: 20                           # minutes before sunset
+      end_time: "22:00"

@@ -6,7 +6,7 @@ PI_HOST ?= pi@raspberrypi.local
 DEVICE ?= casita-1      # which firmware/<device>/ to flash
 MOSQ_PORT ?= 18830
 
-.PHONY: venv test integration run-local fake-casita deploy flash firmware-test
+.PHONY: venv test integration run-local fake-casita fake-z2m deploy flash firmware-test
 
 venv:
 	$(PY) -m venv $(VENV)
@@ -26,6 +26,9 @@ run-local:
 
 fake-casita:
 	$(VENV)/bin/python orchestrator/tests/fake_casita.py --username casatron --password change-me
+
+fake-z2m:
+	$(VENV)/bin/python orchestrator/tests/fake_z2m.py --username casatron --password change-me
 
 deploy:
 	./deploy/deploy.sh $(PI_HOST)
