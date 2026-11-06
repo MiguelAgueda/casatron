@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS desired_state (
   unit_id TEXT NOT NULL, field TEXT NOT NULL, value_json TEXT NOT NULL,
   PRIMARY KEY (unit_id, field)
 );
+CREATE TABLE IF NOT EXISTS light_runtime (
+  group_id TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL,
+  PRIMARY KEY (group_id, key)
+);
 CREATE TABLE IF NOT EXISTS off_timers (
   unit_id TEXT PRIMARY KEY, off_at_utc TEXT NOT NULL
 );
@@ -90,6 +94,23 @@ class Store:
                 "INSERT INTO desired_state (unit_id, field, value_json) VALUES (?, ?, ?) "
                 "ON CONFLICT (unit_id, field) DO UPDATE SET value_json = excluded.value_json",
                 [(unit_id, k, json.dumps(v)) for k, v in fields.items()],
+            )
+
+    def get_light_runtime(self, group_id: str) -> dict:
+        """Persisted runtime of a light group (mode, manual info, last on/position)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT key, value_json FROM light_runtime WHERE group_id = ?", (group_id,)
+            ).fetchall()
+        return {k: json.loads(v) for k, v in rows}
+
+    def set_light_runtime(self, group_id: str, fields: dict) -> None:
+        """Merge `fields` into the group's runtime (partial updates allowed)."""
+        with self._lock, self._db:
+            self._db.executemany(
+                "INSERT INTO light_runtime (group_id, key, value_json) VALUES (?, ?, ?) "
+                "ON CONFLICT (group_id, key) DO UPDATE SET value_json = excluded.value_json",
+                [(group_id, k, json.dumps(v)) for k, v in fields.items()],
             )
 
     def get_last_mode(self, unit_id: str) -> str | None:

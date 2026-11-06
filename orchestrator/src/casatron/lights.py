@@ -1,0 +1,198 @@
+"""Light groups: config+store merge, persisted runtime, live Z2M-reported state.
+
+Same merge rule as registry.Unit: the store holds flat override keys
+("name", "ladder.bright.kelvin", "schedule.end_time", ...); the effective
+value is the override if present, else the config file default.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime
+
+from casatron import suspend
+from casatron.config import (
+    Config,
+    ConfigError,
+    LadderConfig,
+    LightGroupConfig,
+    LightScheduleConfig,
+    parse_hhmm,
+    validate_ladder,
+    validate_light_schedule,
+)
+from casatron.store import Store
+
+LADDER_KEYS = {
+    "ladder.steps",
+    "ladder.bright.brightness_pct", "ladder.bright.kelvin",
+    "ladder.soft.brightness_pct", "ladder.soft.kelvin",
+}
+SCHEDULE_KEYS = {"schedule.enabled", "schedule.on_offset_min", "schedule.end_time"}
+
+_RUNTIME_FIELDS = {"mode", "manual_since", "manual_source", "last_turn_on_day",
+                   "last_on", "last_position"}
+
+
+def _flatten(d: dict, prefix: str) -> dict:
+    out: dict = {}
+    for k, v in d.items():
+        key = f"{prefix}.{k}"
+        if isinstance(v, dict):
+            out.update(_flatten(v, key))
+        else:
+            out[key] = v
+    return out
+
+
+class LightGroup:
+    def __init__(self, cfg: LightGroupConfig, store: Store):
+        self.cfg = cfg
+        self._store = store
+        # Live state, populated from MQTT; not persisted.
+        self.reported_on: bool | None = None
+        self.reported_brightness: int | None = None
+        self.reported_color_temp: int | None = None
+        self.device_online: dict[str, bool | None] = {n: None for n in cfg.lights}
+        self.remote_online: bool | None = None
+        self.remote_battery: int | None = None
+
+    @property
+    def id(self) -> str:
+        return self.cfg.id
+
+    @property
+    def name(self) -> str:
+        return self._store.get_overrides(self.id).get("name", self.cfg.name)
+
+    def set_name(self, name: str) -> None:
+        if not name.strip():
+            raise ValueError("name must be non-empty")
+        self._store.set_override(self.id, "name", name.strip())
+
+    # -- effective config -------------------------------------------------
+
+    def _ladder_dict(self) -> dict:
+        o = self._store.get_overrides(self.id)
+        l = self.cfg.ladder
+
+        def ov(key, default):
+            return o.get(key, default)
+
+        return {
+            "steps": ov("ladder.steps", l.steps),
+            "bright": {
+                "brightness_pct": ov("ladder.bright.brightness_pct", l.bright.brightness_pct),
+                "kelvin": ov("ladder.bright.kelvin", l.bright.kelvin),
+            },
+            "soft": {
+                "brightness_pct": ov("ladder.soft.brightness_pct", l.soft.brightness_pct),
+                "kelvin": ov("ladder.soft.kelvin", l.soft.kelvin),
+            },
+        }
+
+    def _schedule_dict(self) -> dict:
+        o = self._store.get_overrides(self.id)
+        s = self.cfg.schedule
+        return {
+            "enabled": o.get("schedule.enabled", s.enabled),
+            "on_offset_min": o.get("schedule.on_offset_min", s.on_offset_min),
+            "end_time": o.get("schedule.end_time", s.end_time.strftime("%H:%M")),
+        }
+
+    def effective_ladder(self) -> LadderConfig:
+        return validate_ladder(self._ladder_dict(), f"{self.id}.ladder")
+
+    def effective_schedule(self) -> LightScheduleConfig:
+        return validate_light_schedule(self._schedule_dict(), f"{self.id}.schedule")
+
+    def _update(self, changes: dict, section: str, allowed: set[str], current: dict,
+                validate) -> None:
+        if not isinstance(changes, dict):
+            raise ConfigError(f"{section}: expected a mapping, got {changes!r}")
+        flat = _flatten(changes, section)
+        for key in flat:
+            if key not in allowed:
+                raise ConfigError(f"unknown {section} field {key!r}")
+        merged = current
+        for key, value in flat.items():
+            node = merged
+            *parents, leaf = key.split(".")[1:]
+            for p in parents:
+                node = node[p]
+            node[leaf] = value
+        validate(merged, f"{self.id}.{section}")  # raises before anything is stored
+        if "schedule.end_time" in flat:
+            flat["schedule.end_time"] = parse_hhmm(
+                flat["schedule.end_time"], "end_time").strftime("%H:%M")
+        if "schedule.enabled" in flat:
+            flat["schedule.enabled"] = bool(flat["schedule.enabled"])
+        for key, value in flat.items():
+            self._store.set_override(self.id, key, value)
+
+    def update_ladder(self, changes: dict) -> None:
+        """Merge over the effective ladder, validate the whole, then persist."""
+        self._update(changes, "ladder", LADDER_KEYS, self._ladder_dict(), validate_ladder)
+
+    def update_schedule(self, changes: dict) -> None:
+        self._update(changes, "schedule", SCHEDULE_KEYS, self._schedule_dict(),
+                     validate_light_schedule)
+
+    # -- suspension -------------------------------------------------------
+
+    def suspension(self, now: datetime) -> datetime | None:
+        return suspend.active_suspension(self._store, self.id, now)
+
+    def suspend_until(self, until: datetime) -> None:
+        suspend.set_suspension(self._store, self.id, until)
+
+    def cancel_suspension(self) -> None:
+        suspend.clear_suspension(self._store, self.id)
+
+    # -- persisted runtime -----------------------------------------------
+
+    def _rt(self) -> dict:
+        return self._store.get_light_runtime(self.id)
+
+    @property
+    def mode(self) -> str:
+        return self._rt().get("mode", "schedule")
+
+    @property
+    def manual_since(self) -> datetime | None:
+        v = self._rt().get("manual_since")
+        return datetime.fromisoformat(v) if v else None
+
+    @property
+    def manual_source(self) -> str | None:
+        return self._rt().get("manual_source")
+
+    @property
+    def last_turn_on_day(self) -> date | None:
+        v = self._rt().get("last_turn_on_day")
+        return date.fromisoformat(v) if v else None
+
+    @property
+    def last_on(self) -> bool:
+        return bool(self._rt().get("last_on", False))
+
+    @property
+    def last_position(self) -> float:
+        return float(self._rt().get("last_position", 1.0))
+
+    def set_runtime(self, **fields) -> None:
+        unknown = set(fields) - _RUNTIME_FIELDS
+        if unknown:
+            raise ValueError(f"unknown runtime fields {sorted(unknown)}")
+        self._store.set_light_runtime(
+            self.id,
+            {k: v.isoformat() if isinstance(v, (datetime, date)) else v
+             for k, v in fields.items()},
+        )
+
+
+class LightRegistry:
+    def __init__(self, cfg: Config, store: Store):
+        self.groups: list[LightGroup] = [LightGroup(g, store) for g in cfg.light_groups]
+        self._by_id = {g.id: g for g in self.groups}
+
+    def get(self, group_id: str) -> LightGroup:
+        return self._by_id[group_id]
