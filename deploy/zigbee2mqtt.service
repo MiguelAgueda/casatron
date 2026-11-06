@@ -8,6 +8,12 @@ Environment=NODE_ENV=production
 # Z2M 2.x signals readiness and pings the watchdog (per its Linux install docs).
 Type=notify
 WatchdogSec=10s
+# The Z2M 2.14 Linux docs list no build step after `pnpm install`; instead
+# index.js (checkDist) runs `pnpm run prepack` on the first start, when
+# dist/.hash is missing or stale. On a 1 GB Pi 3 that can outlast systemd's
+# default 90 s readiness timeout, which would kill it and loop on Restart.
+# Allow 5 minutes.
+TimeoutStartSec=300
 # setup-zigbee.sh replaces __USER__ with the ssh user (same as casatron.service).
 User=__USER__
 WorkingDirectory=/opt/zigbee2mqtt
