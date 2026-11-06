@@ -104,6 +104,9 @@ def z2m_availability_topic(name: str) -> str:
 
 
 Handler = Callable[[str, str], None]
+# A handler subscribed with with_retain=True is called as
+# handler(topic, payload, retain) instead.
+RetainHandler = Callable[[str, str, bool], None]
 
 
 class MqttClient:
@@ -114,6 +117,8 @@ class MqttClient:
     def __init__(self, cfg: MqttConfig, client_id: str = "casatron"):
         self._cfg = cfg
         self._handlers: list[tuple[str, Handler]] = []
+        # Handlers that also want the message's retain flag (see subscribe).
+        self._retain_aware: set = set()
         self._connected = threading.Event()
         self._client = paho.Client(
             callback_api_version=paho.CallbackAPIVersion.VERSION2,
@@ -133,8 +138,14 @@ class MqttClient:
                 f"timed out connecting to MQTT broker at {self._cfg.host}:{self._cfg.port}"
             )
 
-    def subscribe(self, topic_filter: str, handler: Handler) -> None:
+    def subscribe(self, topic_filter: str, handler: Handler | RetainHandler, *,
+                  with_retain: bool = False) -> None:
+        """Register `handler` for `topic_filter`. With `with_retain=True` it is
+        called with a third argument: whether the broker delivered the message
+        as a retained replay (an old message, not a live event)."""
         self._handlers.append((topic_filter, handler))
+        if with_retain:
+            self._retain_aware.add(handler)
         if self._connected.is_set():
             self._client.subscribe(topic_filter, qos=1)
 
@@ -148,16 +159,20 @@ class MqttClient:
         self._client.loop_stop()
         self._client.disconnect()
 
-    def dispatch(self, topic: str, payload: str) -> None:
+    def dispatch(self, topic: str, payload: str, retain: bool = False) -> None:
         """Route an incoming (topic, payload) to every handler whose
         registered filter matches. Public so tests can drive it directly
         without a broker. A handler that raises is logged and does not
-        prevent other handlers from running.
+        prevent other handlers from running. `retain` reaches only handlers
+        subscribed with with_retain=True.
         """
         for topic_filter, handler in self._handlers:
             if paho.topic_matches_sub(topic_filter, topic):
                 try:
-                    handler(topic, payload)
+                    if handler in self._retain_aware:
+                        handler(topic, payload, retain)
+                    else:
+                        handler(topic, payload)
                 except Exception:
                     logger.exception(
                         "handler for filter %r raised while handling topic %r", topic_filter, topic
@@ -180,7 +195,7 @@ class MqttClient:
 
     def _on_message(self, client, userdata, message) -> None:
         payload = message.payload.decode("utf-8", errors="replace")
-        self.dispatch(message.topic, payload)
+        self.dispatch(message.topic, payload, retain=bool(message.retain))
 
 
 def bind_units(client: MqttClient, registry: Registry, verifier, clock, ir_check=None) -> None:
@@ -290,6 +305,8 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
     live attributes and the (duck-typed) controller, which need only provide
     `.on_remote(group_id, action, now)` and `.on_group_state(group_id, on, now)`.
     Malformed payloads are logged and ignored; nothing raises out of a handler.
+    A retained remote message is a replay of an old press: its battery reading
+    is kept but its action is never acted on. Group state is live either way.
     """
     for group in registry.groups:
         gid = group.id
@@ -326,7 +343,8 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
         if remote is None:
             continue
 
-        def on_remote_state(topic: str, payload: str, group=group, remote=remote) -> None:
+        def on_remote_state(topic: str, payload: str, retain: bool, group=group,
+                            remote=remote) -> None:
             data = _parse_z2m_json(f"remote {remote}", payload)
             if data is None:
                 return
@@ -335,6 +353,12 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
                 group.remote_battery = int(battery)
             action = data.get("action")
             if not isinstance(action, str) or not action:
+                return
+            if retain:
+                # Z2M retains device state (device_options.retain), so the
+                # broker replays the last press on every (re)connect. That is
+                # history, not a button press: never act on it.
+                logger.info("remote %s: ignoring retained action %r", remote, action)
                 return
             semantic = REMOTE_ACTIONS.get(action)
             if semantic is None:
@@ -347,5 +371,5 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
             if online is not None:
                 group.remote_online = online
 
-        client.subscribe(z2m_state_topic(remote), on_remote_state)
+        client.subscribe(z2m_state_topic(remote), on_remote_state, with_retain=True)
         client.subscribe(z2m_availability_topic(remote), on_remote_avail)

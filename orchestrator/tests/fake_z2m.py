@@ -9,8 +9,10 @@ Runs as a plain script (no casatron package import), like fake_casita.py.
   {state, brightness, color_temp, transition} (Casatron must never send colour keys).
 - Publishes retained "online" availability for each light and the remote.
 - Reads stdin lines: on, off, up, down, hue, power. Each publishes the matching
-  remote "action" message; on/off/power also flip the group state, simulating
-  the Hue Dimmer's direct Zigbee binding.
+  remote "action" message, retained like the real config (device_options.retain);
+  on/off/power also flip the group state, simulating the Hue Dimmer's direct
+  Zigbee binding.
+- Answers {"state": ""} on zigbee2mqtt/<group>/get with the current group state.
 
 Usage:
     python orchestrator/tests/fake_z2m.py --username casatron --password ...
@@ -64,6 +66,7 @@ class FakeZ2M:
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.set_topic = f"{BASE}/{args.group}/set"
+        self.get_topic = f"{BASE}/{args.group}/get"
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="fake-z2m")
         if args.username:
             self.client.username_pw_set(args.username, args.password)
@@ -73,11 +76,16 @@ class FakeZ2M:
     def on_connect(self, client: mqtt.Client, userdata: Any, flags: Any, reason_code: Any, properties: Any = None) -> None:
         log(f"connected to {self.args.host}:{self.args.port}")
         client.subscribe(self.set_topic, qos=1)
+        client.subscribe(self.get_topic, qos=1)
         for name in [*self.lights, self.args.remote]:
             client.publish(f"{BASE}/{name}/availability", json.dumps({"state": "online"}), qos=1, retain=True)
         self.publish_state()
 
     def on_message(self, client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
+        if msg.topic == self.get_topic:
+            log(f"received get: {msg.payload!r}")
+            self.publish_state_later()
+            return
         try:
             fields = json.loads(msg.payload.decode("utf-8"))
             if not isinstance(fields, dict):
@@ -122,7 +130,9 @@ class FakeZ2M:
                     on = word == "on"
                 self.state["state"] = "ON" if on else "OFF"
             self.publish_state_later()
-        self.client.publish(f"{BASE}/{self.args.remote}", json.dumps({"action": action, "battery": 90}), qos=1)
+        # Retained, like the real Z2M with device_options.retain: true. Casatron
+        # must ignore the replayed press when it (re)connects.
+        self.client.publish(f"{BASE}/{self.args.remote}", json.dumps({"action": action, "battery": 90}), qos=1, retain=True)
         log(f"remote action: {action}")
 
     def run(self) -> None:

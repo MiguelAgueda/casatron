@@ -139,3 +139,61 @@ def test_malformed_z2m_payloads_ignored(rig):
     assert g.device_online["play_left"] is None
     assert g.remote_online is None
     assert g.remote_battery is None
+
+
+NIGHT = datetime(2026, 11, 6, 11, 0, tzinfo=timezone.utc)  # 03:00 PST
+
+
+class NightClock:
+    def now(self):
+        return NIGHT
+
+
+@pytest.fixture
+def night_rig(tmp_path):
+    p = tmp_path / "c.yaml"
+    p.write_text(LIGHTS_YAML)
+    cfg = load_config(p)
+    registry = LightRegistry(cfg, Store(":memory:"))
+    client = MqttClient(cfg.mqtt)
+    ctrl = StubController()
+    bind_light_groups(client, registry, ctrl, NightClock())
+    return client, registry.get("living-room"), ctrl
+
+
+@pytest.mark.parametrize("action", ["hue_press", "up_press", "on_press"])
+def test_retained_remote_press_is_never_acted_on(night_rig, action):
+    """Z2M retains device state (device_options.retain), so the broker replays
+    the remote's last press on every (re)connect. At 03:00 that must not turn
+    anything on; only the battery reading is taken from it."""
+    client, g, ctrl = night_rig
+    client.dispatch(REMOTE_TOPIC, json.dumps({"action": action, "battery": 64}), retain=True)
+    assert ctrl.calls == []
+    assert g.remote_battery == 64
+
+
+def test_live_remote_press_still_routes_at_night(night_rig):
+    client, g, ctrl = night_rig
+    client.dispatch(REMOTE_TOPIC, json.dumps({"action": "hue_press", "battery": 64}), retain=False)
+    assert ctrl.calls == [("remote", "living-room", "resume", NIGHT)]
+
+
+def test_retained_group_state_is_still_live_state(night_rig):
+    """Only the remote's action ignores retained delivery; group state (retained
+    or a /get reply) is how a restart learns the real on/off."""
+    client, g, ctrl = night_rig
+    client.dispatch(GROUP_TOPIC, json.dumps({"state": "OFF"}), retain=True)
+    assert ctrl.calls == [("state", "living-room", False, NIGHT)]
+    assert g.reported_on is False
+
+
+def test_retain_flag_reaches_only_handlers_that_ask(night_rig):
+    client, g, ctrl = night_rig
+    seen = []
+    client.subscribe("plain/topic", lambda t, p: seen.append(("plain", t, p)))
+    client.subscribe("aware/topic", lambda t, p, retain: seen.append(("aware", retain)),
+                     with_retain=True)
+    client.dispatch("plain/topic", "x", retain=True)
+    client.dispatch("aware/topic", "x", retain=True)
+    client.dispatch("aware/topic", "x")
+    assert seen == [("plain", "plain/topic", "x"), ("aware", True), ("aware", False)]
