@@ -1,0 +1,35 @@
+# Zigbee2MQTT configuration template. setup-zigbee.sh installs this to
+# /opt/zigbee2mqtt/data/configuration.yaml ONLY if that file is absent, with
+# __SERIAL_PORT__ replaced by the dongle's /dev/serial/by-id/ path.
+# Key names verified against Zigbee2MQTT 2.14.3 docs (see docs/zigbee-setup.md).
+#
+# On first start Z2M replaces each GENERATE below with a random value and
+# rewrites this file. The result is the network key: never commit it, and
+# back it up (losing it means re-pairing every device).
+version: 5            # settings schema version; also required for per-group retain
+homeassistant:
+  enabled: false
+frontend:
+  enabled: true
+  port: 8081          # Casatron owns 80; the private network is the trust boundary
+mqtt:
+  base_topic: zigbee2mqtt
+  server: "mqtt://localhost:1883"
+  user: zigbee2mqtt
+  password: "!secret.yaml password"   # lives in data/secret.yaml (mode 600)
+serial:
+  port: "__SERIAL_PORT__"
+  adapter: ember
+advanced:
+  channel: 25         # clear of WiFi 1/6; Hue supports 11/15/20/25. Fixed before pairing.
+  network_key: GENERATE
+  pan_id: GENERATE
+  ext_pan_id: GENERATE
+  log_level: info
+availability:
+  enabled: true
+device_options:
+  retain: true        # retained device state: restart safety for Casatron
+# permit_join is intentionally absent: Zigbee2MQTT 2.x no longer reads it from
+# configuration.yaml. Pairing is opened from the frontend or over MQTT, so the
+# network is closed after every restart.

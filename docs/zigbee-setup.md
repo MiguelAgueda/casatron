@@ -1,0 +1,187 @@
+# Zigbee ambient lights: one-time setup
+
+Human checklist for putting the three Hue lights and the Hue Dimmer remote
+under Casatron. Design: `docs/superpowers/specs/2026-11-05-ambient-lights-design.md`.
+Do the steps in order. Hardware is a Sonoff ZBDongle-E (a USB stick; there is
+no pin wiring), plugged into the Pi through a short USB extension cable so the
+radio sits away from the Pi's USB 3 and WiFi noise.
+
+Versions this guide was written against (checked 2026-11-05): Zigbee2MQTT
+2.14.3, Node.js 22.23.4 (Z2M needs `^22.2 || ^24`), pnpm via corepack. If you
+bump `Z2M_VERSION` or `NODE_VERSION` in `deploy/setup-zigbee.sh`, re-check the
+Z2M Linux install page and the settings key names below.
+
+## 1. Flash the dongle firmware (from the laptop)
+
+ZBDongle-E units often ship with EmberZNet firmware older than Z2M's `ember`
+driver supports. Z2M supports EmberZNet 7.4.x through 9.1.x; its adapter page
+asks for NCP 7.4.4 or newer for this dongle.
+
+1. Plug the dongle into the **laptop**.
+2. Get a current EmberZNet **NCP** (`ncp-uart-hw`) build for the ZBDongle-E from
+   one of:
+   - the darkxst builder's web flasher (Chrome or Edge):
+     https://darkxst.github.io/silabs-firmware-builder/ (pre-built files in
+     https://github.com/darkxst/silabs-firmware-builder/tree/main/firmware_builds,
+     folder `zbdonglee`), or
+   - Sonoff's own firmware repo, `Dongle-E` folder, NCP_7.4.4 or newer:
+     https://github.com/itead/Sonoff_Zigbee_Dongle_Firmware
+3. Flash it with the web flasher, or with `universal-silabs-flasher`
+   (https://github.com/NabuCasa/universal-silabs-flasher) for a `.gbl` file.
+4. The ZBDongle-E has **no hardware flow control**: leave `rtscts` unset in Z2M
+   (the template does).
+
+Pick the build whose filename matches this dongle and the default baud rate the
+flasher offers; read the builder's README for the current recommendation.
+
+## 2. Check the house WiFi channel, then run the script
+
+Zigbee channel 25 is set in the template because it sits clear of 2.4 GHz WiFi
+channels 1 and 6. Look at your router's 2.4 GHz channel first. If it is on 11,
+or the neighbourhood is busy up there, choose a different ZLL channel (11, 15,
+20 or 25) by editing `channel:` in `deploy/z2m-configuration.yaml` **before**
+the first run. Changing the channel after pairing means re-pairing everything.
+
+Requires `deploy/setup-pi.sh` to have run (Mosquitto). Run it from your laptop:
+
+```
+deploy/setup-zigbee.sh <user>@<pi-host>
+```
+
+The script prints the Pi's arch, model, free memory and Node version, aborts on
+anything other than `armv7l`/`aarch64`, installs Node only if the existing one
+is too old, clones Zigbee2MQTT at the pinned tag, creates the `zigbee2mqtt`
+MQTT user (two password prompts: `mosquitto_passwd`, then the same password for
+Z2M's `data/secret.yaml`), writes `configuration.yaml` only if absent, and
+enables `zigbee2mqtt.service`. It shows status and the last journal lines.
+Re-running is safe and never touches an existing configuration or network key.
+
+Afterwards confirm the journal says the adapter started (no "unsupported
+firmware" or serial errors). The Z2M frontend is at `http://raspberrypi.local:8081/`
+(private-network trust boundary, no auth, like the rest of Casatron). Back up
+`/opt/zigbee2mqtt/data/configuration.yaml` (it holds the generated network key)
+and never commit it. A 1 GB Pi 3 can be slow during `pnpm install`; let it run.
+
+## 3. Pair the lights
+
+Zigbee2MQTT 2.x has no `permit_join` setting in `configuration.yaml`: open
+joining from the frontend (the join button, top right; open for 254 s) or by
+publishing to `zigbee2mqtt/bridge/request/permit_join`.
+
+- Factory-new Hue lights normally join as soon as joining is open.
+- A used light must be factory reset first. Check that model's page in the Z2M
+  supported-devices list for the reset procedure; Z2M can also touchlink-reset
+  lights from the frontend.
+- Pair one light at a time, close to the dongle, and confirm "successfully
+  paired" in the log before the next.
+
+## 4. Friendly names (must match `config.yaml`)
+
+Rename in the frontend (Settings tab of each device; leave "update HA entity
+ids" off, Home Assistant is disabled). These names are the exact strings in
+`/etc/casatron/config.yaml`:
+
+| Thing | Friendly name used in `config.yaml` | Key |
+|---|---|---|
+| Hue Play left | `play_left` | `lights` |
+| Hue Play right | `play_right` | `lights` |
+| Floor lamp | `floor_lamp` | `lights` |
+| Hue Dimmer remote | `living_room_dimmer` | `remote` |
+| Zigbee group | `living_room` | `z2m_group` |
+
+If you pick different names, change `config.yaml` to match; a mismatch means
+Casatron silently sees no state.
+
+## 5. Create the group, and set retain on it
+
+1. Frontend, Groups tab: create group `living_room` and add all three lights.
+2. Casatron commands the group with one publish, so all three change in one
+   radio broadcast.
+3. **Enable retain on the group as well as the devices.** `device_options.retain:
+   true` in the template covers devices only. Casatron's restart safety depends
+   on the group state topic `zigbee2mqtt/living_room` being retained too, or a
+   Casatron restart sees no group state and cannot tell whether the lights are
+   on. Edit `/opt/zigbee2mqtt/data/configuration.yaml` (Z2M may have written a
+   `groups:` block for you; add `retain: true`):
+
+   ```yaml
+   groups:
+     '1':
+       friendly_name: living_room
+       retain: true
+   ```
+
+   (The group's Settings tab in the frontend can also set this. The `version: 5`
+   line at the top of the file enables per-entity retain.)
+4. `sudo systemctl restart zigbee2mqtt`, then check from the Pi:
+   `mosquitto_sub -u casatron -P <pw> -v -C 1 -t zigbee2mqtt/living_room` returns
+   a state immediately (a retained message) after you toggle the group once.
+
+## 6. Pair the remote, bind only on/off to the group
+
+1. Open joining and pair the Hue Dimmer; rename it `living_room_dimmer`. In the
+   device's **Exposes/Dev console** or the log, press every button and **write down
+   the `action` names** Z2M reports for your model (RWL020/021 have separate On
+   and Off buttons, RWL022 combines them). Casatron's map in
+   `orchestrator/src/casatron/mqtt.py` (`REMOTE_ACTIONS`) is provisional; if the
+   names differ, report them so the map can be corrected. Unknown actions are
+   ignored, so a wrong name makes a button dead rather than harmful.
+2. Frontend, remote's **Bind** tab. The remote's existing binding to the
+   **coordinator** must stay (Casatron receives every `action` through it). Add a
+   binding to the group `living_room` for **only the on/off cluster
+   (`genOnOff`)**. Do not bind the level (`genLevelCtrl`) or color clusters: with
+   a direct level binding the lights would change brightness on their own while
+   Casatron also moved them along the ladder, and the two would fight.
+3. Test: pressing On/Off toggles the lights directly, and the press still shows up
+   as an `action` in the Z2M log (so Casatron also sees it). If actions stop
+   arriving after binding, the web page's external-change detection still catches
+   on/off; if the direct binding causes any other trouble, remove it and the
+   remote's on/off then needs the Pi.
+
+## 7. Power-on behavior: previous
+
+Hue's factory default turns the lights on after a power cut, which would mean
+lights on at 3am after a blip. For **each** of the three lights, in the frontend
+(Exposes), set `power_on_behavior` to `previous` and confirm it sticks.
+
+## 8. Record each light's color-temp range
+
+In each light's Exposes tab, read the reported `color_temp` min/max (mireds),
+and note the equivalent kelvin (`1,000,000 / mireds`). The floor lamp model is
+unknown and may have a different range than the Plays. Write the three ranges
+down.
+
+## 9. Check the ladder ends sit inside every light's range
+
+The default ladder is bright = 100 % / 4000 K (250 mireds) to soft = 25 % /
+2200 K (about 455 mireds). Every light's range from step 8 must cover both
+ends: its min mireds at or below 250, its max at or above about 455. If any
+light cannot reach an end, narrow the ladder (in `config.yaml`, or from the web
+page's Timeline card) so it stays inside the **smallest common range**.
+Otherwise that light would clamp at its limit and the three would not match.
+
+## 10. Tell Casatron
+
+Deploy first (`make deploy PI_HOST=<user>@<pi-host>`). Note that
+`deploy.sh` copies `config.example.yaml` to `/etc/casatron/config.yaml` **only
+on a first install**; it ships a live `light_groups` block with the names above.
+On the Pi, edit `/etc/casatron/config.yaml`:
+
+- `location: {lat: ..., lon: ...}` set to your real coordinates (sunset only).
+- `light_groups:` with `z2m_group`, `lights` and `remote` equal to the friendly
+  names from step 4, and the ladder from step 9. Remove the block if you do not
+  want lights.
+- `mqtt.password` must be correct for the `casatron` user, which can read and
+  write the `zigbee2mqtt/#` topics (the shared broker config has no ACLs).
+
+Then `sudo systemctl restart casatron` and open `http://raspberrypi.local/`; the
+Timeline card shows the group and each light's reachability.
+
+## 11. First-night checks
+
+- Watch `sudo journalctl -u casatron -f` at turn-on: one ON publish with
+  `state`, `brightness`, `color_temp`, `transition`, then one every 2 minutes.
+- Press + / - and the Hue button on the remote and check the card's mode.
+- Pull a light's power: it shows unreachable, and nothing retries per light.
+- Restart Casatron during the evening: it resumes the glide, and never turns
+  lights on after `end_time`.

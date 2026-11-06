@@ -34,7 +34,7 @@ Home Assistant — no discovery, no dashboards, no continuous control loops.
    and it is suppressed while the AC is counting down an off timer the node
    armed: the AC will shut itself off silently, and a fallback OFF would only
    add a chime, likely at night.
-3. **Scheduler is one-shot, not a thermostat.** Conditions are evaluated at trigger
+3. **The AC scheduler is one-shot, not a thermostat.** Conditions are evaluated at trigger
    time only — no continuous loop, no hysteresis, no overnight re-evaluation.
    Off is silent: the on-time job sends ON, then five seconds later the same
    mode plus the AC's off timer set to the gap until off_time. Nothing is
@@ -45,9 +45,40 @@ Home Assistant — no discovery, no dashboards, no continuous control loops.
    while off); the armed instant is persisted, so the card reads "Off at …"
    whichever path armed it, and a restart mid-timer neither re-transmits it
    nor fires the missed-off rule.
+   The lights' glide (see Lights) is the one deliberate exception: it
+   republishes every two minutes during the evening, because a fade needs a
+   target that moves.
 4. **AC commands are absolute state**, not toggles. Sending OFF to an already-off
    unit is safe and expected.
 5. **All persistent orchestrator state survives restarts** (suspensions especially).
+
+## Lights
+
+Casatron also drives a Zigbee group of Hue lights (for example Play bars and a floor
+lamp) through Zigbee2MQTT on the same Pi and Mosquitto broker. The group turns
+on shortly before sunset (`astral`) and glides from a white to a soft orange
+along a ladder until `end_time`; a Hue Dimmer remote can take over, and the web
+page has a Timeline card for it. Setup, including the dongle, is in
+`docs/zigbee-setup.md`; the design is
+`docs/superpowers/specs/2026-11-05-ambient-lights-design.md`.
+
+Z2M topics used (base `zigbee2mqtt`; shapes live in `casatron/mqtt.py`):
+
+- publishes `zigbee2mqtt/<group>/set`, the only command path
+- subscribes to `zigbee2mqtt/<group>` (state; the group must be retained in Z2M
+  for restart safety), `zigbee2mqtt/<light>/availability`, and
+  `zigbee2mqtt/<remote>` (`action`, `battery`)
+
+**No color keys, ever.** Casatron's light payloads carry exactly `state`,
+`brightness`, `color_temp` and `transition`, built in one place
+(`ladder.on_payload()` / `OFF_PAYLOAD`); never `color`, `xy`, `hue`,
+`saturation`, `effect` or scenes. The schedule never turns lights off by
+itself, and a missed turn-on is never fired after `end_time`.
+
+On a first install `deploy.sh` copies `config.example.yaml` to
+`/etc/casatron/config.yaml`, and that file now ships a live `light_groups`
+block and a placeholder `location`. A fresh install must edit or remove them
+before relying on the lights; an existing config is never overwritten.
 
 ## Quickstart (laptop)
 
@@ -176,6 +207,9 @@ sudo mosquitto_passwd /etc/mosquitto/passwd casita-1    # one per casita, if des
 sudo systemctl restart mosquitto
 ```
 
+Zigbee2MQTT (Node + the dongle) is installed separately, once, with
+`deploy/setup-zigbee.sh pi@raspberrypi.local`; see `docs/zigbee-setup.md`.
+
 ## Deploying
 
 ```
@@ -264,6 +298,8 @@ the invariants above was chosen:
 - **A missed "off" job does not fire when the unit's last known mode was never
   recorded** (e.g., first boot, or the store was wiped) — conservative, since
   firing OFF confidently requires knowing the unit wasn't already off.
+- **`astral`** computes sunrise and sunset for the lights schedule: a small,
+  pure-Python dependency, rather than a hand-rolled NOAA formula.
 - **FastAPI/uvicorn/pydantic wheels on the Pi's armv7 Python** come from
   piwheels, which is preconfigured as an extra index on Raspberry Pi OS — no
   native compilation needed, keeping first deploy fast on a Pi 3.

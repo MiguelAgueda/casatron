@@ -1,0 +1,21 @@
+[Unit]
+Description=Zigbee2MQTT
+After=network.target mosquitto.service
+Wants=mosquitto.service
+
+[Service]
+Environment=NODE_ENV=production
+# Z2M 2.x signals readiness and pings the watchdog (per its Linux install docs).
+Type=notify
+WatchdogSec=10s
+# setup-zigbee.sh replaces __USER__ with the ssh user (same as casatron.service).
+User=__USER__
+WorkingDirectory=/opt/zigbee2mqtt
+ExecStart=/usr/bin/env node index.js
+StandardOutput=inherit
+StandardError=inherit
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target
