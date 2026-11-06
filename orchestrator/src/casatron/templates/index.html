@@ -1099,11 +1099,6 @@ function pointAt(ladder, p) {
 const stepPos = (step, steps) => (step - 1) / (steps - 1);
 const k10 = (k) => Math.round(k / 10) * 10;
 
-/* The card numbers steps the way the evening runs: step 1 is the bright
-   turn-on, step N the soft end, left to right like the timeline. The API
-   numbers them the other way round (step N = bright), so convert. */
-const shownStep = (apiStep, steps) => steps + 1 - apiStep;
-
 function fmtT(ms, ampm = true) {
   const d = new Date(ms), h = d.getHours();
   return `${h % 12 || 12}:${pad(d.getMinutes())}${ampm ? (h < 12 ? "am" : "pm") : ""}`;
@@ -1544,7 +1539,7 @@ function renderLight(entry, anim) {
   const noun = n === 1 ? "light" : "lights";
   $(root, "status-text").textContent = down
     ? `${n - down} of ${n} ${noun}`
-    : `${lit ? "on" : "off"} · ${n} ${noun}`;
+    : `${g.on === null ? "waiting" : lit ? "on" : "off"} · ${n} ${noun}`;
   $(root, "dot").className = "dot" + (down ? " warn" : lit ? " on" : "");
   root.classList.toggle("off-state", !lit);
 
@@ -1571,9 +1566,9 @@ function renderLight(entry, anim) {
     sub = "No report from Zigbee2MQTT yet.";
   } else if (lit) {
     if (g.schedule.enabled && !paused && now >= ev.onAt && now < ev.endAt && g.target.step) {
-      title = `On the evening glide, step ${shownStep(g.target.step, steps)} of ${steps}`;
+      title = `On the evening glide, step ${g.target.step} of ${steps}`;
       sub = `${lv(act.pct, act.k)} · soft orange by ${fmtT(ev.endAt)}`;
-    } else if (now >= ev.endAt && sp !== null) {
+    } else if (g.schedule.enabled && !paused && now >= ev.endAt && sp !== null) {
       title = "Holding soft orange";
       sub = `${lv(act.pct, act.k)} until you turn them off`;
     } else {
@@ -1588,7 +1583,7 @@ function renderLight(entry, anim) {
     sub = `Schedule paused until ${fmtWhen(g.suspend_until)}.`;
   } else if (now < ev.onAt) {
     title = `Off until ${fmtT(ev.onAt)}`;
-    sub = `Turns on ${g.schedule.on_offset_min} min before sunset, bright white, then glides warm until ${fmtT(ev.endAt)}.`;
+    sub = `Turns on ${g.schedule.on_offset_min} min before sunset at ${Math.round(L.bright.brightness_pct)}% · ${k10(L.bright.kelvin)} K, then glides warm until ${fmtT(ev.endAt)}.`;
   } else {
     title = "Off";
     sub = now >= ev.endAt ? `Back on tomorrow around ${fmtT(ev.onAt + DAY)}.` : `Tonight's glide runs until ${fmtT(ev.endAt)}.`;
@@ -1630,7 +1625,9 @@ function renderLight(entry, anim) {
     $(root, "ov-text").innerHTML = text;
   }
 
-  /* controls: power, −/+, step dots (yours filled, the schedule's a ring) */
+  /* controls: power, −/+, step dots (yours filled, the schedule's a ring).
+     − and + mean what they mean on the remote, so the dots run soft (step 1,
+     beside −) to bright (step N, beside +), numbered as the API numbers them. */
   $(root, "pwr-label").textContent = lit ? "Off" : "Turn on";
   root.querySelector('[data-action="power"]').classList.toggle("is-on", lit);
   const pips = $(root, "pips");
@@ -1639,14 +1636,14 @@ function renderLight(entry, anim) {
     for (let i = 0; i < steps; i++) pips.append(document.createElement("button"));
   }
   [...pips.children].forEach((b, i) => {
-    const apiStep = steps - i, a = pointAt(L, stepPos(apiStep, steps)), col = rgba(kColor(a.k));
+    const apiStep = i + 1, a = pointAt(L, stepPos(apiStep, steps)), col = rgba(kColor(a.k));
     const cur = lit && apiStep === g.step;
     const ghost = manual && !cur && g.target.step === apiStep;
     b.className = "pip" + (cur ? " cur" : "") + (ghost ? " ghost" : "");
     b.dataset.step = apiStep;
     b.style.background = col;
     b.style.color = col;
-    b.setAttribute("aria-label", `Step ${i + 1} of ${steps}: ${Math.round(a.pct)}% at ${k10(a.k)} K`);
+    b.setAttribute("aria-label", `Step ${apiStep} of ${steps}: ${Math.round(a.pct)}% at ${k10(a.k)} K`);
     b.setAttribute("aria-pressed", String(cur));
   });
 
