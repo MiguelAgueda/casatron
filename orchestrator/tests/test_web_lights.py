@@ -213,3 +213,43 @@ def test_unknown_group_404(client):
 def test_light_endpoints_404_without_lights(cfg, registry, clock):
     c = TestClient(create_app(cfg, registry, StubVerifier(), None, clock))
     assert c.post(f"/api/lights/{GID}/resume").status_code == 404
+
+
+MIXED_YAML = """
+mqtt: {host: 127.0.0.1, port: 1883, username: u, password: p}
+timezone: America/Los_Angeles
+web: {bind: 127.0.0.1, port: 8080}
+db_path: ":memory:"
+location: {lat: 34.05, lon: -118.24}
+units:
+  - id: casita-1
+    name: "Bedroom"
+    climate_object_id: ac
+    temp_sensor_object_id: room_temperature
+light_groups:
+  - id: living-room
+    name: "Living Room"
+    z2m_group: living_room
+    lights: [play_left]
+  - id: den
+    name: "Den"
+    z2m_group: den
+    lights: [den_lamp]
+"""
+
+
+def test_one_bad_light_group_does_not_break_state(tmp_path, store, lclock, caplog):
+    p = tmp_path / "mixed.yaml"
+    p.write_text(MIXED_YAML)
+    cfg = load_config(p)
+    lreg = LightRegistry(cfg, store)
+    store.set_override("den", "ladder.steps", 1)  # corrupt row, bypassing validation
+    c = TestClient(create_app(cfg, Registry(cfg, store), StubVerifier(), None, lclock,
+                              light_registry=lreg, lights=StubLights()))
+    r = c.get("/api/state")
+    assert r.status_code == 200
+    data = r.json()
+    assert [u["id"] for u in data["units"]] == ["casita-1"]
+    assert [g["id"] for g in data["light_groups"]] == ["living-room"]
+    assert any("den" in rec.getMessage() for rec in caplog.records
+               if rec.levelname == "ERROR")

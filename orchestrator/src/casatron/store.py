@@ -58,6 +58,16 @@ class Store:
                 (unit_id, key, json.dumps(value)),
             )
 
+    def set_overrides(self, unit_id: str, values: dict) -> None:
+        """Write every key in `values` in one transaction: all land or none do."""
+        rows = [(unit_id, k, json.dumps(v)) for k, v in values.items()]
+        with self._lock, self._db:
+            self._db.executemany(
+                "INSERT INTO overrides (unit_id, key, value_json) VALUES (?, ?, ?) "
+                "ON CONFLICT (unit_id, key) DO UPDATE SET value_json = excluded.value_json",
+                rows,
+            )
+
     def get_suspension(self, unit_id: str) -> datetime | None:
         with self._lock:
             row = self._db.execute(

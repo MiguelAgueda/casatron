@@ -14,6 +14,15 @@ def test_overrides_roundtrip(store):
     assert store.get_overrides("u2") == {}
 
 
+def test_set_overrides_writes_all_keys_or_none(store):
+    store.set_override("g1", "ladder.steps", 10)
+    store.set_overrides("g1", {"ladder.steps": 8, "ladder.soft.kelvin": 2400})
+    assert store.get_overrides("g1") == {"ladder.steps": 8, "ladder.soft.kelvin": 2400}
+    with pytest.raises(TypeError):
+        store.set_overrides("g1", {"ladder.steps": 6, "ladder.soft.kelvin": object()})
+    assert store.get_overrides("g1") == {"ladder.steps": 8, "ladder.soft.kelvin": 2400}
+
+
 def test_suspension_roundtrip(store):
     until = datetime(2026, 8, 30, 22, 0, tzinfo=timezone.utc)
     assert store.get_suspension("u1") is None

@@ -125,8 +125,8 @@ class LightGroup:
                 flat["schedule.end_time"], "end_time").strftime("%H:%M")
         if "schedule.enabled" in flat:
             flat["schedule.enabled"] = bool(flat["schedule.enabled"])
-        for key, value in flat.items():
-            self._store.set_override(self.id, key, value)
+        # One transaction: a validated edit never lands half-written.
+        self._store.set_overrides(self.id, flat)
 
     def update_ladder(self, changes: dict) -> None:
         """Merge over the effective ladder, validate the whole, then persist."""

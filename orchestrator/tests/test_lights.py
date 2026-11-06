@@ -116,3 +116,16 @@ def test_registry_get_unknown_raises_keyerror(lcfg, store):
     assert [g.id for g in reg.groups] == ["living-room"]
     with pytest.raises(KeyError):
         reg.get("nope")
+
+
+def test_ladder_edit_is_one_store_write(group, store, monkeypatch):
+    """Both ends of a ladder edit land in one transaction: a crash between
+    keys must not leave a bright end warmer than the soft end on disk."""
+    calls = []
+    monkeypatch.setattr(store, "set_override",
+                        lambda *a: pytest.fail("per-key write in a ladder edit"))
+    real = store.set_overrides
+    monkeypatch.setattr(store, "set_overrides", lambda gid, d: (calls.append(dict(d)), real(gid, d)))
+    group.update_ladder({"bright": {"kelvin": 5000}, "soft": {"kelvin": 2400}})
+    assert calls == [{"ladder.bright.kelvin": 5000, "ladder.soft.kelvin": 2400}]
+    assert group.effective_ladder().soft.kelvin == 2400

@@ -234,16 +234,24 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
     async def index(request: Request) -> HTMLResponse:
         return templates.TemplateResponse(request, "index.html", {})
 
+    def _light_groups_json(now: datetime) -> list[dict]:
+        # One broken group (say a corrupt stored override) must not take the
+        # whole page down: log it and leave that group out.
+        out = []
+        for g in light_registry.groups if light_registry else []:
+            try:
+                out.append(light_group_json(g, now, cfg.timezone, cfg.location))
+            except Exception:
+                logger.exception("light group %s: cannot build state; omitted", g.id)
+        return out
+
     @app.get("/api/state")
     async def api_state() -> dict:
         now = clock.now()
         return {
             "now": now.isoformat(),
             "units": [unit_json(u, now, verifier.is_awaiting(u.id)) for u in registry.units],
-            "light_groups": [
-                light_group_json(g, now, cfg.timezone, cfg.location)
-                for g in (light_registry.groups if light_registry else [])
-            ],
+            "light_groups": _light_groups_json(now),
         }
 
     @app.post("/api/units/{unit_id}/command")
