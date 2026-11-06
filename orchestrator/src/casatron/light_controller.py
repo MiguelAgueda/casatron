@@ -78,6 +78,11 @@ class LightController(threading.Thread):
         self._last_glide: dict[str, datetime] = {}
         self._last_point: dict[str, LadderPoint | None] = {}
         self._evenings: dict[str, tuple[LightScheduleConfig, Evening]] = {}
+        # Groups whose real on/off state we know since start: reported by Z2M
+        # or commanded by us. Persisted last_on alone is not trusted for the
+        # glide: the owner may have switched off via the direct-bound remote
+        # while we were down, and retained state may never arrive.
+        self._state_seen: set[str] = set()
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
 
@@ -126,6 +131,7 @@ class LightController(threading.Thread):
         now = now.astimezone(timezone.utc)
         with self._lock:
             g = self.registry.get(group_id)
+            self._state_seen.add(g.id)
             if g.mode == "schedule" and on != g.last_on:
                 self._enter_manual_locked(g, "external", now)
             g.set_runtime(last_on=on)
@@ -200,8 +206,18 @@ class LightController(threading.Thread):
         if not self._in_control(g, now):
             return
         if turn_on_due(ev, now, g.last_turn_on_day):
+            since = g.manual_since
+            if g.mode == "manual" and since is not None and since >= ev.on_at:
+                # A late turn-on (we were down or paused at on_at) must not
+                # override what the owner already did this evening.
+                logger.info("%s: skipping late turn-on; manual (%s) since %s",
+                            g.id, g.manual_source, since.isoformat())
+                g.set_runtime(last_turn_on_day=ev.day)
+                return
             target = target_at(ev, now)
-            position = target.position if target.on else 0.0
+            if not target.on:
+                return
+            position = target.position
             if g.mode != "schedule":
                 logger.info("%s: mode manual -> schedule (turn-on)", g.id)
             g.set_runtime(mode="schedule", manual_since=None, manual_source=None)
@@ -210,7 +226,7 @@ class LightController(threading.Thread):
             g.set_runtime(last_turn_on_day=ev.day)
             self._last_glide[g.id] = now
             return
-        if g.mode != "schedule" or not g.last_on:
+        if g.mode != "schedule" or not g.last_on or g.id not in self._state_seen:
             return
         if not target_at(ev, now).on:
             return
@@ -263,9 +279,11 @@ class LightController(threading.Thread):
         ladder = ladder or g.effective_ladder()
         self._publish_fn(g, on_payload(ladder, position, transition_s))
         self._last_point[g.id] = point_at(ladder, position)
+        self._state_seen.add(g.id)
         g.set_runtime(last_on=True, last_position=position)
 
     def _publish_off_locked(self, g: LightGroup) -> None:
         self._publish_fn(g, dict(OFF_PAYLOAD))
         self._last_point[g.id] = None
+        self._state_seen.add(g.id)
         g.set_runtime(last_on=False)

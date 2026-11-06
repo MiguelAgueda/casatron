@@ -138,8 +138,7 @@ def test_hold_after_end_publishes_once_then_nothing(rig):
     end = rig.ev.end_at
     for s in (0, 120, 240):
         rig.tick_at(end + timedelta(seconds=s))
-    assert len(rig.calls) <= 1
-    assert all(p == on_payload(rig.L, 0.0, 120) for _, p in rig.calls)
+    assert rig.calls == [(GID, on_payload(rig.L, 0.0, 120))]
 
 
 def test_turn_on_clears_manual(rig):
@@ -331,6 +330,43 @@ def test_restart_in_schedule_with_lights_on_resumes_glide(rig):
     ctl.tick(t)
     ahead = target_at(rig.ev, t + timedelta(seconds=120)).position
     assert rig.calls == [(GID, on_payload(rig.L, ahead, 120))]
+
+
+def test_restart_without_group_state_does_not_glide(rig):
+    """Retained Z2M state may never arrive; persisted last_on is not enough."""
+    rig.g.set_runtime(mode="schedule", last_turn_on_day=date(2026, 11, 5),
+                      last_on=True, last_position=0.0)
+    ctl = rig.new_controller()
+    t = local(2026, 11, 6, 3, 0)
+    ctl.tick(t)
+    ctl.tick(t + timedelta(minutes=5))
+    assert rig.calls == []
+    ctl.on_group_state(GID, True, t + timedelta(minutes=6))
+    assert rig.g.mode == "schedule"
+    ctl.tick(t + timedelta(minutes=6))
+    assert rig.calls == [(GID, on_payload(rig.L, 0.0, 120))]
+
+
+def test_late_turn_on_skipped_if_owner_acted_this_evening(rig):
+    # Casatron missed on_at; the owner pressed Off on the UI after on_at.
+    acted = rig.ev.on_at + timedelta(minutes=10)
+    rig.ctl.command(GID, acted, state="off")
+    rig.calls.clear()
+    rig.tick_range(rig.ev.on_at + timedelta(minutes=20),
+                   rig.ev.on_at + timedelta(minutes=25), step_s=10)
+    assert rig.calls == []
+    assert rig.g.mode == "manual" and rig.g.manual_since == acted
+    assert rig.g.last_turn_on_day == date(2026, 11, 5)
+
+
+def test_late_turn_on_still_clears_manual_from_before_on_at(rig):
+    rig.ctl.command(GID, local(2026, 11, 5, 15, 0), state="off")
+    rig.calls.clear()
+    late = rig.ev.on_at + timedelta(minutes=20)
+    rig.tick_at(late)
+    assert rig.calls == [(GID, on_payload(rig.L, target_at(rig.ev, late).position,
+                                          RESUME_TRANSITION_S))]
+    assert rig.g.mode == "schedule"
 
 
 # -- resume ----------------------------------------------------------------
