@@ -75,6 +75,7 @@ def main() -> None:
     bind_units(client, registry, verifier, clock, ir_check=ir_check)
 
     light_controller = None
+    light_registry = None
     if cfg.light_groups:
         light_registry = LightRegistry(cfg, store)
 
@@ -97,7 +98,10 @@ def main() -> None:
     heartbeat = Heartbeat(client.publish, clock)
     heartbeat.start()
 
-    app = create_app(cfg, registry, verifier, scheduler, clock)
+    app = create_app(
+        cfg, registry, verifier, scheduler, clock,
+        light_registry=light_registry, lights=light_controller,
+    )
     uvicorn.run(app, host=cfg.web.bind, port=cfg.web.port, log_config=None)
 
     log.info("shutting down")

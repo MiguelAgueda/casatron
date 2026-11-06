@@ -1,0 +1,215 @@
+"""Tests for the light-group web API (state shape, commands, edits, suspend)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+from fastapi.testclient import TestClient
+
+from casatron.config import load_config
+from casatron.evening import evening_for
+from casatron.lights import LightRegistry
+from casatron.registry import Registry
+from casatron.web import create_app
+
+from conftest import FakeClock
+
+LIGHTS_YAML = """
+mqtt: {host: 127.0.0.1, port: 1883, username: u, password: p}
+timezone: America/Los_Angeles
+web: {bind: 127.0.0.1, port: 8080}
+db_path: ":memory:"
+location: {lat: 34.05, lon: -118.24}
+light_groups:
+  - id: living-room
+    name: "Living Room"
+    z2m_group: living_room
+    lights: [play_left, play_right, floor_lamp]
+    remote: living_room_dimmer
+"""
+
+LA = ZoneInfo("America/Los_Angeles")
+GID = "living-room"
+GROUP_KEYS = {"id", "name", "on", "brightness_pct", "kelvin", "position", "step", "mode",
+              "manual_since", "manual_source", "target", "tonight", "ladder", "schedule",
+              "suspend_until", "devices", "remote"}
+
+
+class StubVerifier:
+    def is_awaiting(self, unit_id):
+        return False
+
+
+class StubLights:
+    def __init__(self):
+        self.calls = []
+
+    def command(self, group_id, now, **kw):
+        self.calls.append(("command", group_id, kw))
+
+    def resume(self, group_id, now):
+        self.calls.append(("resume", group_id))
+
+    def reapply(self, group_id, now):
+        self.calls.append(("reapply", group_id))
+
+
+@pytest.fixture
+def lcfg(tmp_path):
+    p = tmp_path / "config.yaml"
+    p.write_text(LIGHTS_YAML)
+    return load_config(p)
+
+
+@pytest.fixture
+def lclock():
+    return FakeClock(datetime(2026, 11, 5, 12, 0, tzinfo=LA))
+
+
+@pytest.fixture
+def lreg(lcfg, store):
+    return LightRegistry(lcfg, store)
+
+
+@pytest.fixture
+def stub():
+    return StubLights()
+
+
+@pytest.fixture
+def client(lcfg, store, lreg, stub, lclock):
+    app = create_app(lcfg, Registry(lcfg, store), StubVerifier(), None, lclock,
+                     light_registry=lreg, lights=stub)
+    return TestClient(app)
+
+
+def test_state_includes_light_groups_shape(client, lreg, lcfg, lclock):
+    g = lreg.get(GID)
+    g.reported_on = True
+    g.reported_brightness = 254
+    g.reported_color_temp = 250
+    body = client.get("/api/state").json()
+    assert body["units"] == []
+    (gj,) = body["light_groups"]
+    assert set(gj) == GROUP_KEYS
+    assert gj["kelvin"] == 4000 and gj["brightness_pct"] == 100.0
+    assert gj["target"] == {"on": False, "position": None, "step": None}
+    assert set(gj["tonight"]) == {"sunrise", "sunset", "on_at", "end_at", "next_sunrise"}
+    ev = evening_for(lclock.now(), lcfg.location, g.effective_schedule(), LA)
+    assert gj["tonight"]["on_at"] == ev.on_at.isoformat()
+    assert gj["schedule"] == {"enabled": True, "on_offset_min": 20, "end_time": "22:00"}
+    assert gj["ladder"]["steps"] == 10
+    assert gj["devices"][0] == {"name": "play_left", "online": None}
+    assert gj["remote"] == {"name": "living_room_dimmer", "online": None, "battery": None}
+
+
+def test_state_target_on_during_glide(client, lclock):
+    lclock.set(datetime(2026, 11, 5, 18, 0, tzinfo=LA))
+    t = client.get("/api/state").json()["light_groups"][0]["target"]
+    assert t["on"] is True and 1 <= t["step"] <= 10 and 0 <= t["position"] <= 1
+
+
+def test_state_light_groups_empty_for_ac_only_config(cfg, registry, clock):
+    c = TestClient(create_app(cfg, registry, StubVerifier(), None, clock))
+    assert c.get("/api/state").json()["light_groups"] == []
+
+
+def test_command_step_delta_state_forwarded(client, stub):
+    for body in ({"step": 3}, {"delta": -1}, {"state": "off"}):
+        assert client.post(f"/api/lights/{GID}/command", json=body).status_code == 200
+    assert [c[2] for c in stub.calls] == [{"step": 3}, {"delta": -1}, {"state": "off"}]
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"step": 1, "delta": 1}, {"step": 0}, {"step": 11}, {"step": True},
+    {"step": "3"}, {"delta": 2}, {"state": "dim"}, {"bogus": 1}, [1],
+])
+def test_command_validation_422(client, stub, body):
+    r = client.post(f"/api/lights/{GID}/command", json=body)
+    assert r.status_code == 422 and r.json()["detail"]
+    assert stub.calls == []
+
+
+def test_resume_forwarded(client, stub):
+    assert client.post(f"/api/lights/{GID}/resume").status_code == 200
+    assert stub.calls == [("resume", GID)]
+
+
+def test_schedule_edit_persists_and_reapplies(client, lreg, stub):
+    r = client.post(f"/api/lights/{GID}/schedule",
+                    json={"on_offset_min": 30, "end_time": "22:00"})
+    assert r.status_code == 200
+    s = lreg.get(GID).effective_schedule()
+    assert s.on_offset_min == 30 and s.end_time.strftime("%H:%M") == "22:00"
+    assert stub.calls == [("reapply", GID)]
+
+
+def test_ladder_edit_persists_and_reapplies(client, lreg, stub):
+    r = client.post(f"/api/lights/{GID}/ladder", json={"steps": 5, "soft": {"kelvin": 2000}})
+    assert r.status_code == 200
+    L = lreg.get(GID).effective_ladder()
+    assert L.steps == 5 and L.soft.kelvin == 2000
+    assert stub.calls == [("reapply", GID)]
+
+
+@pytest.mark.parametrize("body", [{"steps": 1}, {"bright": {"kelvin": 2100}}])
+def test_invalid_ladder_edit_is_422_and_not_persisted(client, store, stub, body):
+    r = client.post(f"/api/lights/{GID}/ladder", json=body)
+    assert r.status_code == 422
+    assert store.get_overrides(GID) == {}
+    assert stub.calls == []
+
+
+@pytest.mark.parametrize("body", [{"enabled": "false"}, {"enabled": 0}, {"end_time": "11:00"},
+                                  {"on_offset_min": 1.5}, {"nope": 1}])
+def test_invalid_schedule_edit_is_422_and_not_persisted(client, store, stub, body):
+    assert client.post(f"/api/lights/{GID}/schedule", json=body).status_code == 422
+    assert store.get_overrides(GID) == {}
+    assert stub.calls == []
+
+
+def test_name_edit(client, lreg):
+    assert client.post(f"/api/lights/{GID}/name", json={"name": " Den "}).status_code == 200
+    assert lreg.get(GID).name == "Den"
+    assert client.post(f"/api/lights/{GID}/name", json={"name": "  "}).status_code == 422
+
+
+def test_suspend_default_does_not_turn_off(client, lreg, stub, lclock):
+    until = (lclock.now() + timedelta(hours=2)).isoformat()
+    assert client.post(f"/api/lights/{GID}/suspend", json={"until": until}).status_code == 200
+    assert lreg.get(GID).suspension(lclock.now()) is not None
+    assert stub.calls == []
+
+
+def test_suspend_turn_off_now_and_cancel(client, lreg, stub, lclock):
+    until = (lclock.now() + timedelta(hours=2)).isoformat()
+    r = client.post(f"/api/lights/{GID}/suspend", json={"until": until, "turn_off_now": True})
+    assert r.status_code == 200 and stub.calls == [("command", GID, {"state": "off"})]
+    assert client.post(f"/api/lights/{GID}/suspend",
+                       json={"until": until, "turn_off_now": "yes"}).status_code == 422
+    assert client.delete(f"/api/lights/{GID}/suspend").status_code == 200
+    assert lreg.get(GID).suspension(lclock.now()) is None
+
+
+def test_suspend_past_422(client, lclock):
+    until = (lclock.now() - timedelta(hours=1)).isoformat()
+    assert client.post(f"/api/lights/{GID}/suspend", json={"until": until}).status_code == 422
+
+
+def test_unknown_group_404(client):
+    for method, path, kw in [
+        ("post", "command", {"json": {"state": "on"}}), ("post", "resume", {}),
+        ("post", "schedule", {"json": {"enabled": True}}),
+        ("post", "ladder", {"json": {"steps": 5}}), ("post", "name", {"json": {"name": "x"}}),
+        ("post", "suspend", {"json": {"until": "2030-01-01T00:00:00"}}),
+        ("delete", "suspend", {}),
+    ]:
+        r = getattr(client, method)(f"/api/lights/nope/{path}", **kw)
+        assert r.status_code == 404, path
+        assert "unknown light group" in r.json()["detail"]
+
+
+def test_light_endpoints_404_without_lights(cfg, registry, clock):
+    c = TestClient(create_app(cfg, registry, StubVerifier(), None, clock))
+    assert c.post(f"/api/lights/{GID}/resume").status_code == 404

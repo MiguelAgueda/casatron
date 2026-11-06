@@ -20,6 +20,7 @@ import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -39,6 +40,10 @@ from casatron.config import (
     VALID_FAN_MODES,
     VALID_SWING_MODES,
 )
+from casatron.evening import evening_for, target_at
+from casatron.ladder import brightness_pct_of, kelvin_of, nearest_step
+from casatron.config import Location
+from casatron.lights import LightGroup, LightRegistry
 from casatron.registry import Registry, Unit
 
 logger = logging.getLogger(__name__)
@@ -96,7 +101,114 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
     }
 
 
-def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, clock: Clock) -> FastAPI:
+def light_group_json(group: LightGroup, now: datetime, tz: ZoneInfo,
+                     location: Location) -> dict:
+    """Serialize a light group's full UI-facing state to a plain dict."""
+    ladder = group.effective_ladder()
+    sched = group.effective_schedule()
+    ev = evening_for(now, location, sched, tz)
+    target = target_at(ev, now)
+    suspend_until = group.suspension(now)
+    bri, ct = group.reported_brightness, group.reported_color_temp
+    return {
+        "id": group.id,
+        "name": group.name,
+        "on": group.reported_on,
+        "brightness_pct": brightness_pct_of(bri) if bri is not None else None,
+        "kelvin": kelvin_of(ct) if ct else None,
+        "position": group.last_position,
+        "step": nearest_step(group.last_position, ladder.steps),
+        "mode": group.mode,
+        "manual_since": group.manual_since.isoformat() if group.manual_since else None,
+        "manual_source": group.manual_source,
+        "target": {
+            "on": target.on,
+            "position": target.position if target.on else None,
+            "step": nearest_step(target.position, ladder.steps) if target.on else None,
+        },
+        "tonight": {
+            "sunrise": ev.sunrise.isoformat(),
+            "sunset": ev.sunset.isoformat(),
+            "on_at": ev.on_at.isoformat(),
+            "end_at": ev.end_at.isoformat(),
+            "next_sunrise": ev.next_sunrise.isoformat(),
+        },
+        "ladder": {
+            "steps": ladder.steps,
+            "bright": {"brightness_pct": ladder.bright.brightness_pct,
+                       "kelvin": ladder.bright.kelvin},
+            "soft": {"brightness_pct": ladder.soft.brightness_pct,
+                     "kelvin": ladder.soft.kelvin},
+        },
+        "schedule": {
+            "enabled": sched.enabled,
+            "on_offset_min": sched.on_offset_min,
+            "end_time": sched.end_time.strftime("%H:%M"),
+        },
+        "suspend_until": suspend_until.isoformat() if suspend_until else None,
+        "devices": [{"name": n, "online": group.device_online.get(n)}
+                    for n in group.cfg.lights],
+        "remote": {
+            "name": group.cfg.remote,
+            "online": group.remote_online,
+            "battery": group.remote_battery,
+        },
+    }
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _check_ladder_body(body: Any) -> str | None:
+    if not isinstance(body, dict) or not body:
+        return "ladder body must be a non-empty object"
+    for key, val in body.items():
+        if key == "steps":
+            if not _is_int(val):
+                return "steps must be an integer"
+        elif key in ("bright", "soft"):
+            if not isinstance(val, dict):
+                return f"{key} must be an object"
+            for k2, v2 in val.items():
+                if k2 == "kelvin":
+                    if not _is_int(v2):
+                        return f"{key}.kelvin must be an integer"
+                elif k2 == "brightness_pct":
+                    if not _is_num(v2):
+                        return f"{key}.brightness_pct must be a number"
+                else:
+                    return f"unknown ladder field {key}.{k2}"
+        else:
+            return f"unknown ladder field {key!r}"
+    return None
+
+
+def _check_schedule_body(body: Any) -> str | None:
+    if not isinstance(body, dict) or not body:
+        return "schedule body must be a non-empty object"
+    for key, val in body.items():
+        if key == "enabled":
+            if not isinstance(val, bool):
+                return "enabled must be a boolean"
+        elif key == "on_offset_min":
+            if not _is_int(val):
+                return "on_offset_min must be an integer"
+        elif key == "end_time":
+            if not isinstance(val, str):
+                return "end_time must be an HH:MM string"
+        else:
+            return f"unknown schedule field {key!r}"
+    return None
+
+
+def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, clock: Clock,
+               light_registry: LightRegistry | None = None, lights: Any = None) -> FastAPI:
+    """``lights`` is the duck-typed LightController: command / resume / reapply."""
     app = FastAPI()
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
 
@@ -106,9 +218,17 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         except KeyError:
             raise _NotFound(unit_id) from None
 
+    def _group_or_404(group_id: str) -> LightGroup:
+        if light_registry is None or lights is None:
+            raise _NotFound(group_id, "light group")
+        try:
+            return light_registry.get(group_id)
+        except KeyError:
+            raise _NotFound(group_id, "light group") from None
+
     @app.exception_handler(_NotFound)
     async def _not_found_handler(request: Request, exc: "_NotFound") -> JSONResponse:
-        return JSONResponse(status_code=404, content={"detail": f"unknown unit {exc.unit_id!r}"})
+        return JSONResponse(status_code=404, content={"detail": f"unknown {exc.kind} {exc.unit_id!r}"})
 
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> HTMLResponse:
@@ -120,6 +240,10 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         return {
             "now": now.isoformat(),
             "units": [unit_json(u, now, verifier.is_awaiting(u.id)) for u in registry.units],
+            "light_groups": [
+                light_group_json(g, now, cfg.timezone, cfg.location)
+                for g in (light_registry.groups if light_registry else [])
+            ],
         }
 
     @app.post("/api/units/{unit_id}/command")
@@ -283,12 +407,124 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         unit.cancel_suspension()
         return {"ok": True}
 
+    # --- light groups ---------------------------------------------------
+
+    @app.post("/api/lights/{group_id}/command")
+    async def api_light_command(group_id: str, request: Request) -> dict:
+        _group_or_404(group_id)
+        body = await request.json()
+        if not isinstance(body, dict) or len(body) != 1:
+            return _error(422, "command body must be an object with exactly one of "
+                               "step, delta, state")
+        (key, val), = body.items()
+        if key == "step":
+            if not _is_int(val):
+                return _error(422, "step must be an integer")
+            steps = light_registry.get(group_id).effective_ladder().steps
+            if not 1 <= val <= steps:
+                return _error(422, f"step must be between 1 and {steps}")
+        elif key == "delta":
+            if not _is_int(val) or val not in (1, -1):
+                return _error(422, "delta must be 1 or -1")
+        elif key == "state":
+            if val not in ("on", "off"):
+                return _error(422, "state must be 'on' or 'off'")
+        else:
+            return _error(422, "command must be one of step, delta, state")
+        logger.info("light command group=%s %s=%s", group_id, key, val)
+        try:
+            lights.command(group_id, clock.now(), **{key: val})
+        except ValueError as exc:
+            return _error(422, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/lights/{group_id}/resume")
+    async def api_light_resume(group_id: str) -> dict:
+        _group_or_404(group_id)
+        lights.resume(group_id, clock.now())
+        return {"ok": True}
+
+    @app.post("/api/lights/{group_id}/schedule")
+    async def api_light_schedule(group_id: str, request: Request) -> dict:
+        group = _group_or_404(group_id)
+        body = await request.json()
+        problem = _check_schedule_body(body)
+        if problem:
+            return _error(422, problem)
+        try:
+            group.update_schedule(body)
+        except ConfigError as exc:
+            return _error(422, str(exc))
+        lights.reapply(group_id, clock.now())
+        return {"ok": True}
+
+    @app.post("/api/lights/{group_id}/ladder")
+    async def api_light_ladder(group_id: str, request: Request) -> dict:
+        group = _group_or_404(group_id)
+        body = await request.json()
+        problem = _check_ladder_body(body)
+        if problem:
+            return _error(422, problem)
+        try:
+            group.update_ladder(body)
+        except ConfigError as exc:
+            return _error(422, str(exc))
+        lights.reapply(group_id, clock.now())
+        return {"ok": True}
+
+    @app.post("/api/lights/{group_id}/name")
+    async def api_light_name(group_id: str, request: Request) -> dict:
+        group = _group_or_404(group_id)
+        body = await request.json()
+        name = body.get("name") if isinstance(body, dict) else None
+        if not isinstance(name, str):
+            return _error(422, "name must be a string")
+        try:
+            group.set_name(name)
+        except ValueError as exc:
+            return _error(422, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/lights/{group_id}/suspend")
+    async def api_light_suspend(group_id: str, request: Request) -> dict:
+        group = _group_or_404(group_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _error(422, "suspend body must be an object")
+        raw_until = body.get("until")
+        if not isinstance(raw_until, str):
+            return _error(422, "until must be an ISO datetime string")
+        try:
+            until = datetime.fromisoformat(raw_until)
+        except ValueError:
+            return _error(422, f"invalid until datetime: {raw_until!r}")
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=cfg.timezone)
+        turn_off_now = body.get("turn_off_now", False)
+        if not isinstance(turn_off_now, bool):
+            return _error(422, "turn_off_now must be a boolean")
+        now = clock.now()
+        if until <= now:
+            return _error(422, "until must be strictly in the future")
+        group.suspend_until(until)
+        logger.info("suspend group=%s until=%s turn_off_now=%s",
+                    group_id, until.isoformat(), turn_off_now)
+        if turn_off_now:
+            lights.command(group_id, now, state="off")
+        return {"ok": True}
+
+    @app.delete("/api/lights/{group_id}/suspend")
+    async def api_light_cancel_suspend(group_id: str) -> dict:
+        _group_or_404(group_id).cancel_suspension()
+        return {"ok": True}
+
     return app
 
 
 class _NotFound(Exception):
-    def __init__(self, unit_id: str) -> None:
+    def __init__(self, unit_id: str, kind: str = "unit") -> None:
         self.unit_id = unit_id
+        self.kind = kind
 
 
 def _error(status_code: int, detail: str) -> JSONResponse:
