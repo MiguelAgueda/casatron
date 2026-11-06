@@ -48,7 +48,8 @@ STEP_TRANSITION_S = 0.4
 RESUME_TRANSITION_S = 2.0
 STARTUP_SETTLE_S = 5.0
 
-REMOTE_ACTIONS = {"power", "up", "down", "resume"}
+# Semantic remote actions on_remote accepts; mqtt.REMOTE_ACTIONS maps Z2M names onto these.
+SEMANTIC_ACTIONS = {"power", "up", "down", "resume"}
 
 
 class ClockLike(Protocol):
@@ -114,7 +115,7 @@ class LightController(threading.Thread):
         now = now.astimezone(timezone.utc)
         with self._lock:
             g = self.registry.get(group_id)
-            if action not in REMOTE_ACTIONS:
+            if action not in SEMANTIC_ACTIONS:
                 logger.warning("%s: ignoring unknown remote action %r", g.id, action)
                 return
             if action == "power":

@@ -234,3 +234,8 @@ def test_startup_requests_each_group_state(tmp_path, monkeypatch):
         ("zigbee2mqtt/living_room/get", json.dumps({"state": ""}), 1, False),
         ("zigbee2mqtt/bedroom_lights/get", json.dumps({"state": ""}), 1, False),
     ]
+
+
+def test_every_mapped_remote_action_is_one_the_controller_knows():
+    from casatron import light_controller
+    assert set(REMOTE_ACTIONS.values()) <= light_controller.SEMANTIC_ACTIONS
