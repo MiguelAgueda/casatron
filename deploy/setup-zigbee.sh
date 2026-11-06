@@ -126,21 +126,25 @@ else
   # secret.yaml line as a single-quoted YAML scalar ('' is a literal quote), so
   # any characters in the password round-trip.
   ZB_YAML="password: '${ZB_PW//\'/\'\'}'"
-  # The password travels over ssh stdin (not our command line). On the Pi,
-  # mosquitto_passwd can only take it via -b, i.e. argv: visible to `ps` on the
-  # Pi for the few milliseconds the command runs. Accepted on this single-user
-  # LAN box; the alternative (interactive mosquitto_passwd) cannot be confirmed.
-  # (The script is passed as a quoted argument, so ssh's stdin stays free for
-  # the password.)
+  # The password never appears in any argv: it travels over ssh stdin, and on
+  # the Pi it reaches mosquitto_passwd on stdin too (printf is a bash builtin,
+  # so no process carries it). mosquitto_passwd without -b reads the password
+  # and its confirmation from stdin; `-b user pw` would put it in `ps` and in
+  # sudo's command log. (The script is passed as a quoted argument, so ssh's
+  # stdin stays free for the password.) If this mosquitto_passwd refuses a
+  # non-tty stdin, see docs/zigbee-setup.md section 2 for the interactive way.
   REMOTE_SCRIPT='set -euo pipefail
 IFS= read -r pw
 IFS= read -r yamlline
 passwd_file="$1"; z2m_dir="$2"
+# Password and confirmation on stdin. stdout is only its "Password:" prompts;
+# errors still reach stderr.
 if sudo test -f "$passwd_file"; then
-  sudo mosquitto_passwd -b "$passwd_file" zigbee2mqtt "$pw"
+  printf "%s\n%s\n" "$pw" "$pw" | sudo mosquitto_passwd "$passwd_file" zigbee2mqtt >/dev/null
 else
-  sudo mosquitto_passwd -b -c "$passwd_file" zigbee2mqtt "$pw"
+  printf "%s\n%s\n" "$pw" "$pw" | sudo mosquitto_passwd -c "$passwd_file" zigbee2mqtt >/dev/null
 fi
+unset pw
 umask 077
 printf "%s\n" "$yamlline" > "$z2m_dir/data/secret.yaml"
 chmod 600 "$z2m_dir/data/secret.yaml"

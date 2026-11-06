@@ -63,6 +63,24 @@ firmware" or serial errors). The Z2M frontend is at `http://raspberrypi.local:80
 `/opt/zigbee2mqtt/data/configuration.yaml` (it holds the generated network key)
 and never commit it. A 1 GB Pi 3 can be slow during `pnpm install`; let it run.
 
+**Confirm once that the broker accepted the password.** The script pipes the
+password (twice) into `mosquitto_passwd` on stdin, so it never appears in a
+command line, `ps` or sudo's log. This relies on the Pi's `mosquitto_passwd`
+reading a non-tty stdin, which has not yet been checked on the Pi. If it works,
+the script carries on past "zigbee2mqtt MQTT user" and Z2M logs "Connected to
+MQTT server".
+
+If instead the script stops at that step with a `mosquitto_passwd` error, or Z2M
+logs "Not authorized", set the password by hand the way `setup-pi.sh` does:
+
+1. `ssh -t <user>@<pi-host> 'sudo mosquitto_passwd /etc/mosquitto/passwd zigbee2mqtt && sudo systemctl reload mosquitto'`
+   (it prompts on the Pi's terminal, twice).
+2. Put the same password in Z2M's secret file as one line,
+   `password: 'the-password'` (a `'` inside it is written `''`):
+   `ssh -t <user>@<pi-host> 'umask 077; nano /opt/zigbee2mqtt/data/secret.yaml'`.
+3. Re-run `deploy/setup-zigbee.sh <user>@<pi-host>`. It now finds
+   `secret.yaml`, keeps the password, and finishes the remaining steps.
+
 ## 3. Pair the lights
 
 Zigbee2MQTT 2.x has no `permit_join` setting in `configuration.yaml`: open
