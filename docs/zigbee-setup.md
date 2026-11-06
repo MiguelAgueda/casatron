@@ -36,11 +36,11 @@ flasher offers; read the builder's README for the current recommendation.
 
 ## 2. Check the house WiFi channel, then run the script
 
-Zigbee channel 25 is set in the template because it sits clear of 2.4 GHz WiFi
-channels 1 and 6. Look at your router's 2.4 GHz channel first. If it is on 11,
-or the neighbourhood is busy up there, choose a different ZLL channel (11, 15,
-20 or 25) by editing `channel:` in `deploy/z2m-configuration.yaml` **before**
-the first run. Changing the channel after pairing means re-pairing everything.
+Zigbee channel 25 is set in the template because it sits clear of the
+common 2.4 GHz WiFi channels 1, 6 and 11 (only WiFi channels 12-14, used in some
+regions and by some routers, overlap it). Look at your router's 2.4 GHz channel
+first. If it is on 12-14, choose a different ZLL channel (11, 15, 20 or 25) by
+editing `channel:` in `deploy/z2m-configuration.yaml` **before** the first run. Changing the channel after pairing means re-pairing everything.
 
 Requires `deploy/setup-pi.sh` to have run (Mosquitto). Run it from your laptop:
 
@@ -51,9 +51,10 @@ deploy/setup-zigbee.sh <user>@<pi-host>
 The script prints the Pi's arch, model, free memory and Node version, aborts on
 anything other than `armv7l`/`aarch64`, installs Node only if the existing one
 is too old, clones Zigbee2MQTT at the pinned tag, creates the `zigbee2mqtt`
-MQTT user (two password prompts: `mosquitto_passwd`, then the same password for
-Z2M's `data/secret.yaml`), writes `configuration.yaml` only if absent, and
-enables `zigbee2mqtt.service`. It shows status and the last journal lines.
+MQTT user (one password, asked twice to confirm; the same value goes to the broker and to
+Z2M's `data/secret.yaml`), writes `configuration.yaml` only if absent, adds the service user to `dialout`
+if needed, and enables `zigbee2mqtt.service`. It shows status and the last
+journal lines, then warns if Z2M has not logged "Connected to MQTT server".
 Re-running is safe and never touches an existing configuration or network key.
 
 Afterwards confirm the journal says the adapter started (no "unsupported
@@ -101,21 +102,27 @@ Casatron silently sees no state.
    true` in the template covers devices only. Casatron's restart safety depends
    on the group state topic `zigbee2mqtt/living_room` being retained too, or a
    Casatron restart sees no group state and cannot tell whether the lights are
-   on. Edit `/opt/zigbee2mqtt/data/configuration.yaml` (Z2M may have written a
-   `groups:` block for you; add `retain: true`):
+   on. The simplest way is the frontend: open the group's Settings tab and turn
+   retain on. If you edit the file by hand instead, run
+   `sudo systemctl stop zigbee2mqtt` first (Z2M rewrites `configuration.yaml`
+   and would overwrite your edit), then add `retain: true` to your group's entry
+   under the `groups:` key. Use the id Z2M assigned (look at the existing
+   `groups:` block; do not invent one):
 
    ```yaml
    groups:
-     '1':
+     <id Z2M assigned>:
        friendly_name: living_room
        retain: true
    ```
 
-   (The group's Settings tab in the frontend can also set this. The `version: 5`
-   line at the top of the file enables per-entity retain.)
-4. `sudo systemctl restart zigbee2mqtt`, then check from the Pi:
-   `mosquitto_sub -u casatron -P <pw> -v -C 1 -t zigbee2mqtt/living_room` returns
-   a state immediately (a retained message) after you toggle the group once.
+   Start it again afterwards. (The `version: 5` line at the top of the file
+   enables per-entity retain.)
+4. `sudo systemctl restart zigbee2mqtt`, toggle the group once, then check from
+   the Pi with `mosquitto_sub -u casatron -W 5 -v -C 1 -t zigbee2mqtt/living_room`
+   (no `-P`, so it prompts for the password instead of leaving it in your shell
+   history or `ps`). It should print a state immediately, which means the message
+   is retained.
 
 ## 6. Pair the remote, bind only on/off to the group
 

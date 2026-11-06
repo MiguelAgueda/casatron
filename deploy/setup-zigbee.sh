@@ -114,19 +114,40 @@ if ssh "$HOST" "test -f '$Z2M_DIR/data/secret.yaml'"; then HAVE_SECRET=1; fi
 if [[ "$HAVE_SECRET" -eq 1 && "${ZB_RESET_PASSWORD:-0}" != 1 ]]; then
   echo "data/secret.yaml exists; keeping the current password (ZB_RESET_PASSWORD=1 to change it)"
 else
-  echo "Choose a password for MQTT user 'zigbee2mqtt' (you will be prompted by mosquitto_passwd)."
-  if ssh "$HOST" "sudo test -f '$PASSWD_FILE'"; then
-    ssh -t "$HOST" "sudo mosquitto_passwd '$PASSWD_FILE' zigbee2mqtt"
-  else
-    ssh -t "$HOST" "sudo mosquitto_passwd -c '$PASSWD_FILE' zigbee2mqtt"
-  fi
-  # Z2M needs the plaintext too; it goes over ssh stdin, never a command line.
-  read -r -s -p "Type the same password again for Z2M's secret.yaml: " ZB_PW
-  echo
-  [[ -n "$ZB_PW" ]] || { echo "ERROR: empty password" >&2; exit 1; }
-  printf 'password: "%s"\n' "$ZB_PW" | ssh "$HOST" "umask 077 && cat > '$Z2M_DIR/data/secret.yaml' && chmod 600 '$Z2M_DIR/data/secret.yaml'"
-  unset ZB_PW
-  ssh "$HOST" "sudo systemctl reload mosquitto"
+  # One password, asked twice locally, used for both the broker user and Z2M's
+  # secret.yaml, so a typo cannot leave them out of step.
+  while true; do
+    IFS= read -r -s -p "Password for MQTT user 'zigbee2mqtt': " ZB_PW; echo
+    IFS= read -r -s -p "Again to confirm: " ZB_PW2; echo
+    if [[ -n "$ZB_PW" && "$ZB_PW" == "$ZB_PW2" ]]; then break; fi
+    echo "Empty or mismatched, try again."
+  done
+  unset ZB_PW2
+  # secret.yaml line as a single-quoted YAML scalar ('' is a literal quote), so
+  # any characters in the password round-trip.
+  ZB_YAML="password: '${ZB_PW//\'/\'\'}'"
+  # The password travels over ssh stdin (not our command line). On the Pi,
+  # mosquitto_passwd can only take it via -b, i.e. argv: visible to `ps` on the
+  # Pi for the few milliseconds the command runs. Accepted on this single-user
+  # LAN box; the alternative (interactive mosquitto_passwd) cannot be confirmed.
+  # (The script is passed as a quoted argument, so ssh's stdin stays free for
+  # the password.)
+  REMOTE_SCRIPT='set -euo pipefail
+IFS= read -r pw
+IFS= read -r yamlline
+passwd_file="$1"; z2m_dir="$2"
+if sudo test -f "$passwd_file"; then
+  sudo mosquitto_passwd -b "$passwd_file" zigbee2mqtt "$pw"
+else
+  sudo mosquitto_passwd -b -c "$passwd_file" zigbee2mqtt "$pw"
+fi
+umask 077
+printf "%s\n" "$yamlline" > "$z2m_dir/data/secret.yaml"
+chmod 600 "$z2m_dir/data/secret.yaml"
+sudo systemctl reload mosquitto'
+  printf '%s\n%s\n' "$ZB_PW" "$ZB_YAML" \
+    | ssh "$HOST" "bash -c $(printf '%q' "$REMOTE_SCRIPT") _ $(printf '%q' "$PASSWD_FILE") $(printf '%q' "$Z2M_DIR")"
+  unset ZB_PW ZB_YAML
 fi
 
 echo "==> Z2M configuration.yaml"
@@ -142,13 +163,27 @@ else
   else
     echo "Several serial devices found:"
     PS3="Which one is the ZBDongle-E? "
+    SERIAL_PORT=""
     select SERIAL_PORT in "${PORTS[@]}"; do
       [[ -n "$SERIAL_PORT" ]] && break
-    done
+    done || true
+  fi
+  if [[ -z "${SERIAL_PORT:-}" ]]; then
+    echo "ERROR: no serial port chosen; not writing configuration.yaml." >&2
+    exit 1
   fi
   echo "Using serial port $SERIAL_PORT"
   sed "s|__SERIAL_PORT__|$SERIAL_PORT|" "$SCRIPT_DIR/z2m-configuration.yaml" \
     | ssh "$HOST" "umask 077 && cat > '$Z2M_DIR/data/configuration.yaml'"
+fi
+
+echo "==> Serial access (dialout group)"
+if ssh "$HOST" "id -nG '$REMOTE_USER' | tr ' ' '\\n' | grep -qx dialout"; then
+  echo "$REMOTE_USER is in dialout"
+else
+  echo "NOTICE: $REMOTE_USER was not in 'dialout'; adding it so Z2M can open the dongle."
+  ssh "$HOST" "sudo usermod -aG dialout '$REMOTE_USER'"
+  echo "(systemd starts the unit with fresh groups, so no re-login is needed for the service.)"
 fi
 
 echo "==> Installing systemd unit"
@@ -160,6 +195,14 @@ echo "==> Service status"
 ssh "$HOST" "sleep 5; sudo systemctl status zigbee2mqtt --no-pager | head -20"
 echo "==> Recent journal"
 ssh "$HOST" "sudo journalctl -u zigbee2mqtt --no-pager -n 20"
+
+echo "==> Checking Z2M connected to the broker"
+if ssh "$HOST" "sudo journalctl -u zigbee2mqtt --no-pager --since '-2min' | grep -q 'Connected to MQTT server'"; then
+  echo "OK: Z2M connected to MQTT"
+else
+  echo "WARNING: no 'Connected to MQTT server' line yet. Check the journal above for an" >&2
+  echo "         auth error; re-run with ZB_RESET_PASSWORD=1 to set the password again." >&2
+fi
 
 cat <<EOT
 
