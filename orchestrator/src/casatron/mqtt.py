@@ -19,6 +19,7 @@ from typing import Callable
 import paho.mqtt.client as paho
 
 from casatron.config import MqttConfig
+from casatron.lights import LightRegistry
 from casatron.registry import Registry, TempReading
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,38 @@ def ir_rx_topic(device: str) -> str:
     """Every burst the node's receiver decoded (its own LED or the OEM remote):
     {"bytes": "...", "len": N, "ok": <checksums pass>, "edges": <raw edge count>}."""
     return f"{device}/ir/rx"
+
+
+Z2M_BASE = "zigbee2mqtt"
+
+# PROVISIONAL Z2M action -> semantic action (Task 10 corrects the names against
+# the real remote). Hold events repeat on their own while the button is held,
+# so each one is a single step; there is no timer. Unknown actions (including
+# *_release) are ignored.
+REMOTE_ACTIONS = {
+    "on_press": "power",
+    "off_press": "power",
+    "on_off_press": "power",
+    "up_press": "up",
+    "up_hold": "up",
+    "down_press": "down",
+    "down_hold": "down",
+    "hue_press": "resume",
+}
+
+
+def z2m_state_topic(name: str) -> str:
+    """State of a Z2M device or group: JSON like {"state": "ON", "brightness": 254}."""
+    return f"{Z2M_BASE}/{name}"
+
+
+def z2m_set_topic(name: str) -> str:
+    return f"{Z2M_BASE}/{name}/set"
+
+
+def z2m_availability_topic(name: str) -> str:
+    """Payload is {"state": "online"|"offline"} or the bare string."""
+    return f"{Z2M_BASE}/{name}/availability"
 
 
 Handler = Callable[[str, str], None]
@@ -224,3 +257,95 @@ def bind_units(client: MqttClient, registry: Registry, verifier, clock, ir_check
             client.subscribe(
                 climate_state_topic(device, unit.cfg.climate_object_id, field), on_field_state
             )
+
+
+def _parse_z2m_json(what: str, payload: str) -> dict | None:
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        logger.warning("%s: unparseable Z2M payload %r", what, payload)
+        return None
+    if not isinstance(data, dict):
+        logger.warning("%s: unexpected Z2M payload %r", what, payload)
+        return None
+    return data
+
+
+def _parse_availability(what: str, payload: str) -> bool | None:
+    state: object = payload.strip()
+    if isinstance(state, str) and state.startswith("{"):
+        data = _parse_z2m_json(what, payload)
+        state = data.get("state") if data is not None else None
+    if state == "online":
+        return True
+    if state == "offline":
+        return False
+    logger.warning("%s: unrecognised availability payload %r", what, payload)
+    return None
+
+
+def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, clock) -> None:
+    """Subscribe every light group's Z2M topics (group state, each light's and
+    the remote's availability, remote state) and route them into the group's
+    live attributes and the (duck-typed) controller, which need only provide
+    `.on_remote(group_id, action, now)` and `.on_group_state(group_id, on, now)`.
+    Malformed payloads are logged and ignored; nothing raises out of a handler.
+    """
+    for group in registry.groups:
+        gid = group.id
+
+        def on_group(topic: str, payload: str, group=group) -> None:
+            data = _parse_z2m_json(f"group {group.id}", payload)
+            if data is None:
+                return
+            state = data.get("state")
+            if state not in ("ON", "OFF"):
+                logger.warning("group %s: ignoring state payload %r", group.id, payload)
+                return
+            group.reported_on = state == "ON"
+            brightness = data.get("brightness")
+            if isinstance(brightness, int) and not isinstance(brightness, bool):
+                group.reported_brightness = brightness
+            color_temp = data.get("color_temp")
+            if isinstance(color_temp, int) and not isinstance(color_temp, bool):
+                group.reported_color_temp = color_temp
+            controller.on_group_state(group.id, state == "ON", clock.now())
+
+        client.subscribe(z2m_state_topic(group.cfg.z2m_group), on_group)
+
+        for light in group.cfg.lights:
+
+            def on_light_avail(topic: str, payload: str, group=group, light=light) -> None:
+                online = _parse_availability(f"light {light}", payload)
+                if online is not None:
+                    group.device_online[light] = online
+
+            client.subscribe(z2m_availability_topic(light), on_light_avail)
+
+        remote = group.cfg.remote
+        if remote is None:
+            continue
+
+        def on_remote_state(topic: str, payload: str, group=group, remote=remote) -> None:
+            data = _parse_z2m_json(f"remote {remote}", payload)
+            if data is None:
+                return
+            battery = data.get("battery")
+            if isinstance(battery, (int, float)) and not isinstance(battery, bool):
+                group.remote_battery = int(battery)
+            action = data.get("action")
+            if not isinstance(action, str) or not action:
+                return
+            semantic = REMOTE_ACTIONS.get(action)
+            if semantic is None:
+                logger.debug("remote %s: ignoring action %r", remote, action)
+                return
+            controller.on_remote(group.id, semantic, clock.now())
+
+        def on_remote_avail(topic: str, payload: str, group=group, remote=remote) -> None:
+            online = _parse_availability(f"remote {remote}", payload)
+            if online is not None:
+                group.remote_online = online
+
+        client.subscribe(z2m_state_topic(remote), on_remote_state)
+        client.subscribe(z2m_availability_topic(remote), on_remote_avail)

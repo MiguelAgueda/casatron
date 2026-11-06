@@ -19,7 +19,15 @@ from casatron.clock import SystemClock
 from casatron.config import load_config
 from casatron.heartbeat import Heartbeat
 from casatron.ir_log import IrSelfCheck
-from casatron.mqtt import MqttClient, bind_units, climate_set_topic
+from casatron.light_controller import LightController
+from casatron.lights import LightGroup, LightRegistry
+from casatron.mqtt import (
+    MqttClient,
+    bind_light_groups,
+    bind_units,
+    climate_set_topic,
+    z2m_set_topic,
+)
 from casatron.registry import Registry, Unit
 from casatron.scheduler import Scheduler
 from casatron.store import Store
@@ -65,11 +73,26 @@ def main() -> None:
     verifier = Verifier(registry, publish_set, clock)
     ir_check = IrSelfCheck(clock)
     bind_units(client, registry, verifier, clock, ir_check=ir_check)
+
+    light_controller = None
+    if cfg.light_groups:
+        light_registry = LightRegistry(cfg, store)
+
+        def publish_light(group: LightGroup, payload: dict) -> None:
+            client.publish_json(z2m_set_topic(group.cfg.z2m_group), payload)
+
+        light_controller = LightController(
+            light_registry, publish_light, clock, cfg.timezone, cfg.location
+        )
+        bind_light_groups(client, light_registry, light_controller, clock)
+
     client.connect()
     ir_check.start()
 
     scheduler = Scheduler(registry, verifier, store, clock, cfg.timezone)
     scheduler.start()
+    if light_controller is not None:
+        light_controller.start()
 
     heartbeat = Heartbeat(client.publish, clock)
     heartbeat.start()
@@ -80,6 +103,8 @@ def main() -> None:
     log.info("shutting down")
     heartbeat.stop()
     scheduler.stop()
+    if light_controller is not None:
+        light_controller.stop()
     ir_check.stop()
     client.stop()
     store.close()
