@@ -5,7 +5,7 @@ The config file defines defaults; runtime edits from the UI persist to SQLite
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -29,6 +29,16 @@ OFF_TIMER_MAX_MIN = 1440
 # The off timer is sent on a second frame after ON: the AC must already be
 # running to accept it. Long enough for the ON frame to land and be acted on.
 OFF_TIMER_FOLLOWUP_DELAY_S = 5.0
+
+
+# Ambient light limits (see the ambient-lights plan, Global Constraints).
+KELVIN_MIN = 2000
+KELVIN_MAX = 6500
+LADDER_STEPS_MIN = 2
+LADDER_STEPS_MAX = 20
+ON_OFFSET_MIN_MIN = 0
+ON_OFFSET_MAX_MIN = 90
+END_TIME_EARLIEST = dtime(12, 0)
 
 
 class ConfigError(Exception):
@@ -80,6 +90,43 @@ class UnitConfig:
 
 
 @dataclass(frozen=True)
+class Location:
+    lat: float
+    lon: float
+
+
+@dataclass(frozen=True)
+class LadderEnd:
+    brightness_pct: int
+    kelvin: int
+
+
+@dataclass(frozen=True)
+class LadderConfig:
+    steps: int
+    bright: LadderEnd
+    soft: LadderEnd
+
+
+@dataclass(frozen=True)
+class LightScheduleConfig:
+    enabled: bool
+    on_offset_min: int
+    end_time: dtime
+
+
+@dataclass(frozen=True)
+class LightGroupConfig:
+    id: str
+    name: str
+    z2m_group: str
+    lights: tuple[str, ...]
+    remote: str | None
+    ladder: LadderConfig
+    schedule: LightScheduleConfig
+
+
+@dataclass(frozen=True)
 class Config:
     mqtt: MqttConfig
     timezone: ZoneInfo
@@ -87,6 +134,8 @@ class Config:
     units: list[UnitConfig]
     db_path: str
     log_file: str | None
+    location: Location | None = None
+    light_groups: list[LightGroupConfig] = field(default_factory=list)
 
 
 def parse_hhmm(raw: object, ctx: str) -> dtime:
@@ -133,6 +182,107 @@ def _schedule(raw: dict, ctx: str) -> ScheduleConfig:
     )
 
 
+def _int_in(raw: object, lo: int, hi: int, ctx: str) -> int:
+    # bool is an int subclass; reject it so `steps: true` is not silently 1.
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != int(raw):
+        raise ConfigError(f"{ctx}: expected an integer, got {raw!r}")
+    v = int(raw)
+    if not lo <= v <= hi:
+        raise ConfigError(f"{ctx}: {v} outside {lo}-{hi}")
+    return v
+
+
+def _ladder_end(raw: object, default: LadderEnd, ctx: str) -> LadderEnd:
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{ctx}: expected a mapping, got {raw!r}")
+    return LadderEnd(
+        brightness_pct=_int_in(raw.get("brightness_pct", default.brightness_pct),
+                               1, 100, f"{ctx}.brightness_pct"),
+        kelvin=_int_in(raw.get("kelvin", default.kelvin),
+                       KELVIN_MIN, KELVIN_MAX, f"{ctx}.kelvin"),
+    )
+
+
+def validate_ladder(raw: dict, ctx: str) -> LadderConfig:
+    """Apply defaults for missing keys and validate; raises ConfigError."""
+    raw = raw or {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{ctx}: expected a mapping, got {raw!r}")
+    bright = _ladder_end(raw.get("bright"), LadderEnd(100, 4000), f"{ctx}.bright")
+    soft = _ladder_end(raw.get("soft"), LadderEnd(25, 2200), f"{ctx}.soft")
+    if bright.kelvin <= soft.kelvin:
+        raise ConfigError(f"{ctx}: bright kelvin {bright.kelvin} must be whiter "
+                          f"(greater) than soft kelvin {soft.kelvin}")
+    if bright.brightness_pct < soft.brightness_pct:
+        raise ConfigError(f"{ctx}: bright brightness {bright.brightness_pct}% must be "
+                          f"at least soft brightness {soft.brightness_pct}%")
+    return LadderConfig(
+        steps=_int_in(raw.get("steps", 10), LADDER_STEPS_MIN, LADDER_STEPS_MAX, f"{ctx}.steps"),
+        bright=bright,
+        soft=soft,
+    )
+
+
+def validate_light_schedule(raw: dict, ctx: str) -> LightScheduleConfig:
+    """Apply defaults for missing keys and validate; raises ConfigError."""
+    raw = raw or {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{ctx}: expected a mapping, got {raw!r}")
+    end = parse_hhmm(raw.get("end_time", "22:00"), f"{ctx}.end_time")
+    if end < END_TIME_EARLIEST:
+        raise ConfigError(f"{ctx}.end_time: {end:%H:%M} is earlier than "
+                          f"{END_TIME_EARLIEST:%H:%M}")
+    return LightScheduleConfig(
+        enabled=bool(raw.get("enabled", True)),
+        on_offset_min=_int_in(raw.get("on_offset_min", 20),
+                              ON_OFFSET_MIN_MIN, ON_OFFSET_MAX_MIN, f"{ctx}.on_offset_min"),
+        end_time=end,
+    )
+
+
+def _location(raw: object) -> Location:
+    if not isinstance(raw, dict):
+        raise ConfigError("light_groups require a location: {lat, lon}")
+    try:
+        lat, lon = float(raw["lat"]), float(raw["lon"])
+    except (KeyError, TypeError, ValueError):
+        raise ConfigError(f"location: needs numeric lat and lon, got {raw!r}") from None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ConfigError(f"location: lat/lon out of range: {lat}, {lon}")
+    return Location(lat, lon)
+
+
+def _light_groups(raw_groups: list, unit_ids: set[str]) -> list[LightGroupConfig]:
+    groups: list[LightGroupConfig] = []
+    seen: set[str] = set()
+    for i, g in enumerate(raw_groups):
+        ctx = f"light_groups[{i}]"
+        gid = g.get("id")
+        if not gid:
+            raise ConfigError(f"{ctx}: missing id")
+        if gid in seen:
+            raise ConfigError(f"{ctx}: duplicate light group id {gid!r}")
+        if gid in unit_ids:
+            raise ConfigError(f"{ctx}: light group id {gid!r} collides with a unit id "
+                              "(suspensions and overrides share tables keyed by id)")
+        seen.add(gid)
+        z2m = g.get("z2m_group")
+        if not z2m:
+            raise ConfigError(f"{ctx}: missing z2m_group")
+        groups.append(LightGroupConfig(
+            id=gid,
+            name=g.get("name", gid),
+            z2m_group=z2m,
+            lights=tuple(g.get("lights") or ()),
+            remote=g.get("remote"),
+            ladder=validate_ladder(g.get("ladder") or {}, f"{ctx}.ladder"),
+            schedule=validate_light_schedule(g.get("schedule") or {}, f"{ctx}.schedule"),
+        ))
+    return groups
+
+
 def load_config(path: str | Path) -> Config:
     p = Path(path)
     if not p.exists():
@@ -145,8 +295,9 @@ def load_config(path: str | Path) -> Config:
     mq = raw.get("mqtt") or {}
     web = raw.get("web") or {}
     units_raw = raw.get("units") or []
-    if not units_raw:
-        raise ConfigError("no units configured")
+    groups_raw = raw.get("light_groups") or []
+    if not units_raw and not groups_raw:
+        raise ConfigError("nothing configured: no units and no light_groups")
     units: list[UnitConfig] = []
     seen: set[str] = set()
     for i, u in enumerate(units_raw):
@@ -172,6 +323,9 @@ def load_config(path: str | Path) -> Config:
             temp_sensor_object_id=sensor_obj,
             schedule=schedule,
         ))
+    # Required once light groups exist; otherwise optional but validated if given.
+    location = _location(raw.get("location")) if groups_raw or raw.get("location") else None
+    light_groups = _light_groups(groups_raw, seen)
     return Config(
         mqtt=MqttConfig(
             host=mq.get("host", "127.0.0.1"),
@@ -184,4 +338,6 @@ def load_config(path: str | Path) -> Config:
         units=units,
         db_path=raw.get("db_path", "casatron.db"),
         log_file=raw.get("log_file"),
+        location=location,
+        light_groups=light_groups,
     )

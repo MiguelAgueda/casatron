@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+from datetime import time
+
+import pytest
+
+from casatron.config import (
+    ConfigError,
+    LadderConfig,
+    LadderEnd,
+    LightScheduleConfig,
+    Location,
+    load_config,
+    validate_ladder,
+    validate_light_schedule,
+)
+from casatron.registry import Registry
+from casatron.scheduler import Scheduler
+
+LIGHTS_YAML = """
+mqtt: {host: 127.0.0.1, port: 1883, username: u, password: p}
+timezone: America/Los_Angeles
+web: {bind: 127.0.0.1, port: 8080}
+db_path: ":memory:"
+location: {lat: 34.05, lon: -118.24}
+light_groups:
+  - id: living-room
+    name: "Living Room"
+    z2m_group: living_room
+    lights: [play_left, play_right, floor_lamp]
+    remote: living_room_dimmer
+"""
+
+
+BASE = """
+mqtt: {host: 127.0.0.1, port: 1883, username: u, password: p}
+timezone: America/Los_Angeles
+web: {bind: 127.0.0.1, port: 8080}
+db_path: ":memory:"
+"""
+
+
+def load(tmp_path, text):
+    p = tmp_path / "config.yaml"
+    p.write_text(text)
+    return load_config(p)
+
+
+def test_light_group_defaults(tmp_path):
+    cfg = load(tmp_path, LIGHTS_YAML)
+    g = cfg.light_groups[0]
+    assert cfg.units == []
+    assert cfg.location == Location(34.05, -118.24)
+    assert g.id == "living-room" and g.name == "Living Room"
+    assert g.z2m_group == "living_room" and g.remote == "living_room_dimmer"
+    assert g.lights == ("play_left", "play_right", "floor_lamp")
+    assert g.ladder == LadderConfig(10, LadderEnd(100, 4000), LadderEnd(25, 2200))
+    assert g.schedule == LightScheduleConfig(True, 20, time(22, 0))
+
+
+def test_remote_and_lights_optional(tmp_path):
+    cfg = load(tmp_path, BASE + "location: {lat: 1, lon: 2}\nlight_groups:\n"
+               "  - {id: g, z2m_group: gg}\n")
+    g = cfg.light_groups[0]
+    assert g.remote is None and g.lights == () and g.name == "g"
+
+
+def test_partial_ladder_end_merges_over_default():
+    lad = validate_ladder({"bright": {"kelvin": 5000}}, "x")
+    assert lad.bright == LadderEnd(100, 5000)
+    assert lad.soft == LadderEnd(25, 2200)
+
+
+def test_existing_ac_only_config_still_loads(cfg):
+    assert cfg.light_groups == [] and cfg.location is None
+
+
+def test_no_units_and_no_groups_is_error(tmp_path):
+    with pytest.raises(ConfigError, match="nothing configured"):
+        load(tmp_path, BASE)
+
+
+def test_light_groups_require_location(tmp_path):
+    text = LIGHTS_YAML.replace("location: {lat: 34.05, lon: -118.24}\n", "")
+    with pytest.raises(ConfigError, match="location"):
+        load(tmp_path, text)
+
+
+def test_group_id_colliding_with_unit_id_is_error(tmp_path):
+    text = LIGHTS_YAML + "units:\n  - id: living-room\n"
+    with pytest.raises(ConfigError, match="living-room"):
+        load(tmp_path, text)
+
+
+def test_duplicate_group_id_is_error(tmp_path):
+    text = LIGHTS_YAML + "  - {id: living-room, z2m_group: other}\n"
+    with pytest.raises(ConfigError, match="duplicate"):
+        load(tmp_path, text)
+
+
+def test_group_requires_z2m_group(tmp_path):
+    text = BASE + "location: {lat: 1, lon: 2}\nlight_groups:\n  - {id: g}\n"
+    with pytest.raises(ConfigError, match="z2m_group"):
+        load(tmp_path, text)
+
+
+def test_invalid_location_rejected(tmp_path):
+    text = LIGHTS_YAML.replace("lat: 34.05", "lat: 95")
+    with pytest.raises(ConfigError, match="location"):
+        load(tmp_path, text)
+
+
+@pytest.mark.parametrize("ladder", [
+    {"bright": {"kelvin": 7000}}, {"soft": {"kelvin": 1800}},
+    {"bright": {"brightness_pct": 0}}, {"soft": {"brightness_pct": 101}},
+    {"steps": 1}, {"steps": 21},
+    {"bright": {"kelvin": 2200}, "soft": {"kelvin": 4000}},
+    {"bright": {"brightness_pct": 20}, "soft": {"brightness_pct": 25}},
+])
+def test_invalid_ladder_rejected(ladder):
+    with pytest.raises(ConfigError):
+        validate_ladder(ladder, "x")
+
+
+def test_valid_ladder_accepted():
+    lad = validate_ladder({"steps": 2, "bright": {"kelvin": 6500, "brightness_pct": 100},
+                           "soft": {"kelvin": 2000, "brightness_pct": 1}}, "x")
+    assert lad.steps == 2
+
+
+@pytest.mark.parametrize("sched", [
+    {"on_offset_min": -1}, {"on_offset_min": 91},
+    {"end_time": "11:59"}, {"end_time": "25:00"},
+])
+def test_invalid_light_schedule_rejected(sched):
+    with pytest.raises(ConfigError):
+        validate_light_schedule(sched, "x")
+
+
+def test_valid_light_schedule_accepted():
+    s = validate_light_schedule({"enabled": False, "on_offset_min": 0, "end_time": "12:00"}, "x")
+    assert s == LightScheduleConfig(False, 0, time(12, 0))
+
+
+class _NullVerifier:
+    def send(self, unit, payload):
+        raise AssertionError("no units, nothing to send")
+
+    def tick(self, now):
+        pass
+
+
+def test_scheduler_with_no_units_ticks(tmp_path, store, clock):
+    cfg = load(tmp_path, LIGHTS_YAML)
+    sched = Scheduler(Registry(cfg, store), _NullVerifier(), store, clock, cfg.timezone)
+    sched.startup()
+    sched.tick(clock.now())
