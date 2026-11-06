@@ -30,6 +30,7 @@ from casatron.clock import Clock
 from casatron.config import (
     Config,
     ConfigError,
+    Location,
     OFF_TIMER_FOLLOWUP_DELAY_S,
     OFF_TIMER_MAX_MIN,
     OFF_TIMER_MIN_MIN,
@@ -42,7 +43,6 @@ from casatron.config import (
 )
 from casatron.evening import evening_for, target_at
 from casatron.ladder import brightness_pct_of, kelvin_of, nearest_step
-from casatron.config import Location
 from casatron.lights import LightGroup, LightRegistry
 from casatron.registry import Registry, Unit
 
