@@ -99,10 +99,11 @@ Casatron silently sees no state.
 2. Casatron commands the group with one publish, so all three change in one
    radio broadcast.
 3. **Enable retain on the group as well as the devices.** `device_options.retain:
-   true` in the template covers devices only. Casatron's restart safety depends
-   on the group state topic `zigbee2mqtt/living_room` being retained too, or a
-   Casatron restart sees no group state and cannot tell whether the lights are
-   on. The simplest way is the frontend: open the group's Settings tab and turn
+   true` in the template covers devices only. At startup Casatron also asks Z2M
+   for each group's state (`zigbee2mqtt/living_room/get`), so a restart learns
+   whether the lights are on even without this; the retained group topic is the
+   second line of defence (it is already there the moment Casatron subscribes,
+   and it covers a Z2M that is still starting). The simplest way is the frontend: open the group's Settings tab and turn
    retain on. If you edit the file by hand instead, run
    `sudo systemctl stop zigbee2mqtt` first (Z2M rewrites `configuration.yaml`
    and would overwrite your edit), then add `retain: true` to your group's entry

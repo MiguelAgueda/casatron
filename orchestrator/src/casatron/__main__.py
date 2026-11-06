@@ -26,6 +26,7 @@ from casatron.mqtt import (
     bind_light_groups,
     bind_units,
     climate_set_topic,
+    request_light_group_states,
     z2m_set_topic,
 )
 from casatron.registry import Registry, Unit
@@ -88,6 +89,9 @@ def main() -> None:
         bind_light_groups(client, light_registry, light_controller, clock)
 
     client.connect()
+    if light_registry is not None:
+        # Before the controller's first tick (it waits STARTUP_SETTLE_S).
+        request_light_group_states(client, light_registry)
     ir_check.start()
 
     scheduler = Scheduler(registry, verifier, store, clock, cfg.timezone)

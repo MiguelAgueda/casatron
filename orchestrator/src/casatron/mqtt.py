@@ -98,6 +98,11 @@ def z2m_set_topic(name: str) -> str:
     return f"{Z2M_BASE}/{name}/set"
 
 
+def z2m_get_topic(name: str) -> str:
+    """Ask Z2M for current state; it answers (not retained) on z2m_state_topic."""
+    return f"{Z2M_BASE}/{name}/get"
+
+
 def z2m_availability_topic(name: str) -> str:
     """Payload is {"state": "online"|"offline"} or the bare string."""
     return f"{Z2M_BASE}/{name}/availability"
@@ -373,3 +378,14 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
 
         client.subscribe(z2m_state_topic(remote), on_remote_state, with_retain=True)
         client.subscribe(z2m_availability_topic(remote), on_remote_avail)
+
+
+def request_light_group_states(client: MqttClient, registry: LightRegistry) -> None:
+    """Once at startup, after connect: ask Z2M for each group's current state.
+
+    The reply arrives on the group state topic, where bind_light_groups treats
+    it as live state. This makes resume after a restart independent of the
+    group topic being retained (a manual Z2M step that is easy to miss).
+    """
+    for group in registry.groups:
+        client.publish_json(z2m_get_topic(group.cfg.z2m_group), {"state": ""})

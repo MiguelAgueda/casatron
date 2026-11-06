@@ -13,7 +13,9 @@ from casatron.mqtt import (
     REMOTE_ACTIONS,
     MqttClient,
     bind_light_groups,
+    request_light_group_states,
     z2m_availability_topic,
+    z2m_get_topic,
     z2m_set_topic,
     z2m_state_topic,
 )
@@ -71,6 +73,7 @@ def test_topics():
     assert z2m_state_topic("living_room") == "zigbee2mqtt/living_room"
     assert z2m_set_topic("living_room") == "zigbee2mqtt/living_room/set"
     assert z2m_availability_topic("play_left") == "zigbee2mqtt/play_left/availability"
+    assert z2m_get_topic("living_room") == "zigbee2mqtt/living_room/get"
 
 
 def test_group_state_routes_on_and_reported_values(rig):
@@ -197,3 +200,37 @@ def test_retain_flag_reaches_only_handlers_that_ask(night_rig):
     client.dispatch("aware/topic", "x", retain=True)
     client.dispatch("aware/topic", "x")
     assert seen == [("plain", "plain/topic", "x"), ("aware", True), ("aware", False)]
+
+
+TWO_GROUPS_YAML = LIGHTS_YAML + """
+  - id: bedroom
+    name: "Bedroom"
+    z2m_group: bedroom_lights
+    lights: [bed_lamp]
+"""
+
+
+class _RecordingPaho:
+    def __init__(self):
+        self.published = []
+
+    def publish(self, topic, payload=None, qos=0, retain=False):
+        self.published.append((topic, payload, qos, retain))
+
+
+def test_startup_requests_each_group_state(tmp_path, monkeypatch):
+    """A /get makes Z2M report each group's current state even if the group
+    topic is not retained, so a restart can resume the glide (or see that the
+    owner switched off while Casatron was down)."""
+    p = tmp_path / "c.yaml"
+    p.write_text(TWO_GROUPS_YAML)
+    cfg = load_config(p)
+    registry = LightRegistry(cfg, Store(":memory:"))
+    client = MqttClient(cfg.mqtt)
+    recorder = _RecordingPaho()
+    monkeypatch.setattr(client, "_client", recorder)
+    request_light_group_states(client, registry)
+    assert recorder.published == [
+        ("zigbee2mqtt/living_room/get", json.dumps({"state": ""}), 1, False),
+        ("zigbee2mqtt/bedroom_lights/get", json.dumps({"state": ""}), 1, False),
+    ]
