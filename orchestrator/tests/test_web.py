@@ -145,25 +145,12 @@ def test_api_state_shape(client, clock):
     assert body["units"][0]["id"] == UNIT_ID
 
 
-# --- rename ---------------------------------------------------------------
+# --- names are config-only --------------------------------------------------
 
 
-def test_rename_persists_and_survives_restart(client, registry, cfg, store):
-    resp = client.post(f"/api/units/{UNIT_ID}/name", json={"name": "Cave"})
-    assert resp.status_code == 200
-    assert unit(registry).name == "Cave"
-    fresh = Registry(cfg, store)
-    assert fresh.get(UNIT_ID).name == "Cave"
-
-
-def test_rename_empty_is_422(client):
-    resp = client.post(f"/api/units/{UNIT_ID}/name", json={"name": "   "})
-    assert resp.status_code == 422
-
-
-def test_rename_unknown_unit_is_404(client):
-    resp = client.post("/api/units/nope/name", json={"name": "X"})
-    assert resp.status_code == 404
+def test_unit_name_endpoint_removed(client):
+    resp = client.post(f"/api/units/{UNIT_ID}/name", json={"name": "X"})
+    assert resp.status_code in (404, 405)
 
 
 # --- command ----------------------------------------------------------------

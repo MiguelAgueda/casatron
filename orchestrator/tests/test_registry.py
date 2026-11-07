@@ -10,19 +10,10 @@ def unit(registry):
     return registry.get("casita-1")
 
 
-def test_name_default_and_override(cfg, store):
-    r = Registry(cfg, store)
-    u = unit(r)
-    assert u.name == "Bedroom"
-    u.set_name("Cave")
-    assert u.name == "Cave"
-    # A fresh Registry over the same store sees the override (restart survival).
-    assert Registry(cfg, store).get("casita-1").name == "Cave"
-
-
-def test_set_name_rejects_empty(registry):
-    with pytest.raises(ValueError):
-        unit(registry).set_name("   ")
+def test_name_comes_from_config_even_with_stored_override(cfg, store):
+    # A rename saved by an older UI must not override config.yaml any more.
+    store.set_override("casita-1", "name", "Cave")
+    assert Registry(cfg, store).get("casita-1").name == "Bedroom"
 
 
 def test_effective_schedule_merges_overrides(registry):

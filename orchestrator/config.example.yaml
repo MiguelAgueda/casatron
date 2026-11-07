@@ -1,6 +1,7 @@
 # Casatron example config. Copy to /etc/casatron/config.yaml on the Pi.
-# The file defines defaults; UI edits (names, schedule fields, suspensions)
-# persist to the SQLite store at db_path and win over this file on restart.
+# The file defines defaults; UI edits (schedule fields, suspensions) persist
+# to the SQLite store at db_path and win over this file on restart. Names come
+# only from this file.
 mqtt:
   host: 127.0.0.1
   port: 1883

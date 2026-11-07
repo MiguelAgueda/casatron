@@ -169,10 +169,9 @@ def test_invalid_schedule_edit_is_422_and_not_persisted(client, store, stub, bod
     assert stub.calls == []
 
 
-def test_name_edit(client, lreg):
-    assert client.post(f"/api/lights/{GID}/name", json={"name": " Den "}).status_code == 200
-    assert lreg.get(GID).name == "Den"
-    assert client.post(f"/api/lights/{GID}/name", json={"name": "  "}).status_code == 422
+def test_light_name_endpoint_removed(client):
+    resp = client.post(f"/api/lights/{GID}/name", json={"name": "X"})
+    assert resp.status_code in (404, 405)
 
 
 def test_suspend_default_does_not_turn_off(client, lreg, stub, lclock):
@@ -201,7 +200,7 @@ def test_unknown_group_404(client):
     for method, path, kw in [
         ("post", "command", {"json": {"state": "on"}}), ("post", "resume", {}),
         ("post", "schedule", {"json": {"enabled": True}}),
-        ("post", "ladder", {"json": {"steps": 5}}), ("post", "name", {"json": {"name": "x"}}),
+        ("post", "ladder", {"json": {"steps": 5}}),
         ("post", "suspend", {"json": {"until": "2030-01-01T00:00:00"}}),
         ("delete", "suspend", {}),
     ]:

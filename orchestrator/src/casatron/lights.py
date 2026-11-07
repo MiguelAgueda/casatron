@@ -1,7 +1,7 @@
 """Light groups: config+store merge, persisted runtime, live Z2M-reported state.
 
 Same merge rule as registry.Unit: the store holds flat override keys
-("name", "ladder.bright.kelvin", "schedule.end_time", ...); the effective
+("ladder.bright.kelvin", "schedule.end_time", ...); the effective
 value is the override if present, else the config file default.
 """
 from __future__ import annotations
@@ -61,12 +61,9 @@ class LightGroup:
 
     @property
     def name(self) -> str:
-        return self._store.get_overrides(self.id).get("name", self.cfg.name)
-
-    def set_name(self, name: str) -> None:
-        if not name.strip():
-            raise ValueError("name must be non-empty")
-        self._store.set_override(self.id, "name", name.strip())
+        # Names come only from config.yaml; a stored "name" override from an
+        # older UI is left in the store, unread.
+        return self.cfg.name
 
     # -- effective config -------------------------------------------------
 

@@ -302,19 +302,6 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         verifier.send(unit, payload)
         return {"ok": True}
 
-    @app.post("/api/units/{unit_id}/name")
-    async def api_name(unit_id: str, request: Request) -> dict:
-        unit = _unit_or_404(unit_id)
-        body = await request.json()
-        name = body.get("name") if isinstance(body, dict) else None
-        if not isinstance(name, str):
-            return _error(422, "name must be a string")
-        try:
-            unit.set_name(name)
-        except ValueError as exc:
-            return _error(422, str(exc))
-        return {"ok": True}
-
     @app.post("/api/units/{unit_id}/schedule")
     async def api_schedule(unit_id: str, request: Request) -> dict:
         unit = _unit_or_404(unit_id)
@@ -478,19 +465,6 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         except ConfigError as exc:
             return _error(422, str(exc))
         lights.reapply(group_id, clock.now())
-        return {"ok": True}
-
-    @app.post("/api/lights/{group_id}/name")
-    async def api_light_name(group_id: str, request: Request) -> dict:
-        group = _group_or_404(group_id)
-        body = await request.json()
-        name = body.get("name") if isinstance(body, dict) else None
-        if not isinstance(name, str):
-            return _error(422, "name must be a string")
-        try:
-            group.set_name(name)
-        except ValueError as exc:
-            return _error(422, str(exc))
         return {"ok": True}
 
     @app.post("/api/lights/{group_id}/suspend")

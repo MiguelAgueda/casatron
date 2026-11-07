@@ -1,7 +1,7 @@
 """Units: config+store merge, runtime MQTT-derived state, schedule edits.
 
 Merge rule (documented in README): the store holds flat override keys
-("name", "schedule.on_time", "schedule.temp_gate.above_c", ...). The
+("schedule.on_time", "schedule.temp_gate.above_c", ...). The
 effective value of any field is the override if present, else the config
 file default. Overrides therefore win over the file on restart.
 """
@@ -60,12 +60,9 @@ class Unit:
 
     @property
     def name(self) -> str:
-        return self._store.get_overrides(self.id).get("name", self.cfg.name)
-
-    def set_name(self, name: str) -> None:
-        if not name.strip():
-            raise ValueError("name must be non-empty")
-        self._store.set_override(self.id, "name", name.strip())
+        # Names come only from config.yaml; a stored "name" override from an
+        # older UI is left in the store, unread.
+        return self.cfg.name
 
     def effective_schedule(self) -> ScheduleConfig:
         o = self._store.get_overrides(self.id)

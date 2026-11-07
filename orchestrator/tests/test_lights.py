@@ -96,9 +96,9 @@ def test_update_schedule_end_time(lcfg, store, group):
     assert fresh(lcfg, store).effective_schedule().end_time == time(22, 15)
 
 
-def test_set_name(lcfg, store, group):
-    group.set_name(" Lounge ")
-    assert fresh(lcfg, store).name == "Lounge"
+def test_name_comes_from_config_even_with_stored_override(lcfg, store, group):
+    store.set_override(group.id, "name", "Lounge")
+    assert fresh(lcfg, store).name == "Living Room"
 
 
 def test_suspension_roundtrip(group):
