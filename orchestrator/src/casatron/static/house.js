@@ -1,7 +1,11 @@
 /* The dollhouse: draws the house layout (GET /api/house) plus a per-room
    status object into an inline SVG. Pure drawing: no fetches, no commands.
 
-   CasatronHouse.render(svg, layout, rooms, onTap) -> { anchor(roomId) }
+   CasatronHouse.render(svg, layout, rooms, onTap, opts) -> { anchor(roomId), roomAt(x, y) }
+     opts: { selected: roomId to light up, onPress(roomId|null) while a finger is down }
+   Taps are resolved geometrically on the persistent <svg> (pointerdown/up), so
+   a redraw between press and release never swallows a tap, and a tap anywhere
+   in a room's box (floor or walls) counts. The topmost floor wins.
      rooms: { [roomId]: RoomStatus }
      RoomStatus = { title, lines: [{text, rgb|null}], paused, offline,
                     ac: {state: "on"|"off"|"offline", rgb} | null,
@@ -230,7 +234,7 @@
 
   /* --- floors -------------------------------------------------------------- */
 
-  function drawFloor(g, defs, M, f, rooms, cover, onTap) {
+  function drawFloor(g, defs, M, f, rooms, cover, selected, hits) {
     const z = f.z;
     el("polygon", { points: pts([W(f, f.w, 0, z), W(f, f.w, f.h, z), W(f, f.w, f.h, z - SLAB), W(f, f.w, 0, z - SLAB)]), fill: "#1c232c" }, g);
     el("polygon", { points: pts([W(f, 0, f.h, z), W(f, f.w, f.h, z), W(f, f.w, f.h, z - SLAB), W(f, 0, f.h, z - SLAB)]), fill: "#161b22" }, g);
@@ -255,7 +259,7 @@
         el("stop", { offset: "1", "stop-color": rgba(glow, 0.07) }, gr);
         fill = `url(#${gid})`;
       }
-      el("polygon", { points: pts(quad(f, r, z)), fill, stroke: planned ? "#3a4350" : "none", "stroke-dasharray": "4 4", "stroke-width": 1 }, g);
+      el("polygon", { points: pts(quad(f, r, z)), fill, stroke: planned ? "#3a4350" : "none", "stroke-dasharray": "4 4", "stroke-width": 1, class: "floor", "data-room": r.id }, g);
       const c = W(f, r.x + r.w / 2, r.y + r.h / 2, z);
       if (r.name && !s && !(cover && inside(c, cover))) {
         const small = r.w < 1.2 || r.h < 1.2;
@@ -286,6 +290,15 @@
           el("ellipse", { cx: x, cy: y, rx: rad, ry: rad, fill: rgba(col, op), filter: "url(#softp)" }, pg);
         }
       }
+    }
+
+    /* the selected room lights up a little, under its walls */
+    const sel = f.rooms.find((r) => r.id === selected);
+    if (sel) {
+      const q = pts(quad(f, sel, z));
+      el("polygon", { points: q, fill: "none", stroke: "rgba(233,237,242,.55)", "stroke-width": 5, filter: "url(#glow)", "pointer-events": "none" }, g);
+      el("polygon", { points: q, fill: "rgba(233,237,242,.16)", stroke: "rgba(240,244,250,.85)",
+        "stroke-width": 1.8, "stroke-linejoin": "round", class: "selected", "data-room": sel.id, "pointer-events": "none" }, g);
     }
 
     const segs = walls(f).map((s) => {
@@ -330,11 +343,10 @@
       }
     }
 
-    /* tap targets for rooms with a status, under any floor drawn above */
+    /* what a tap can land on: every room's floor, plus its walls (back walls are taller) */
     for (const r of f.rooms) {
-      if (!st(r.id)) continue;
-      el("polygon", { points: pts(quad(f, r, z)), fill: "transparent", class: "hit", "data-room": r.id }, g)
-        .addEventListener("click", () => onTap(r.id));
+      const hgt = r.x === 0 || r.y === 0 ? WALL_BACK : WALL_IN;
+      hits.push({ id: r.id, live: !!st(r.id), floor: quad(f, r, z), box: hull(quad(f, r, z).concat(quad(f, r, z + hgt))) });
     }
   }
 
@@ -346,7 +358,7 @@
     while (s.length > 1 && t.getComputedTextLength() > maxW) { s = s.slice(0, -1); t.textContent = s.trimEnd() + "…"; }
   }
 
-  function drawLabel(g, M, id, s, onTap, minX, maxX, anchors) {
+  function drawLabel(g, M, id, s, minX, maxX, anchors) {
     const { f, r } = M.roomIndex[id];
     const [ax, ay] = r.label_at || [r.x + r.w / 2, r.y + r.h / 2];
     const [fx, fy] = W(f, ax, ay, f.z);
@@ -354,7 +366,7 @@
     const accent = lines.find((ln) => ln.rgb) ? lines.find((ln) => ln.rgb).rgb : null;
     const hgt = 26 + 18 * lines.length, y = fy - 50, top = y - 25;
     el("line", { x1: fx, y1: fy - 4, x2: fx, y2: top + hgt, stroke: accent ? rgba(accent, 0.6) : "#3a4350", "stroke-width": 1.2, "stroke-dasharray": "2 3" }, g);
-    const dot = el("circle", { cx: fx, cy: fy, r: 4, fill: accent ? rgba(accent, 1) : "#3a4350" }, g);
+    const dot = el("circle", { cx: fx, cy: fy, r: 4, fill: accent ? rgba(accent, 1) : "#3a4350", "data-room": id }, g);
     const box = el("rect", { y: top, height: hgt, rx: 15, fill: "rgba(20,25,32,.94)", stroke: accent ? rgba(accent, 0.55) : "#2f3742", "stroke-width": 1.2, class: "hit", "data-room": id }, g);
     const maxW = Math.max(80, maxX - minX), texts = [];
     const t1 = el("text", { x: fx, y: top + 18, "text-anchor": "middle", "font-size": 15, "font-weight": 650, fill: "#e9edf2", "pointer-events": "none" }, g);
@@ -369,20 +381,72 @@
     const cx = Math.min(maxX - w / 2, Math.max(minX + w / 2, fx));   /* keep the pill on screen */
     box.setAttribute("x", cx - w / 2); box.setAttribute("width", w);
     texts.forEach((t) => t.setAttribute("x", cx));
-    for (const e of [box, dot]) e.addEventListener("click", () => onTap(id));
     anchors[id] = { box, dot };
     return top;
   }
 
   /* --- entry point --------------------------------------------------------- */
 
-  function render(svg, layout, rooms, onTap) {
-    rooms = rooms || {}; onTap = onTap || (() => {});
+  function toUser(svg, x, y) {
+    const m = svg.getScreenCTM();
+    if (!m) return null;
+    const p = new DOMPoint(x, y).matrixTransform(m.inverse());
+    return [p.x, p.y];
+  }
+
+  /* room under a screen point: labels first, then floors from the top down;
+     a point over an upper floor never falls through to the floor below */
+  function roomAt(svg, x, y, target) {
+    const h = svg.__house;
+    if (!h) return null;
+    const lab = target && target.closest && target.closest(".labels [data-room]");
+    if (lab) return lab.dataset.room;
+    const p = toUser(svg, x, y);
+    if (!p) return null;
+    for (const fl of h.floors) {
+      /* a room's own floor wins; an empty room's floor opens nothing */
+      const onFloor = fl.rooms.find((r) => inside(p, r.floor));
+      if (onFloor) return onFloor.live ? onFloor.id : null;
+      const onWall = fl.rooms.find((r) => r.live && inside(p, r.box));
+      if (onWall) return onWall.id;
+      if (inside(p, fl.footprint)) return null;
+    }
+    return null;
+  }
+
+  function bind(svg) {
+    if (svg.__houseBound) return;
+    svg.__houseBound = true;
+    let down = null;
+    svg.addEventListener("pointerdown", (e) => {
+      if (e.button > 0) return;
+      const id = roomAt(svg, e.clientX, e.clientY, e.target);
+      down = { x: e.clientX, y: e.clientY, id: e.pointerId };
+      if (id && svg.__house.onPress) svg.__house.onPress(id);
+    });
+    const finish = (e, tap) => {
+      if (!down || e.pointerId !== down.id) return;
+      const d = down;
+      down = null;
+      const still = Math.hypot(e.clientX - d.x, e.clientY - d.y) < 12;
+      const id = tap && still ? roomAt(svg, e.clientX, e.clientY, e.target) : null;
+      if (svg.__house.onPress) svg.__house.onPress(null);
+      if (id) svg.__house.onTap(id);
+    };
+    svg.addEventListener("pointerup", (e) => finish(e, true));
+    svg.addEventListener("pointercancel", (e) => finish(e, false));
+  }
+
+  function render(svg, layout, rooms, onTap, opts) {
+    rooms = rooms || {}; onTap = onTap || (() => {}); opts = opts || {};
+    const hitFloors = [];
+    svg.__house = { onTap, onPress: opts.onPress || null, floors: hitFloors };
+    bind(svg);
     bb = [Infinity, Infinity, -Infinity, -Infinity];
     svg.replaceChildren();
     const anchors = {};
     const M = model(layout || {});
-    if (!M.floors.length) { svg.removeAttribute("viewBox"); return { anchor: () => null }; }
+    if (!M.floors.length) { svg.removeAttribute("viewBox"); return { anchor: () => null, roomAt: () => null }; }
     const defs = el("defs", {}, svg);
     el("feGaussianBlur", { stdDeviation: 0.75 }, el("filter", { id: "softp", x: "-60%", y: "-60%", width: "220%", height: "220%" }, defs));
     el("feGaussianBlur", { stdDeviation: 5 }, el("filter", { id: "glow", x: "-200%", y: "-200%", width: "500%", height: "500%" }, defs));
@@ -393,7 +457,9 @@
     M.floors.forEach((f, i) => {
       const above = M.floors.slice(i + 1);
       const cover = above.length ? hull(above.flatMap(box)) : null;
-      drawFloor(el("g", { "data-floor": f.id }, svg), defs, M, f, rooms, cover, onTap);
+      const hits = [];
+      drawFloor(el("g", { "data-floor": f.id }, svg), defs, M, f, rooms, cover, opts.selected, hits);
+      hitFloors.unshift({ footprint: hull(box(f)), rooms: hits });   /* top floor first */
       const next = M.floors[i + 1];
       if (next) {   /* the next floor's shadow falls on this one */
         const sh = [W(next, 0.4, 0.6, f.z), W(next, next.w + 0.3, 0.6, f.z), W(next, next.w + 0.3, next.h + 0.4, f.z), W(next, 0.4, next.h + 0.4, f.z)];
@@ -406,11 +472,12 @@
     const minX = bb[0] + 8, maxX = bb[2] - 8;
     for (const id of Object.keys(rooms)) {
       if (!M.roomIndex[id] || !rooms[id]) continue;
-      minTop = Math.min(minTop, drawLabel(lab, M, id, rooms[id], onTap, minX, maxX, anchors));
+      minTop = Math.min(minTop, drawLabel(lab, M, id, rooms[id], minX, maxX, anchors));
     }
     const pad = 12, x0 = bb[0] - pad, y0 = Math.min(bb[1] - pad - 60, minTop - pad);
     svg.setAttribute("viewBox", `${x0.toFixed(0)} ${y0.toFixed(0)} ${(bb[2] + pad - x0).toFixed(0)} ${(bb[3] + pad - y0).toFixed(0)}`);
     return {
+      roomAt: (x, y) => roomAt(svg, x, y, null),
       anchor(id) {
         const a = anchors[id];
         return a ? { box: a.box.getBoundingClientRect(), dot: a.dot.getBoundingClientRect() } : null;

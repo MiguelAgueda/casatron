@@ -66,7 +66,9 @@
   .home { padding: 0 0.9rem; }
   #house { display: block; width: 100%; height: auto; overflow: visible;
     transition: transform .3s cubic-bezier(.2,.8,.2,1), opacity .3s; }
-  #house .hit { cursor: pointer; }
+  /* no browser tap rectangle: the pressed room lights up instead */
+  #house, .row { -webkit-tap-highlight-color: transparent; }
+  #house { touch-action: manipulation; user-select: none; -webkit-user-select: none; cursor: pointer; }
   .home.stale #house { opacity: 0.5; }
   #note { margin: 0.4rem 0 0; padding: 0.5rem 0.8rem; border-radius: 12px; font-size: 0.85rem;
     background: rgba(255,122,118,0.12); color: #ffc9c7; text-align: center; }
@@ -76,7 +78,7 @@
     color: var(--muted); text-align: left; cursor: pointer; width: 100%; }
   .row b { flex: 1; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .dotc { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
-  .scrim { position: fixed; inset: 0; background: rgba(5,7,10,.45); opacity: 0; pointer-events: none;
+  .scrim { position: fixed; inset: 0; background: rgba(5,7,10,.32); opacity: 0; pointer-events: none;
     transition: opacity .25s; z-index: 20; }
   .sheet { position: fixed; left: 50%; bottom: 0; z-index: 21; width: 100%; max-width: 30rem; max-height: 88vh;
     overflow-y: auto; overscroll-behavior: contain; background: var(--card); border-top: 1px solid var(--line);
@@ -1671,7 +1673,7 @@ const rowsEl = document.getElementById("rows");
 const sheetEl = document.getElementById("sheet");
 const switcherEl = document.getElementById("switcher");
 let layout = { floors: [], devices: [], planned: [] };
-let lastState = null, houseView = null, openRoom = null, lastRowsKey = "", lastHouseKey = "";
+let lastState = null, houseView = null, openRoom = null, pressedRoom = null, lastHouseKey = "";
 const roomOf = new Map();          /* device id -> room id ("dev:<id>" when unplaced) */
 const devicesIn = new Map();       /* room id -> [{kind, id}] in /api/state order */
 const chosenDevice = new Map();    /* room id -> device id shown when a room has two */
@@ -1770,35 +1772,47 @@ function roomStatuses(state, sums) {
 
 function renderRows(state, sums) {
   const ids = [...state.units.map((u) => u.id), ...(state.light_groups || []).map((g) => g.id)];
-  rowsEl.replaceChildren(...ids.map((id) => {
-    const s = sums.get(id), row = document.createElement("button");
-    row.className = "row"; row.type = "button";
-    const dot = document.createElement("span"); dot.className = "dotc";
-    if (s.rgb) { dot.style.background = rgba(s.rgb); dot.style.boxShadow = `0 0 6px ${rgba(s.rgb)}`; }
-    const b = document.createElement("b"); b.textContent = s.name;
-    const t = document.createElement("span"); t.textContent = (s.paused ? "⏸ " : "") + s.text;
-    row.append(dot, b, t);
-    row.addEventListener("click", () => { chosenDevice.set(roomOf.get(id), id); openSheet(roomOf.get(id)); });
-    return row;
-  }));
+  const same = rowsEl.children.length === ids.length && ids.every((id, i) => rowsEl.children[i].dataset.id === id);
+  if (!same) {
+    rowsEl.replaceChildren(...ids.map((id) => {
+      const row = document.createElement("button");
+      row.className = "row"; row.type = "button"; row.dataset.id = id;
+      const dot = document.createElement("span"); dot.className = "dotc";
+      row.append(dot, document.createElement("b"), document.createElement("span"));
+      row.addEventListener("click", () => { chosenDevice.set(roomOf.get(id), id); openSheet(roomOf.get(id)); });
+      return row;
+    }));
+  }
+  ids.forEach((id, i) => {
+    const s = sums.get(id), row = rowsEl.children[i], [dot, b, t] = row.children;
+    dot.style.background = s.rgb ? rgba(s.rgb) : "";
+    dot.style.boxShadow = s.rgb ? `0 0 6px ${rgba(s.rgb)}` : "";
+    b.textContent = s.name;
+    t.textContent = (s.paused ? "⏸ " : "") + s.text;
+  });
+}
+
+/* Draw the house when its status, the layout, or the lit room changed. */
+function drawHouse() {
+  if (!lastState) return;
+  const rooms = roomStatuses(lastState, summaries(lastState)), selected = pressedRoom || openRoom;
+  const key = JSON.stringify([rooms, layout, selected]);
+  if (key === lastHouseKey) return;
+  try {
+    houseView = CasatronHouse.render(houseSvg, layout, rooms, (rid) => openSheet(rid),
+      { selected, onPress: (rid) => { pressedRoom = rid; drawHouse(); } });
+    lastHouseKey = key;
+  } catch (err) {
+    console.error("house drawing failed", err);
+  }
 }
 
 function renderHome() {
   if (!lastState) return;
   indexDevices(lastState);
   const sums = summaries(lastState);
-  /* Rebuild only on change: a rebuild under a finger swallows the tap. */
-  const rowsKey = JSON.stringify([...sums]);
-  if (rowsKey !== lastRowsKey) { renderRows(lastState, sums); lastRowsKey = rowsKey; }
-  const rooms = roomStatuses(lastState, sums), houseKey = JSON.stringify([rooms, layout]);
-  if (houseKey !== lastHouseKey) {
-    try {
-      houseView = CasatronHouse.render(houseSvg, layout, rooms, (rid) => openSheet(rid));
-      lastHouseKey = houseKey;
-    } catch (err) {
-      console.error("house drawing failed", err);
-    }
-  }
+  renderRows(lastState, sums);
+  drawHouse();
   if (openRoom) { showSheetCards(); fitSheet(false); }
 }
 
@@ -1860,6 +1874,8 @@ function closeDetails() {
 function openSheet(roomId) {
   if (openRoom && openRoom !== roomId) closeDetails();
   openRoom = roomId;
+  pressedRoom = null;
+  drawHouse();
   showSheetCards();
   document.body.classList.add("sheet-open");
   sheetEl.scrollTop = 0;
@@ -1873,6 +1889,7 @@ function closeSheet() {
   openRoom = null;
   document.body.classList.remove("sheet-open");
   houseSvg.style.transform = "";
+  drawHouse();
 }
 /* A target change still settling when the sheet closes was a deliberate tap:
    send it now, once, instead of losing it or sending after the sheet is gone. */
