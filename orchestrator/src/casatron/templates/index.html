@@ -93,6 +93,41 @@
   .switcher button.on { color: var(--text); border-color: var(--faint); }
   .sheet-cards .unit { border: 0; border-radius: 0; margin: 0; background: transparent; }
   .sheet-cards .unit:not(.shown) { display: none !important; }
+  .sheet .hero { padding: 0.6rem 0 0.5rem; }
+  .sheet .hero-temp { font-size: 3rem; }
+  .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0.9rem 0 0.4rem; }
+  .act { height: 42px; border-radius: 12px; border: 1px solid var(--line); background: var(--inset); color: var(--text);
+    font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+  .act.warn { color: var(--warn); border-color: rgba(255,184,79,0.45); }
+  .pz > summary, .more > summary { display: none; }
+  .pz[open] { display: grid; gap: 0.6rem; margin: 0.3rem 0 0.6rem; padding: 0.8rem; border-radius: 14px;
+    background: var(--inset); border: 1px solid var(--line); }
+  .pzt { font-size: 0.68rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+  .pzc { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .pzc .btn { padding: 0.5rem 0; font-size: 0.8rem; }
+  .pzc .btn.on, .seg button.on { color: var(--text); border-color: var(--faint); background: #222a35; }
+  .pz-back { margin: 0; font-size: 0.8rem; color: var(--muted); }
+  .pz-back:empty { display: none; }
+  .more[open] { display: block; border-top: 1px solid var(--line); margin-top: 0.6rem; padding-top: 0.3rem; }
+  .kv { display: flex; align-items: center; gap: 10px; padding: 0.45rem 0; }
+  .kv > span { width: 3.3rem; flex: none; font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+  .seg { flex: 1; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 5px; }
+  .seg button { padding: 0.5rem 0; border-radius: 10px; border: 1px solid var(--line); background: var(--inset);
+    color: var(--muted); font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+  .panel { border-top: 1px solid var(--line); }
+  .panel > summary { list-style: none; cursor: pointer; padding: 0.8rem 0; }
+  .panel > summary::-webkit-details-marker { display: none; }
+  .nav-closed { display: flex; align-items: center; gap: 10px; }
+  .nav-closed b { font-weight: 600; font-size: 0.9rem; width: 5rem; flex: none; }
+  .nav-closed small { flex: 1; color: var(--muted); font-size: 0.78rem; }
+  .nav-closed em { font-style: normal; color: var(--faint); font-size: 1.1rem; }
+  .panel:not([open]) .nav-open, .panel[open] .nav-closed { display: none; }
+  .nav-open { color: var(--muted); font-size: 0.9rem; font-weight: 600; }
+  /* an open panel takes over the sheet: only the card head and the panel show */
+  .unit:has(.panel[open]) > :not(.unit-head):not(.more):not(.lt-glow),
+  .more:has(.panel[open]) > :not(.panel[open]) { display: none !important; }
+  .sheet:has(.panel[open]) .switcher { display: none; }
+  .more:has(.panel[open]), .more:has(.panel[open]) > .panel { border-top: 0; margin-top: 0; padding-top: 0; }
 
   .unit {
     background: var(--card);
@@ -350,7 +385,7 @@
   /* Sized to their labels, not stretched: the row must stay on one line. */
   .off-timer .btn { flex: none; white-space: nowrap; padding: 0.5rem 0.6rem; font-size: 0.85rem; }
 
-  .offline-lock .modes, .offline-lock .target-row, .offline-lock .selects,
+  .offline-lock .modes, .offline-lock .target-row, .offline-lock .seg, .offline-lock .acts,
   .offline-lock .off-timer { opacity: 0.35; pointer-events: none; }
   .offline-lock .hero-temp, .offline-lock .action-line { opacity: 0.55; }
 
@@ -524,61 +559,57 @@
     <button class="step" data-step="1" aria-label="Raise target temperature">+</button>
   </div>
 
-  <div class="selects">
-    <label>Fan
-      <select data-field="fan">
-        <option value="auto">Auto</option><option value="low">Low</option>
-        <option value="medium">Medium</option><option value="high">High</option>
-      </select></label>
-    <label>Swing
-      <select data-field="swing">
-        <option value="off">Off</option><option value="vertical">Vertical</option>
-        <option value="horizontal">Horizontal</option><option value="both">Both</option>
-      </select></label>
+  <div class="acts">
+    <button class="act" data-action="pause-toggle" data-field="pause-btn">⏸ Pause schedule</button>
+    <button class="act" data-action="more-toggle" data-field="more-btn">More ⌄</button>
   </div>
 
-  <div class="off-timer">
-    <span class="off-timer-label" data-field="off-timer-label">Off in</span>
-    <div class="preset-row" data-field="off-timer-presets">
-      <button class="btn quiet" data-off-min="30">30 min</button>
-      <button class="btn quiet" data-off-min="60">1 h</button>
-      <button class="btn quiet" data-off-min="120">2 h</button>
+  <details class="pz" data-field="pause-d"><summary></summary>
+    <div class="pzt">Pause the schedule until</div>
+    <div class="pzc">
+      <button class="btn quiet" data-preset="24">+24 h</button>
+      <button class="btn quiet" data-preset="48">+48 h</button>
+      <button class="btn quiet" data-preset="sunday">Sun 3 PM</button>
+      <button class="btn quiet" data-preset="pick">Pick…</button>
     </div>
-    <button class="btn quiet" data-action="cancel-off-timer" hidden>Cancel</button>
-  </div>
-
-  <details class="drawer">
-    <summary><span class="drawer-title">Schedule</span><span class="drawer-sub" data-field="sched-summary"></span></summary>
-    <div class="drawer-body">
-      <label class="check"><input type="checkbox" data-field="sched-enabled"> Schedule enabled</label>
-      <div class="grid-2">
-        <label class="field">Turns on<input type="time" data-field="sched-on"></label>
-        <label class="field">Turns off<input type="time" data-field="sched-off"></label>
-      </div>
-      <div class="grid-3">
-        <label class="field">Mode<select data-field="sched-mode"><option value="cool">Cool</option><option value="heat">Heat</option></select></label>
-        <label class="field">Target °F<input type="number" data-field="sched-setpoint" min="61" max="86" step="1" inputmode="numeric"></label>
-        <label class="field">Fan<select data-field="sched-fan"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
-      </div>
-      <label class="check" data-field="gate-check"><input type="checkbox" data-field="gate-enabled"> <span data-field="gate-label">Only if the room is above</span></label>
-      <label class="field" data-field="gate-field" style="max-width:9rem">Threshold °F<input type="number" data-field="gate-f" min="40" max="100" step="1" inputmode="numeric"></label>
-      <button class="btn primary" data-action="save-schedule">Save schedule</button>
-    </div>
+    <input type="datetime-local" data-field="pause-until" aria-label="Pause until" hidden>
+    <label class="check"><input type="checkbox" data-field="pause-turn-off" checked> Also turn the AC off now</label>
+    <p class="pz-back" data-field="pause-back"></p>
+    <div class="preset-row"><button class="btn" data-action="pause-cancel">Cancel</button><button class="btn primary" data-action="pause">Pause</button></div>
   </details>
 
-  <details class="drawer">
-    <summary><span class="drawer-title">Pause</span><span class="drawer-sub" data-field="pause-summary">schedule running normally</span></summary>
-    <div class="drawer-body">
-      <button class="btn" data-action="resume" hidden>Resume schedule now</button>
-      <label class="field">Pause the schedule until<input type="datetime-local" data-field="pause-until"></label>
-      <div class="preset-row">
-        <button class="btn quiet" data-preset="24">+24 h</button>
-        <button class="btn quiet" data-preset="48">+48 h</button>
-        <button class="btn quiet" data-preset="sunday">Sun 3 PM</button>
+  <details class="more" data-field="more-d"><summary></summary>
+    <div class="kv"><span>Fan</span><div class="seg" data-field="fan">
+      <button data-fan="auto">Auto</button><button data-fan="low">Low</button><button data-fan="medium">Med</button><button data-fan="high">High</button></div></div>
+    <div class="kv"><span>Swing</span><div class="seg" data-field="swing">
+      <button data-swing="off">Off</button><button data-swing="vertical">Vert</button><button data-swing="horizontal">Horiz</button><button data-swing="both">Both</button></div></div>
+    <div class="off-timer">
+      <span class="off-timer-label" data-field="off-timer-label">Off in</span>
+      <div class="preset-row" data-field="off-timer-presets">
+        <button class="btn quiet" data-off-min="30">30 min</button>
+        <button class="btn quiet" data-off-min="60">1 h</button>
+        <button class="btn quiet" data-off-min="120">2 h</button>
       </div>
-      <label class="check"><input type="checkbox" data-field="pause-turn-off" checked> Also turn the AC off now</label>
-      <button class="btn primary" data-action="pause">Pause schedule</button>
+      <button class="btn quiet" data-action="cancel-off-timer" hidden>Cancel</button>
     </div>
+    <details class="panel" data-field="sched-d">
+      <summary><span class="nav-closed"><b>Schedule</b><small data-field="sched-summary"></small><em>›</em></span><span class="nav-open">‹ Back</span></summary>
+      <div class="drawer-body">
+        <label class="check"><input type="checkbox" data-field="sched-enabled"> Schedule enabled</label>
+        <div class="grid-2">
+          <label class="field">Turns on<input type="time" data-field="sched-on"></label>
+          <label class="field">Turns off<input type="time" data-field="sched-off"></label>
+        </div>
+        <div class="grid-3">
+          <label class="field">Mode<select data-field="sched-mode"><option value="cool">Cool</option><option value="heat">Heat</option></select></label>
+          <label class="field">Target °F<input type="number" data-field="sched-setpoint" min="61" max="86" step="1" inputmode="numeric"></label>
+          <label class="field">Fan<select data-field="sched-fan"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+        </div>
+        <label class="check" data-field="gate-check"><input type="checkbox" data-field="gate-enabled"> <span data-field="gate-label">Only if the room is above</span></label>
+        <label class="field" data-field="gate-field" style="max-width:9rem">Threshold °F<input type="number" data-field="gate-f" min="40" max="100" step="1" inputmode="numeric"></label>
+        <button class="btn primary" data-action="save-schedule">Save schedule</button>
+      </div>
+    </details>
   </details>
 </section>
 </template>
@@ -794,8 +825,15 @@ function buildCard(unit) {
     });
   });
 
-  $(root, "fan").addEventListener("change", (e) => post(`/api/units/${uid}/command`, { fan: e.target.value }));
-  $(root, "swing").addEventListener("change", (e) => post(`/api/units/${uid}/command`, { swing: e.target.value }));
+  root.querySelectorAll("[data-fan]").forEach((b) => b.addEventListener("click", () => {
+    b.classList.add("on");
+    post(`/api/units/${uid}/command`, { fan: b.dataset.fan });
+  }));
+  root.querySelectorAll("[data-swing]").forEach((b) => b.addEventListener("click", () => {
+    b.classList.add("on");
+    post(`/api/units/${uid}/command`, { swing: b.dataset.swing });
+  }));
+  wirePauseAndMore(root, `/api/units/${uid}`, () => cards.get(uid).unit);
 
   root.querySelectorAll("[data-off-min]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -826,28 +864,6 @@ function buildCard(unit) {
   $(root, "sched-mode").addEventListener("change", (e) => {
     $(root, "gate-label").textContent =
       e.target.value === "heat" ? "Only if the room is below" : "Only if the room is above";
-  });
-
-  root.querySelectorAll("[data-preset]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const d = new Date();
-      if (btn.dataset.preset === "sunday") {
-        d.setDate(d.getDate() + ((7 - d.getDay()) % 7 || 7));
-        d.setHours(15, 0, 0, 0);
-      } else {
-        d.setTime(d.getTime() + Number(btn.dataset.preset) * 3600e3);
-      }
-      $(root, "pause-until").value = toLocalInput(d);
-    });
-  });
-
-  root.querySelector('[data-action="pause"]').addEventListener("click", () => {
-    const until = $(root, "pause-until").value;
-    if (!until) { toast("Pick when the schedule should resume."); return; }
-    post(`/api/units/${uid}/suspend`, { until, turn_off_now: $(root, "pause-turn-off").checked });
-  });
-  root.querySelector('[data-action="resume"]').addEventListener("click", () => {
-    api(`/api/units/${uid}/suspend`, { method: "DELETE" }).then((r) => { if (r) refresh(); });
   });
 
   /* Populate the editors once from the first snapshot; afterwards they only
@@ -962,8 +978,8 @@ function updateCard(entry, unit, nowIso) {
     }
     if (entry.targetF !== null) $(root, "target").textContent = entry.targetF;
   }
-  if (!editing($(root, "fan")) && st.fan) $(root, "fan").value = st.fan;
-  if (!editing($(root, "swing")) && st.swing) $(root, "swing").value = st.swing;
+  root.querySelectorAll("[data-fan]").forEach((b) => b.classList.toggle("on", b.dataset.fan === st.fan));
+  root.querySelectorAll("[data-swing]").forEach((b) => b.classList.toggle("on", b.dataset.swing === st.swing));
 
   /* off timer: the presets while nothing is armed, the armed time otherwise.
      The record covers both arming paths, so a scheduled night reads
@@ -991,23 +1007,74 @@ function updateCard(entry, unit, nowIso) {
   $(root, "sched-summary").textContent = s.enabled
     ? `${fmt12(s.on_time)} → ${fmt12(s.off_time)} · ${s.mode} to ${Math.round(cToF(s.setpoint_c))}°${gateTxt}`
     : "off";
-  const schedDrawer = $(root, "sched-summary").closest("details");
-  if (!schedDrawer.open) fillScheduleEditor(root, unit);
+  if (!$(root, "sched-d").open) fillScheduleEditor(root, unit);
 
-  const pauseSub = $(root, "pause-summary");
-  const resumeBtn = root.querySelector('[data-action="resume"]');
-  if (unit.suspend_until) {
-    pauseSub.textContent = `paused until ${fmtWhen(unit.suspend_until)}`;
-    pauseSub.classList.add("warn");
-    $(root, "paused-badge").hidden = false;
-    $(root, "paused-badge").textContent = `Schedule paused until ${fmtWhen(unit.suspend_until)}`;
-    resumeBtn.hidden = false;
-  } else {
-    pauseSub.textContent = "schedule running normally";
-    pauseSub.classList.remove("warn");
-    $(root, "paused-badge").hidden = true;
-    resumeBtn.hidden = true;
-  }
+  entry.unit = unit;
+  $(root, "paused-badge").hidden = !unit.suspend_until;
+  if (unit.suspend_until) $(root, "paused-badge").textContent = `⏸ Schedule paused until ${fmtWhen(unit.suspend_until)}`;
+  showPauseButton(root, unit.suspend_until);
+}
+
+/* ---- shared by both sheets: Pause panel, Resume, More ----------------- */
+
+function showPauseButton(root, suspendUntil) {
+  const btn = $(root, "pause-btn");
+  btn.textContent = suspendUntil ? "▶ Resume schedule" : "⏸ Pause schedule";
+  btn.classList.toggle("warn", !!suspendUntil);
+}
+
+/* `base` is the device's API prefix; `current()` returns its latest state. */
+function wirePauseAndMore(root, base, current) {
+  const pauseD = $(root, "pause-d"), moreD = $(root, "more-d"), input = $(root, "pause-until");
+  const presets = root.querySelectorAll(".pzc [data-preset]");
+  const choose = (btn) => {
+    presets.forEach((b) => b.classList.toggle("on", b === btn));
+    if (btn.dataset.preset === "pick") {
+      input.hidden = false;
+      if (!input.value) input.value = toLocalInput(new Date(Date.now() + 24 * 3600e3));
+      input.focus();
+    } else {
+      input.hidden = true;
+      const d = new Date();
+      if (btn.dataset.preset === "sunday") {
+        d.setDate(d.getDate() + ((7 - d.getDay()) % 7 || 7));
+        d.setHours(15, 0, 0, 0);
+      } else {
+        d.setTime(d.getTime() + Number(btn.dataset.preset) * 3600e3);
+      }
+      input.value = toLocalInput(d);
+    }
+    showBack();
+  };
+  const showBack = () => {
+    $(root, "pause-back").textContent = input.value ? `Schedule comes back ${fmtWhen(input.value)}` : "";
+  };
+  presets.forEach((b) => b.addEventListener("click", () => choose(b)));
+  input.addEventListener("input", showBack);
+
+  root.querySelector('[data-action="pause-toggle"]').addEventListener("click", () => {
+    const st = current();
+    if (st && st.suspend_until) {   /* paused: this button resumes, nothing to open */
+      api(`${base}/suspend`, { method: "DELETE" }).then((r) => { if (r) refresh(); });
+      return;
+    }
+    const opening = !pauseD.open;
+    moreD.open = false;
+    pauseD.open = opening;
+    if (opening) choose(presets[0]);
+  });
+  root.querySelector('[data-action="pause-cancel"]').addEventListener("click", () => { pauseD.open = false; });
+  root.querySelector('[data-action="pause"]').addEventListener("click", () => {
+    if (!input.value) { toast("Pick when the schedule should resume."); return; }
+    post(`${base}/suspend`, { until: input.value, turn_off_now: $(root, "pause-turn-off").checked })
+      .then((r) => { if (r) pauseD.open = false; });
+  });
+
+  root.querySelector('[data-action="more-toggle"]').addEventListener("click", () => {
+    pauseD.open = false;
+    moreD.open = !moreD.open;
+  });
+  moreD.addEventListener("toggle", () => { $(root, "more-btn").textContent = moreD.open ? "Less ⌃" : "More ⌄"; });
 }
 
 /* ===================================================================== */
@@ -1843,6 +1910,16 @@ function closeSheet() {
   document.body.classList.remove("sheet-open");
   houseSvg.style.transform = "";
 }
+/* A target change still settling when the sheet closes was a deliberate tap:
+   send it now, once, instead of losing it or sending after the sheet is gone. */
+onSheetClose(() => {
+  for (const [uid, e] of cards) {
+    if (e.sendTimer === null) continue;
+    clearTimeout(e.sendTimer);
+    e.sendTimer = null;
+    post(`/api/units/${uid}/command`, { target_c: fToC(e.targetF) });
+  }
+});
 document.getElementById("scrim").addEventListener("click", closeSheet);
 addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet(); });
 /* opening/closing More or a panel changes the sheet's height */
