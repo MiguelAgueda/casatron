@@ -23,7 +23,7 @@
   const SLAB = 0.32, WALL_BACK = 1.9, WALL_IN = 0.85, WALL_FRONT = 0.35;
   /* wall-mounted split AC: long, low, shallow; and its air */
   const ACL = 1.8, ACH = 0.5, ACD = 0.4, ACZ = 0.6, WAVE_TRAVEL = 4.4, WAVE_DUR = 2.8, WAVES = 4;
-  const OFF = "#a3adba", WARN = "#ffc27a";
+  const OFF = "#a3adba", WARN = "#ffc27a", PAUSED = "#ffb84f";
   const MODE_RGB = { off: [154, 164, 177], cool: [82, 169, 255], heat: [255, 153, 80],
     fan_only: [71, 207, 194], dry: [229, 193, 95], auto: [127, 214, 146] };
   const KSTOPS = [[2000, [255, 138, 48]], [2200, [255, 150, 62]], [2700, [255, 186, 112]],
@@ -362,7 +362,7 @@
     const { f, r } = M.roomIndex[id];
     const [ax, ay] = r.label_at || [r.x + r.w / 2, r.y + r.h / 2];
     const [fx, fy] = W(f, ax, ay, f.z);
-    const lines = (s.lines || []).slice(0, 2).map((ln, i) => ({ text: (i === 0 && s.paused ? "⏸ " : "") + ln.text, rgb: ln.rgb }));
+    const lines = (s.lines || []).slice(0, 2).map((ln) => ({ text: ln.text, rgb: ln.rgb }));
     const accent = lines.find((ln) => ln.rgb) ? lines.find((ln) => ln.rgb).rgb : null;
     const hgt = 26 + 18 * lines.length, y = fy - 50, top = y - 25;
     el("line", { x1: fx, y1: fy - 4, x2: fx, y2: top + hgt, stroke: accent ? rgba(accent, 0.6) : "#3a4350", "stroke-width": 1.2, "stroke-dasharray": "2 3" }, g);
@@ -381,6 +381,11 @@
     const cx = Math.min(maxX - w / 2, Math.max(minX + w / 2, fx));   /* keep the pill on screen */
     box.setAttribute("x", cx - w / 2); box.setAttribute("width", w);
     texts.forEach((t) => t.setAttribute("x", cx));
+    if (s.paused) {   /* amber pause badge on the pill's corner */
+      const bx = cx + w / 2 - 6, by = top + 2;
+      el("circle", { cx: bx, cy: by, r: 8.5, fill: PAUSED, stroke: "#0e1116", "stroke-width": 1.5, class: "paused-badge", "pointer-events": "none" }, g);
+      for (const dx of [-2.6, 1.2]) el("rect", { x: bx + dx, y: by - 4, width: 1.6 + 0.2, height: 8, rx: 0.8, fill: "#1a1206", "pointer-events": "none" }, g);
+    }
     anchors[id] = { box, dot };
     return top;
   }
@@ -422,6 +427,10 @@
       if (e.button > 0) return;
       const id = roomAt(svg, e.clientX, e.clientY, e.target);
       down = { x: e.clientX, y: e.clientY, id: e.pointerId };
+      /* Touch input is captured by the shape under the finger, and the press
+         redraw removes that shape; capture on the persistent svg instead so
+         the finger-up still arrives here. */
+      try { svg.setPointerCapture(e.pointerId); } catch (err) { /* not capturable */ }
       if (id && svg.__house.onPress) svg.__house.onPress(id);
     });
     const finish = (e, tap) => {

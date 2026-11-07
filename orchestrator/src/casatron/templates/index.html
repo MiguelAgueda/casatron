@@ -95,15 +95,23 @@
   .switcher button.on { color: var(--text); border-color: var(--faint); }
   .sheet-cards .unit { border: 0; border-radius: 0; margin: 0; background: transparent; }
   .sheet-cards .unit:not(.shown) { display: none !important; }
-  .paused-note { margin: 0.4rem 0 0; padding: 0.5rem 0.7rem; border-radius: 12px; font-size: 0.8rem;
-    background: rgba(255,194,122,.08); border: 1px solid rgba(255,194,122,.3); color: #ffd9a8; }
+  .paused-note { margin: 0.4rem 0 0; padding: 0.5rem 0.7rem; border-radius: 12px; font-size: 0.8rem; }
   .more .timeline { margin-top: 0.6rem; }
   .sheet .hero { padding: 0.6rem 0 0.5rem; }
   .sheet .hero-temp { font-size: 3rem; }
   .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0.9rem 0 0.4rem; }
   .act { height: 42px; border-radius: 12px; border: 1px solid var(--line); background: var(--inset); color: var(--text);
     font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
-  .act.warn { color: var(--warn); border-color: rgba(255,184,79,0.45); }
+  .act { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+  .act.warn { color: var(--warn); border-color: rgba(255,184,79,0.45); background: rgba(255,184,79,0.08); }
+  .ico { width: 14px; height: 14px; fill: currentColor; flex: none; }
+  .row-paused { display: inline-flex; color: var(--warn); }
+  .row-paused[hidden] { display: none; }
+  .paused-note, .badge[data-field="paused-badge"] { display: flex; align-items: center; gap: 7px; color: var(--warn);
+    background: rgba(255,184,79,0.08); border: 1px solid rgba(255,184,79,0.3); }
+  .paused-note[hidden], .badge[data-field="paused-badge"][hidden] { display: none; }
+  .grab-zone { padding: 6px 0 10px; margin-top: -8px; touch-action: none; cursor: grab; }
+  .grab-zone .grab { margin-bottom: 0; }
   .pz > summary, .more > summary { display: none; }
   .pz[open] { display: grid; gap: 0.6rem; margin: 0.3rem 0 0.6rem; padding: 0.8rem; border-radius: 14px;
     background: var(--inset); border: 1px solid var(--line); }
@@ -466,7 +474,7 @@
 </main>
 <div class="scrim" id="scrim"></div>
 <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Room controls">
-  <div class="grab"></div>
+  <div class="grab-zone" id="grab" aria-label="Swipe up for more, down to close"><div class="grab"></div></div>
   <div class="switcher" id="switcher" hidden></div>
   <div class="sheet-cards"><div id="units"></div><div id="light-groups"></div></div>
 </div>
@@ -522,7 +530,7 @@
   </div>
 
   <div class="acts">
-    <button class="act" data-action="pause-toggle" data-field="pause-btn">⏸ Pause schedule</button>
+    <button class="act" data-action="pause-toggle" data-field="pause-btn"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1.2"/><rect x="9.5" y="2.5" width="3" height="11" rx="1.2"/></svg>Pause schedule</button>
     <button class="act" data-action="more-toggle" data-field="more-btn">More ⌄</button>
   </div>
 
@@ -606,7 +614,7 @@
   </div>
 
   <div class="acts">
-    <button class="act" data-action="pause-toggle" data-field="pause-btn">⏸ Pause schedule</button>
+    <button class="act" data-action="pause-toggle" data-field="pause-btn"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1.2"/><rect x="9.5" y="2.5" width="3" height="11" rx="1.2"/></svg>Pause schedule</button>
     <button class="act" data-action="more-toggle" data-field="more-btn">More ⌄</button>
   </div>
 
@@ -982,16 +990,28 @@ function updateCard(entry, unit, nowIso) {
 
   entry.unit = unit;
   $(root, "paused-badge").hidden = !unit.suspend_until;
-  if (unit.suspend_until) $(root, "paused-badge").textContent = `⏸ Schedule paused until ${fmtWhen(unit.suspend_until)}`;
+  if (unit.suspend_until) setPausedText($(root, "paused-badge"), unit.suspend_until);
   showPauseButton(root, unit.suspend_until);
 }
 
 /* ---- shared by both sheets: Pause panel, Resume, More ----------------- */
 
+/* Drawn icons (currentColor), not emoji: emoji render as colour glyphs on phones. */
+const ICON_PAUSE = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1.2"/><rect x="9.5" y="2.5" width="3" height="11" rx="1.2"/></svg>';
+const ICON_PLAY = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.8v10.4a.8.8 0 0 0 1.2.7l8.3-5.2a.8.8 0 0 0 0-1.4L6.2 2.1A.8.8 0 0 0 5 2.8z"/></svg>';
 function showPauseButton(root, suspendUntil) {
-  const btn = $(root, "pause-btn");
-  btn.textContent = suspendUntil ? "▶ Resume schedule" : "⏸ Pause schedule";
+  const btn = $(root, "pause-btn"), want = suspendUntil ? "resume" : "pause";
+  if (btn.dataset.state !== want) {
+    btn.dataset.state = want;
+    btn.innerHTML = suspendUntil ? `${ICON_PLAY}Resume schedule` : `${ICON_PAUSE}Pause schedule`;
+  }
   btn.classList.toggle("warn", !!suspendUntil);
+}
+function setPausedText(el, until) {
+  const span = document.createElement("span");
+  span.textContent = `Schedule paused until ${fmtWhen(until)}`;
+  el.innerHTML = ICON_PAUSE;
+  el.append(span);
 }
 
 /* `base` is the device's API prefix; `current()` returns its latest state. */
@@ -1632,7 +1652,7 @@ function renderLight(entry, anim) {
   /* pause */
   showPauseButton(root, g.suspend_until);
   $(root, "paused-note").hidden = !paused;
-  if (paused) $(root, "paused-note").textContent = `⏸ Schedule paused until ${fmtWhen(g.suspend_until)}`;
+  if (paused) setPausedText($(root, "paused-note"), g.suspend_until);
 
   /* devices drawer */
   const up = g.devices.filter((d) => d.online === true).length;
@@ -1673,7 +1693,7 @@ const rowsEl = document.getElementById("rows");
 const sheetEl = document.getElementById("sheet");
 const switcherEl = document.getElementById("switcher");
 let layout = { floors: [], devices: [], planned: [] };
-let lastState = null, houseView = null, openRoom = null, pressedRoom = null, lastHouseKey = "";
+let lastState = null, houseView = null, openRoom = null, pressedRoom = null, lastHouseKey = "", sheetOpenedAt = 0;
 const roomOf = new Map();          /* device id -> room id ("dev:<id>" when unplaced) */
 const devicesIn = new Map();       /* room id -> [{kind, id}] in /api/state order */
 const chosenDevice = new Map();    /* room id -> device id shown when a room has two */
@@ -1778,17 +1798,19 @@ function renderRows(state, sums) {
       const row = document.createElement("button");
       row.className = "row"; row.type = "button"; row.dataset.id = id;
       const dot = document.createElement("span"); dot.className = "dotc";
-      row.append(dot, document.createElement("b"), document.createElement("span"));
+      const pz = document.createElement("span"); pz.className = "row-paused"; pz.innerHTML = ICON_PAUSE; pz.title = "Schedule paused";
+      row.append(dot, document.createElement("b"), pz, document.createElement("span"));
       row.addEventListener("click", () => { chosenDevice.set(roomOf.get(id), id); openSheet(roomOf.get(id)); });
       return row;
     }));
   }
   ids.forEach((id, i) => {
-    const s = sums.get(id), row = rowsEl.children[i], [dot, b, t] = row.children;
+    const s = sums.get(id), row = rowsEl.children[i], [dot, b, pz, t] = row.children;
     dot.style.background = s.rgb ? rgba(s.rgb) : "";
     dot.style.boxShadow = s.rgb ? `0 0 6px ${rgba(s.rgb)}` : "";
     b.textContent = s.name;
-    t.textContent = (s.paused ? "⏸ " : "") + s.text;
+    pz.hidden = !s.paused;
+    t.textContent = s.text;
   });
 }
 
@@ -1874,6 +1896,7 @@ function closeDetails() {
 function openSheet(roomId) {
   if (openRoom && openRoom !== roomId) closeDetails();
   openRoom = roomId;
+  sheetOpenedAt = performance.now();
   pressedRoom = null;
   drawHouse();
   showSheetCards();
@@ -1901,7 +1924,52 @@ onSheetClose(() => {
     post(`/api/units/${uid}/command`, { target_c: fToC(e.targetF) });
   }
 });
-document.getElementById("scrim").addEventListener("click", closeSheet);
+/* On touch screens the browser follows a tap with a click at the same spot;
+   the tap that opened the sheet must not land that click on the scrim. */
+document.getElementById("scrim").addEventListener("click", () => {
+  if (performance.now() - sheetOpenedAt < 500) return;
+  closeSheet();
+});
+
+(function grabber() {
+  const zone = document.getElementById("grab");
+  let drag = null;
+  const shownMore = () => document.querySelector(".sheet-cards .unit.shown [data-field=more-d]");
+  zone.addEventListener("pointerdown", (e) => {
+    drag = { y: e.clientY, id: e.pointerId };
+    try { zone.setPointerCapture(e.pointerId); } catch (err) { /* not capturable */ }
+    sheetEl.style.transition = "none";
+  });
+  zone.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dy = e.clientY - drag.y;   /* follow the finger downwards, resist upwards */
+    sheetEl.style.transform = `translate(-50%, ${dy > 0 ? dy : dy / 4}px)`;
+  });
+  const end = (e, done) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dy = e.clientY - drag.y;
+    drag = null;
+    sheetEl.style.transition = "";
+    sheetEl.style.transform = "";
+    if (!done) return;
+    const more = shownMore(), panel = sheetEl.querySelector(".panel[open]");
+    if (dy < -30) {
+      if (more && !more.open) {
+        const pz = more.parentElement.querySelector("[data-field=pause-d]");
+        if (pz) pz.open = false;
+        more.open = true;
+      }
+    } else if (dy > 50) {
+      if (panel) panel.open = false;
+      else if (more && more.open) more.open = false;
+      else closeSheet();
+    } else if (Math.abs(dy) < 8 && more) {
+      more.open = !more.open;
+    }
+  };
+  zone.addEventListener("pointerup", (e) => end(e, true));
+  zone.addEventListener("pointercancel", (e) => end(e, false));
+})();
 addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet(); });
 /* opening/closing More or a panel changes the sheet's height */
 sheetEl.addEventListener("toggle", () => requestAnimationFrame(() => fitSheet(true)), true);
@@ -1911,10 +1979,37 @@ async function loadLayout() {
   if (j) { layout = j; window.casatronLayout = j; }
 }
 
-async function refresh() {
-  const data = await api("/api/state");
-  homeEl.classList.toggle("stale", !data);
-  document.getElementById("note").hidden = !!data;
+/* The 3 s poll is quiet: a phone coming back to the page often has no
+   network for the first second or two. Retry once after a short pause, and
+   only call the Pi unreachable after two polls in a row have failed. */
+let pollFails = 0, polling = null, pollAgain = false;
+async function fetchState() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    return r.ok ? await r.json() : null;
+  } catch (err) {
+    return null;
+  }
+}
+/* One poll at a time; a refresh asked for mid-poll (say right after a
+   command) runs once more when the current one finishes. */
+function refresh() {
+  if (polling) { pollAgain = true; return polling; }
+  polling = (async () => {
+    do { pollAgain = false; await doRefresh(); } while (pollAgain);
+  })().finally(() => { polling = null; });
+  return polling;
+}
+async function doRefresh() {
+  let data = await fetchState();
+  if (!data) {
+    await new Promise((r) => setTimeout(r, 1200));
+    data = await fetchState();
+  }
+  pollFails = data ? 0 : pollFails + 1;
+  const down = pollFails >= 2;
+  homeEl.classList.toggle("stale", down);
+  document.getElementById("note").hidden = !down;
   if (!data) return;
   document.getElementById("clock").textContent =
     new Date(data.now).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -1931,7 +2026,15 @@ async function refresh() {
 }
 
 loadLayout().then(refresh);
-setInterval(refresh, 3000);
+/* poll only while the page is on screen; catch up the moment it returns */
+setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 3000);
+const backOnScreen = () => {
+  if (document.visibilityState !== "visible") return;
+  pollFails = 0;
+  if (!layout.floors.length) loadLayout().then(refresh); else refresh();
+};
+document.addEventListener("visibilitychange", backOnScreen);
+addEventListener("pageshow", (e) => { if (e.persisted) backOnScreen(); });
 </script>
 </body>
 </html>
