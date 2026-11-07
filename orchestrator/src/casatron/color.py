@@ -93,6 +93,20 @@ def color_payload(color: Color | None, brightness_pct: float | None, transition_
     return p
 
 
+def gradient_payload(colors: tuple[Color, ...], brightness_pct: float | None,
+                     transition_s: float) -> dict:
+    """Several colors along a Hue gradient light, start to end.
+
+    Z2M 2.14.3 (philips.ts `gradient`) takes a list of hex strings and maps
+    `transition` to the Philips fadeSpeed; brightness goes as a separate
+    level command in the same message."""
+    p: dict = {"state": "ON", "gradient": [c.hex for c in colors]}
+    if brightness_pct is not None:
+        p["brightness"] = _brightness(brightness_pct)
+    p["transition"] = transition_s
+    return p
+
+
 def _xy_to_hex(x: float, y: float) -> str | None:
     if y <= 0:
         return None

@@ -298,7 +298,7 @@ def test_state_has_per_light_fields(client, lreg):
     assert fl["on"] is True and fl["color_name"] == "Warm" and fl["kelvin"] == 4000
     assert fl["display_name"] == "Floor lamp"
     assert gj["patterns"] and set(gj["patterns"][0]) == {
-        "id", "name", "description", "loop_text", "palette"}
+        "id", "name", "description", "loop_text", "palette", "kind"}
     g.set_runtime(pattern="aurora")
     gj = client.get("/api/state").json()["light_groups"][0]
     assert gj["pattern"]["id"] == "aurora" and gj["pattern"]["name"]
@@ -365,3 +365,31 @@ def test_unknown_group_404_set_and_pattern(client):
     assert client.post("/api/lights/nope/set", json={"state": "on"}).status_code == 404
     assert client.post("/api/lights/nope/pattern", json={"id": "aurora"}).status_code == 404
     assert client.delete("/api/lights/nope/pattern").status_code == 404
+
+
+def test_patterns_json_lists_only_effects_some_light_runs(tmp_path, store):
+    from casatron.lights import LightGroup
+    from casatron.web import patterns_json
+    p = tmp_path / "c.yaml"
+    p.write_text(LIGHTS_YAML + """\
+    light_names: {floor_lamp: Floor lamp}
+    effects:
+      play_left: [fireplace]
+      play_right: [fireplace]
+      floor_lamp: [fireplace, sparkle]
+""")
+    g = LightGroup(load_config(p).light_groups[0], store)
+    rows = {r["id"]: r for r in patterns_json(g)}
+    assert rows["fire"]["kind"] == "effect" and rows["fire"]["loop_text"] == "Hue effect"
+    assert rows["sparkle"]["loop_text"] == "Floor lamp only"
+    assert "candle" not in rows and "cosmos" not in rows
+    assert rows["aurora"]["kind"] == "scripted" and rows["aurora"]["loop_text"] == "slow drift"
+
+
+def test_patterns_json_without_effects_config_lists_only_scripted(tmp_path, store):
+    from casatron.lights import LightGroup
+    from casatron.web import patterns_json
+    p = tmp_path / "c.yaml"
+    p.write_text(LIGHTS_YAML)
+    g = LightGroup(load_config(p).light_groups[0], store)
+    assert {r["kind"] for r in patterns_json(g)} == {"scripted"}

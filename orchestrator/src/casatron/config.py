@@ -134,6 +134,14 @@ class LightGroupConfig:
     schedule: LightScheduleConfig
     remote_power: str = "binding"
     light_names: dict[str, str] = field(default_factory=dict, hash=False)
+    # Lights that show several colors at once (Hue gradient), and the Hue
+    # built-in effects each light really runs (Z2M lists every effect for
+    # every Hue light, so this is measured, not discovered).
+    gradient_lights: tuple[str, ...] = ()
+    effects: dict[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
+
+    def runs_effect(self, light: str, effect: str) -> bool:
+        return effect in self.effects.get(light, ())
 
     def display_name(self, light: str) -> str:
         if light in self.light_names:
@@ -311,6 +319,25 @@ def _light_groups(raw_groups: list, unit_ids: set[str]) -> list[LightGroupConfig
         for key in light_names:
             if key not in lights:
                 raise ConfigError(f"{ctx}: light_names has unknown light {key!r}")
+        gradient_lights = g.get("gradient_lights") or []
+        if not isinstance(gradient_lights, list):
+            raise ConfigError(f"{ctx}: gradient_lights must be a list of lights")
+        for key in gradient_lights:
+            if key not in lights:
+                raise ConfigError(f"{ctx}: gradient_lights has unknown light {key!r}")
+        effects = g.get("effects") or {}
+        if not isinstance(effects, dict):
+            raise ConfigError(f"{ctx}: effects must be a map of light -> [effect, ...]")
+        from casatron.patterns import HUE_EFFECTS  # late: patterns imports color, not config
+        for key, names in effects.items():
+            if key not in lights:
+                raise ConfigError(f"{ctx}: effects has unknown light {key!r}")
+            if not isinstance(names, list):
+                raise ConfigError(f"{ctx}: effects.{key} must be a list")
+            for e in names:
+                if e not in HUE_EFFECTS:
+                    raise ConfigError(f"{ctx}: effects.{key}: unknown effect {e!r} "
+                                      f"(known: {', '.join(HUE_EFFECTS)})")
         groups.append(LightGroupConfig(
             id=gid,
             name=g.get("name", gid),
@@ -321,6 +348,8 @@ def _light_groups(raw_groups: list, unit_ids: set[str]) -> list[LightGroupConfig
             schedule=validate_light_schedule(g.get("schedule") or {}, f"{ctx}.schedule"),
             remote_power=remote_power,
             light_names={str(k): str(v) for k, v in light_names.items()},
+            gradient_lights=tuple(gradient_lights),
+            effects={str(k): tuple(v) for k, v in effects.items()},
         ))
     return groups
 
