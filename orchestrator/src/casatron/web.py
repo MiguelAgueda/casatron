@@ -106,6 +106,23 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
     }
 
 
+def patterns_json(group: LightGroup) -> list[dict]:
+    """The group's pattern list. An effect no light in the group runs is left
+    out; one only some lights run says which ("Floor lamp only")."""
+    out = []
+    for p in patterns_mod.all_patterns():
+        loop_text = p.loop_text
+        if p.effect is not None:
+            runs = [n for n in group.cfg.lights if group.cfg.runs_effect(n, p.effect)]
+            if not runs:
+                continue
+            if len(runs) < len(group.cfg.lights):
+                loop_text = " and ".join(group.cfg.display_name(n) for n in runs) + " only"
+        out.append({"id": p.id, "name": p.name, "description": p.description,
+                    "loop_text": loop_text, "palette": p.palette, "kind": p.kind})
+    return out
+
+
 def light_group_json(group: LightGroup, now: datetime, tz: ZoneInfo,
                      location: Location) -> dict:
     """Serialize a light group's full UI-facing state to a plain dict."""
@@ -139,9 +156,7 @@ def light_group_json(group: LightGroup, now: datetime, tz: ZoneInfo,
     return {
         "lights": light_rows,
         "pattern": active,
-        "patterns": [{"id": p.id, "name": p.name, "description": p.description,
-                      "loop_text": p.loop_text, "palette": p.palette}
-                     for p in patterns_mod.all_patterns()],
+        "patterns": patterns_json(group),
         "remote_power": group.cfg.remote_power,
         "id": group.id,
         "name": group.name,

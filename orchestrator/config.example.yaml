@@ -47,6 +47,11 @@ light_groups:
       play_left: Play left
       play_right: Play right
       floor_lamp: Floor lamp
+    gradient_lights: [floor_lamp]                 # lights that show several colors at once (Hue gradient)
+    effects:                                      # Hue built-in effects each light really runs (measured)
+      play_left:  [candle, fireplace, colorloop]
+      play_right: [candle, fireplace, colorloop]
+      floor_lamp: [candle, fireplace, colorloop, sparkle, opal, glisten, underwater, cosmos, sunbeam, enchant]
     ladder:
       bright: { brightness_pct: 100, kelvin: 4000 }
       soft:   { brightness_pct: 25,  kelvin: 2200 }

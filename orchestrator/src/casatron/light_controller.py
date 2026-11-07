@@ -18,7 +18,11 @@ POWER_DEBOUNCE_S. Either way the mode goes manual (source "remote").
 
 A pattern (living room colors spec 5.2) is a kind of manual: while
 `LightGroup.pattern` is set, each tick publishes a frame every
-pattern.interval seconds to the lights that are on, one unicast each. Back to
+pattern.interval seconds to the lights that are on, one unicast each.
+Gradient lights get the frame's gradient, the others its color. An effect
+pattern (Hue effects spec 3.3) sends each light that is on its Hue effect
+once (or the fallback color, if config says the light cannot run it), and
+{"effect": "stop_hue_effect"} when it stops. Back to
 schedule, the Hue button, the evening turn-on, ladder presses, UI on/off and
 turning every light off all stop it. It runs while the schedule is paused or
 disabled. After a restart it resumes only if some light is known to be on.
@@ -51,7 +55,7 @@ from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
 from casatron import patterns
-from casatron.color import Color, color_payload
+from casatron.color import Color, color_payload, gradient_payload
 from casatron.config import LadderConfig, LightScheduleConfig, Location
 from casatron.evening import Evening, evening_for, target_at, turn_on_due
 from casatron.ladder import (
@@ -87,15 +91,22 @@ class ClockLike(Protocol):
 # (group, payload, lights): lights None means every light in the group.
 Publish = Callable[[LightGroup, dict, tuple[str, ...] | None], None]
 
+STOP_EFFECT_PAYLOAD = {"effect": "stop_hue_effect"}
 
-def _checked_frame(f: object) -> tuple[Color, float]:
-    """(color, brightness clamped to 1..100) of a pattern's frame; raises if bad."""
+
+def _checked_frame(f: object) -> tuple[Color, float, tuple[Color, ...]]:
+    """(color, brightness clamped to 1..100, gradient) of a frame; raises if bad."""
     if not isinstance(f, patterns.Frame) or not isinstance(f.color, Color):
         raise TypeError(f"pattern frame must be a Frame with a Color, got {f!r}")
     pct = float(f.brightness_pct)
     if not math.isfinite(pct):
         raise ValueError(f"pattern brightness must be finite, got {pct!r}")
-    return f.color, min(100.0, max(1.0, pct))
+    grad = tuple(f.gradient)
+    if grad and not (2 <= len(grad) <= patterns.GRADIENT_MAX
+                     and all(isinstance(c, Color) for c in grad)):
+        raise ValueError(f"pattern gradient must be 2..{patterns.GRADIENT_MAX} Colors, "
+                         f"got {f.gradient!r}")
+    return f.color, min(100.0, max(1.0, pct)), grad
 
 
 class LightController(threading.Thread):
@@ -130,6 +141,9 @@ class LightController(threading.Thread):
         # had their restart check (spec 5.4) since this controller started.
         self._last_frame: dict[str, datetime] = {}
         self._pattern_checked: set[str] = set()
+        # Effect patterns: lights already sent the effect (or its fallback)
+        # since it started; a light that comes on later gets it next tick.
+        self._effect_sent: dict[str, set[str]] = {}
         # remote_power: pi debounce: when each group's last power press was accepted.
         self._last_power: dict[str, datetime] = {}
         self._lock = threading.Lock()
@@ -260,8 +274,15 @@ class LightController(threading.Thread):
             pattern = patterns.get(pattern_id)
             if not g.cfg.lights:
                 raise ValueError(f"group {g.id} lists no lights; patterns need lights:")
+            if pattern.effect is not None and not any(
+                    g.cfg.runs_effect(n, pattern.effect) for n in g.cfg.lights):
+                raise ValueError(f"no light in {g.id} runs the Hue effect {pattern.effect!r}")
             self._enter_manual_locked(g, "pattern", now, keep_pattern=True)
             logger.info("%s: pattern %s started (was %s)", g.id, pattern.id, g.pattern)
+            if pattern.effect is None:
+                # Leaving an effect for frames: stop it explicitly first.
+                self._stop_effect_locked(g)
+            self._effect_sent[g.id] = set()
             g.set_runtime(pattern=pattern.id, pattern_started_at=now)
             self._pattern_checked.add(g.id)
             if not any(self._lights_on_locked(g).values()):
@@ -424,15 +445,25 @@ class LightController(threading.Thread):
             self._clear_pattern_locked(g, "every light off", "external")
             return
         self._last_frame[g.id] = now
+        if pattern.effect is not None:
+            self._effect_frame_locked(g, pattern, on, now)
+            return
         started = g.pattern_started_at or now
         t = (now - started).total_seconds()
         interval = pattern.interval
+        gradient_lights = set(g.cfg.gradient_lights)
+
+        def payload_for(light: str, i: int) -> dict:
+            color, pct, grad = _checked_frame(pattern.frame(t, i, len(on)))
+            if grad and light in gradient_lights:
+                return gradient_payload(grad, pct, interval)
+            return color_payload(color, pct, interval)
+
         # Patterns are owner-written code: build every payload before sending
         # any, and never let an error escape tick() (it would stop every
         # group's schedule).
         try:
-            payloads = [color_payload(*_checked_frame(pattern.frame(t, i, len(on))), interval)
-                        for i in range(len(on))]
+            payloads = [payload_for(light, i) for i, light in enumerate(on)]
         except Exception:
             logger.exception("%s: pattern %s frame failed", g.id, pattern.id)
             self._clear_pattern_locked(g, "frame error", "ui")
@@ -440,6 +471,45 @@ class LightController(threading.Thread):
         for light, payload in zip(on, payloads):
             self._publish_lights_locked(g, payload, (light,), now)
             g.color_names[light] = None
+
+    def _effect_frame_locked(self, g: LightGroup, pattern: patterns.Pattern,
+                             on: list[str], now: datetime) -> None:
+        """Start the effect on lights that are on and have not had it yet."""
+        sent = self._effect_sent.setdefault(g.id, set())
+        sent &= set(on)  # a light that went off gets it again when back on
+        for light in on:
+            if light in sent:
+                continue
+            if g.cfg.runs_effect(light, pattern.effect):
+                payload = {"state": "ON", "effect": pattern.effect}
+            else:
+                payload = color_payload(pattern.fallback, patterns.FALLBACK_BRIGHTNESS_PCT,
+                                        RESUME_TRANSITION_S)
+            self._publish_lights_locked(g, payload, (light,), now)
+            g.color_names[light] = None
+            sent.add(light)
+
+    def _stop_effect_locked(self, g: LightGroup) -> None:
+        """If an effect pattern plays, tell the lights running it to stop.
+
+        Sent raw (not via _publish_locked): it carries no on/off, so it must
+        not touch the per-light on/off bookkeeping. Lights that are off are
+        skipped; whatever is published next lands after it."""
+        sent = self._effect_sent.pop(g.id, set())
+        if g.pattern is None:
+            return
+        try:
+            effect = patterns.get(g.pattern).effect
+        except KeyError:
+            return
+        if effect is None:
+            return
+        on = self._lights_on_locked(g)
+        targets = tuple(n for n in g.cfg.lights
+                        if n in sent and on.get(n) and g.cfg.runs_effect(n, effect))
+        if targets:
+            logger.info("%s: stopping Hue effect %s on %s", g.id, effect, ", ".join(targets))
+            self._publish_fn(g, dict(STOP_EFFECT_PAYLOAD), targets)
 
     def _power_locked(self, g: LightGroup, now: datetime) -> None:
         """The remote's power button (spec 5.3)."""
@@ -517,6 +587,7 @@ class LightController(threading.Thread):
         if g.pattern is None:
             return {}
         logger.info("%s: pattern %s stopped (%s)", g.id, g.pattern, why)
+        self._stop_effect_locked(g)
         return {"pattern": None, "pattern_started_at": None}
 
     def _clear_pattern_locked(self, g: LightGroup, why: str,

@@ -546,7 +546,9 @@
   .prow { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 0; border: 0;
     border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
     -webkit-tap-highlight-color: transparent; }
-  .prow:first-child { border-top: 0; }
+  .prow:first-child, .plabel + .prow { border-top: 0; }
+  .plabel { font-size: 0.67rem; color: var(--faint); margin: 14px 0 2px; letter-spacing: .1em; text-transform: uppercase; }
+  .plabel:first-child { margin-top: 0; }
   .prow .nm { flex: 1; min-width: 0; }
   .prow .nm b { display: block; font-size: 0.87rem; font-weight: 600; }
   .prow .nm small { display: block; font-size: 0.77rem; color: var(--muted); }
@@ -1687,7 +1689,9 @@ function renderLightsPane(entry) {
   }
 }
 
-/* Patterns tab: one row per pattern; the playing one shows ■. */
+/* Patterns tab: Hue effects, then Casatron's own patterns, one row each
+   under a small heading; the playing one shows ■. */
+const PATTERN_KINDS = [["effect", "Hue effects"], ["scripted", "Casatron patterns"]];
 function renderPatternsPane(entry) {
   const root = entry.root, g = entry.g;
   if (!hasLights(g)) return;
@@ -1695,15 +1699,15 @@ function renderPatternsPane(entry) {
   const shape = JSON.stringify(P);
   if (box.dataset.shape !== shape) {
     box.dataset.shape = shape;
-    box.replaceChildren(...P.map((p) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.className = "prow"; b.dataset.pt = p.id;
-      b.innerHTML = `<span class="pv"><i></i><i></i><i></i></span><span class="nm"><b></b><small></small></span><span class="play"></span>`;
-      b.querySelector("b").textContent = p.name;
-      b.querySelector("small").textContent = `${p.description} · ${p.loop_text}`;
-      paintDots(b.querySelector(".pv"), p.palette);
-      return b;
-    }));
+    const rows = [];
+    for (const [kind, label] of PATTERN_KINDS) {
+      const these = P.filter((p) => (p.kind || "scripted") === kind);
+      if (!these.length) continue;
+      const h = document.createElement("div");
+      h.className = "plabel"; h.textContent = label;
+      rows.push(h, ...these.map(patternRow));
+    }
+    box.replaceChildren(...rows);
   }
   const playing = g.pattern ? g.pattern.id : null;
   box.querySelectorAll("[data-pt]").forEach((b) => {
@@ -1712,6 +1716,15 @@ function renderPatternsPane(entry) {
     b.querySelector(".play").textContent = on ? "■" : "▶";
     b.setAttribute("aria-label", `${b.querySelector("b").textContent}: ${on ? "stop" : "play"}`);
   });
+}
+function patternRow(p) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "prow"; b.dataset.pt = p.id;
+  b.innerHTML = `<span class="pv"><i></i><i></i><i></i></span><span class="nm"><b></b><small></small></span><span class="play"></span>`;
+  b.querySelector("b").textContent = p.name;
+  b.querySelector("small").textContent = `${p.description} · ${p.loop_text}`;
+  paintDots(b.querySelector(".pv"), p.palette);
+  return b;
 }
 
 function renderLightPanes(entry) {

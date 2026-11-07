@@ -71,10 +71,26 @@ Per-light control, colors and named patterns are overrides on the schedule;
 the Hue button returns to it. The web page uses `POST /api/lights/{id}/set`
 and `POST` / `DELETE` `/api/lights/{id}/pattern`.
 
-To add a pattern, write a frame function `(t, i, n) -> Frame` in
+Patterns come in two kinds (design:
+`docs/superpowers/specs/2026-11-07-hue-effects-and-synced-patterns-design.md`):
+
+- **Hue effects** (Fireplace, Candlelight, Color loop, Sparkle, …) run inside
+  the lights. Casatron sends each light `{"effect": …}` once and
+  `{"effect": "stop_hue_effect"}` when it stops. Which light runs which effect
+  is set in config (`effects:`), because Z2M lists every effect for every Hue
+  light; a light without the effect holds a steady matching color. The Play
+  bars run candle, fireplace and colorloop (firmware 1.93.7); the floor lamp
+  runs all ten (measured 2026-11-07).
+- **Casatron patterns** are frames from the Pi, at least 2 s apart, the same
+  on every light at once. Lights in `gradient_lights:` get the frame's
+  `gradient` (several colors along the lamp), the others its `color`.
+
+To add a scripted pattern, write a frame function `(t, i, n) -> Frame` in
 `orchestrator/src/casatron/patterns/builtin.py` (or a new module, imported at
 the bottom of `patterns/__init__.py`) and `register(Pattern(...))` it; ids must
-be unique. Frames go out at least 2 s apart.
+be unique. Give the Frame a `gradient` (2–9 colors, start to end) for gradient
+lights; `_spread` in `builtin.py` builds one from a color-along-the-lamp
+function. Ignore `i` to keep the lights in sync.
 
 The remote's power button: with `remote_power: binding` (the default) the
 remote's Zigbee binding toggles the group directly, and Casatron only goes
