@@ -62,15 +62,12 @@ page has a Timeline card for it. Setup, including the dongle, is in
 `docs/zigbee-setup.md`; the design is
 `docs/superpowers/specs/2026-11-05-ambient-lights-design.md`.
 
-Per-light control, colors and named patterns are overrides on top of the
-schedule; the Hue button returns the group to the schedule. Patterns live in
-`orchestrator/src/casatron/patterns/`: to add one, write a frame function and
-`register(Pattern(...))` it (see `builtin.py`; frames are at least
-`MIN_INTERVAL_S` = 2 s apart). The web page drives them with
-`POST /api/lights/{id}/set`, `POST /api/lights/{id}/pattern` and
-`DELETE /api/lights/{id}/pattern`. With `remote_power: pi` in the light
-group's config, the remote's power button needs the Pi, the broker and Z2M up;
-with `binding` (default) the remote toggles the group directly.
+Per-light control, colors and named patterns are overrides on the schedule;
+the Hue button returns to it. Patterns live in
+`orchestrator/src/casatron/patterns/` (frames at least 2 s apart). The web page
+uses `POST /api/lights/{id}/set` and `POST` / `DELETE`
+`/api/lights/{id}/pattern`. With `remote_power: pi`, the power button needs the
+Pi, broker and Z2M up.
 
 Z2M topics used (base `zigbee2mqtt`; shapes live in `casatron/mqtt.py`):
 

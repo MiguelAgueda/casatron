@@ -180,9 +180,13 @@ default. With `remote_power: pi`, Casatron handles the power button itself; see
    from group `living_room`. Keep the coordinator binding.
 3. Set `remote_power: pi` on the light group in `/etc/casatron/config.yaml`.
 4. Restart Casatron.
-5. Press power twice and check the log. Each press logs
-   `remote power: press at <t>, published at <t>`; the two times should stay
-   under 0.5 s apart.
+5. Press power twice, about a second apart, and check the log. Each accepted
+   press logs `remote power: press at <t>, published at <t>`. The gap between
+   the two times on one line should be under 0.5 s. "press at" is when
+   Casatron received the message, so it does not include the remote-to-Z2M
+   hop. A press within 0.5 s of the last accepted one is ignored and logs
+   `<group>: remote power: ignoring press at <t> (debounce, last <t>)`;
+   that is expected.
 
 Rollback: re-add the genOnOff binding to `living_room`, set
 `remote_power: binding`, restart.
