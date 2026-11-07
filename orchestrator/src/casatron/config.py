@@ -8,9 +8,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import time as dtime
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
+
+if TYPE_CHECKING:
+    from casatron.house import House
 
 VALID_SCHEDULE_MODES = {"cool", "heat"}
 VALID_COMMAND_MODES = {"off", "cool", "heat", "fan_only", "dry", "auto"}
@@ -136,6 +140,7 @@ class Config:
     log_file: str | None
     location: Location | None = None
     light_groups: list[LightGroupConfig] = field(default_factory=list)
+    house: House | None = None
 
 
 def parse_hhmm(raw: object, ctx: str) -> dtime:
@@ -326,6 +331,10 @@ def load_config(path: str | Path) -> Config:
     # Required once light groups exist; otherwise optional but validated if given.
     location = _location(raw.get("location")) if groups_raw or raw.get("location") else None
     light_groups = _light_groups(groups_raw, seen)
+    house = None
+    if raw.get("house") is not None:
+        from casatron.house import parse_house  # house.py imports ConfigError from here
+        house = parse_house(raw["house"], set(seen), {g.id: g.lights for g in light_groups})
     return Config(
         mqtt=MqttConfig(
             host=mq.get("host", "127.0.0.1"),
@@ -340,4 +349,5 @@ def load_config(path: str | Path) -> Config:
         log_file=raw.get("log_file"),
         location=location,
         light_groups=light_groups,
+        house=house,
     )
