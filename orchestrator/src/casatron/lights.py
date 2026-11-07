@@ -29,7 +29,7 @@ LADDER_KEYS = {
 SCHEDULE_KEYS = {"schedule.enabled", "schedule.on_offset_min", "schedule.end_time"}
 
 _RUNTIME_FIELDS = {"mode", "manual_since", "manual_source", "last_turn_on_day",
-                   "last_on", "last_position"}
+                   "last_on", "last_position", "pattern", "pattern_started_at"}
 
 
 def _flatten(d: dict, prefix: str) -> dict:
@@ -52,6 +52,8 @@ class LightGroup:
         self.reported_brightness: int | None = None
         self.reported_color_temp: int | None = None
         self.device_online: dict[str, bool | None] = {n: None for n in cfg.lights}
+        self.light_state: dict[str, dict] = {n: {} for n in cfg.lights}
+        self.color_names: dict[str, str | None] = {n: None for n in cfg.lights}
         self.remote_online: bool | None = None
         self.remote_battery: int | None = None
 
@@ -174,6 +176,15 @@ class LightGroup:
     @property
     def last_position(self) -> float:
         return float(self._rt().get("last_position", 1.0))
+
+    @property
+    def pattern(self) -> str | None:
+        return self._rt().get("pattern")
+
+    @property
+    def pattern_started_at(self) -> datetime | None:
+        v = self._rt().get("pattern_started_at")
+        return datetime.fromisoformat(v) if v else None
 
     def set_runtime(self, **fields) -> None:
         unknown = set(fields) - _RUNTIME_FIELDS

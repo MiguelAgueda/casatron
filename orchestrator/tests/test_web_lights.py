@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
+from casatron.color import Color
 from casatron.config import load_config
 from casatron.evening import evening_for
 from casatron.lights import LightRegistry
@@ -33,7 +34,8 @@ LA = ZoneInfo("America/Los_Angeles")
 GID = "living-room"
 GROUP_KEYS = {"id", "name", "on", "brightness_pct", "kelvin", "position", "step", "mode",
               "manual_since", "manual_source", "target", "tonight", "ladder", "schedule",
-              "suspend_until", "devices", "remote"}
+              "suspend_until", "devices", "remote", "lights", "pattern", "patterns",
+              "remote_power"}
 
 
 class StubVerifier:
@@ -53,6 +55,17 @@ class StubLights:
 
     def reapply(self, group_id, now):
         self.calls.append(("reapply", group_id))
+
+    def set_lights(self, group_id, now, **kw):
+        self.calls.append(("set_lights", group_id, kw))
+
+    def start_pattern(self, group_id, pattern_id, now):
+        from casatron import patterns
+        patterns.get(pattern_id)
+        self.calls.append(("start_pattern", group_id, pattern_id))
+
+    def stop_pattern(self, group_id, now):
+        self.calls.append(("stop_pattern", group_id))
 
 
 @pytest.fixture
@@ -252,3 +265,87 @@ def test_one_bad_light_group_does_not_break_state(tmp_path, store, lclock, caplo
     assert [g["id"] for g in data["light_groups"]] == ["living-room"]
     assert any("den" in rec.getMessage() for rec in caplog.records
                if rec.levelname == "ERROR")
+
+
+def test_state_has_per_light_fields(client, lreg):
+    g = lreg.get(GID)
+    g.light_state["floor_lamp"] = {"state": "ON", "brightness": 254,
+                                   "color_mode": "color_temp", "color_temp": 250}
+    g.color_names["floor_lamp"] = "Warm"
+    gj = client.get("/api/state").json()["light_groups"][0]
+    assert gj["pattern"] is None and gj["remote_power"] == "binding"
+    assert [l["name"] for l in gj["lights"]] == ["play_left", "play_right", "floor_lamp"]
+    assert set(gj["lights"][0]) == {"name", "display_name", "online", "on",
+                                    "brightness_pct", "hex", "kelvin", "color_name"}
+    assert gj["lights"][0]["on"] is None
+    fl = gj["lights"][2]
+    assert fl["on"] is True and fl["color_name"] == "Warm" and fl["kelvin"] == 4000
+    assert fl["display_name"] == "Floor lamp"
+    assert gj["patterns"] and set(gj["patterns"][0]) == {
+        "id", "name", "description", "loop_text", "palette"}
+    g.set_runtime(pattern="aurora")
+    gj = client.get("/api/state").json()["light_groups"][0]
+    assert gj["pattern"]["id"] == "aurora" and gj["pattern"]["name"]
+
+
+def test_set_color_one_light(client, stub):
+    r = client.post(f"/api/lights/{GID}/set", json={
+        "lights": ["floor_lamp"], "color": {"hex": "#e040fb", "name": "Magenta"}})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert stub.calls == [("set_lights", GID, {
+        "lights": ("floor_lamp",), "state": None, "color": Color(rgb=(224, 64, 251)),
+        "brightness_pct": None, "color_name": "Magenta"})]
+
+
+def test_set_kelvin_all(client, stub):
+    r = client.post(f"/api/lights/{GID}/set",
+                    json={"color": {"kelvin": 2700}, "brightness_pct": 40})
+    assert r.status_code == 200
+    (_, _, kw), = stub.calls
+    assert kw["lights"] is None and kw["color"] == Color(kelvin=2700)
+    assert kw["brightness_pct"] == 40 and kw["color_name"] is None
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"color": {"hex": "e040fb"}}, {"color": {"kelvin": "2700"}}, {"brightness_pct": 0},
+    {"brightness_pct": 101}, {"lights": [], "state": "on"}, {"lights": ["desk"], "state": "on"},
+    {"state": "off", "color": {"hex": "#ffffff"}}, {"state": "dim"},
+    {"color": {"hex": "#ffffff", "kelvin": 2700}},
+    {"color": {"hex": "#ffffff", "name": "x" * 25}}, {"color": {"hex": "#ffffff", "name": 3}},
+    {"color": {"kelvin": 0}}, {"color": {"kelvin": -5}}, {"color": {"kelvin": 20000}},
+    {"color": {"hex": "#ffffff", "name": ""}},
+    {"bogus": 1, "state": "on"}, [1], {"brightness_pct": True},
+])
+def test_set_rejects(client, stub, body):
+    r = client.post(f"/api/lights/{GID}/set", json=body)
+    assert r.status_code == 422 and r.json()["detail"]
+    assert stub.calls == []
+
+
+def test_pattern_start_stop(client, stub):
+    assert client.post(f"/api/lights/{GID}/pattern", json={"id": "aurora"}).status_code == 200
+    assert client.delete(f"/api/lights/{GID}/pattern").json() == {"ok": True}
+    assert stub.calls == [("start_pattern", GID, "aurora"), ("stop_pattern", GID)]
+    stub.calls.clear()
+    for body in ({"id": "nope"}, {}, {"id": 3}):
+        assert client.post(f"/api/lights/{GID}/pattern", json=body).status_code == 422
+    assert stub.calls == []
+
+
+def test_pattern_rejected_for_group_without_lights(tmp_path, store, stub, lclock):
+    """No lights: list means no per-light unicasts, so a pattern cannot run."""
+    p = tmp_path / "nolights.yaml"
+    p.write_text(LIGHTS_YAML.replace("    lights: [play_left, play_right, floor_lamp]\n", ""))
+    cfg = load_config(p)
+    assert cfg.light_groups[0].lights == ()
+    c = TestClient(create_app(cfg, Registry(cfg, store), StubVerifier(), None, lclock,
+                              light_registry=LightRegistry(cfg, store), lights=stub))
+    r = c.post(f"/api/lights/{GID}/pattern", json={"id": "aurora"})
+    assert r.status_code == 422 and "lights" in r.json()["detail"]
+    assert stub.calls == []
+
+
+def test_unknown_group_404_set_and_pattern(client):
+    assert client.post("/api/lights/nope/set", json={"state": "on"}).status_code == 404
+    assert client.post("/api/lights/nope/pattern", json={"id": "aurora"}).status_code == 404
+    assert client.delete("/api/lights/nope/pattern").status_code == 404

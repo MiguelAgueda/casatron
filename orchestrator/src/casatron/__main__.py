@@ -26,8 +26,8 @@ from casatron.mqtt import (
     bind_light_groups,
     bind_units,
     climate_set_topic,
+    publish_light_command,
     request_light_group_states,
-    z2m_set_topic,
 )
 from casatron.registry import Registry, Unit
 from casatron.scheduler import Scheduler
@@ -80,8 +80,8 @@ def main() -> None:
     if cfg.light_groups:
         light_registry = LightRegistry(cfg, store)
 
-        def publish_light(group: LightGroup, payload: dict) -> None:
-            client.publish_json(z2m_set_topic(group.cfg.z2m_group), payload)
+        def publish_light(group: LightGroup, payload: dict, lights=None) -> None:
+            publish_light_command(client, group.cfg, payload, lights)
 
         light_controller = LightController(
             light_registry, publish_light, clock, cfg.timezone, cfg.location

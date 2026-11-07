@@ -1,17 +1,26 @@
 /* The dollhouse: draws the house layout (GET /api/house) plus a per-room
    status object into an inline SVG. Pure drawing: no fetches, no commands.
 
-   CasatronHouse.render(svg, layout, rooms, onTap, opts) -> { anchor(roomId), roomAt(x, y) }
+   CasatronHouse.render(svg, layout, rooms, onTap, opts)
+     -> { anchor(roomId), roomAt(x, y), fixtureAt(x, y) -> {roomId, name} | null, recolor(rooms) }
+     onTap(roomId, fixtureName | null)
      opts: { selected: roomId to light up, onPress(roomId|null) while a finger is down }
    Taps are resolved geometrically on the persistent <svg> (pointerdown/up), so
    a redraw between press and release never swallows a tap, and a tap anywhere
-   in a room's box (floor or walls) counts. The topmost floor wins.
+   in a room's box (floor or walls) counts. The topmost floor wins. A tap on a
+   label opens its room; otherwise a tap within 16 screen px of a fixture's dot
+   is a fixture tap.
      rooms: { [roomId]: RoomStatus }
      RoomStatus = { title, lines: [{text, rgb|null}], paused, offline,
                     ac: {state: "on"|"off"|"offline", rgb} | null,
                     lights: {on, kelvin, brightness_pct,
-                             fixtures: {[name]: "on"|"off"|"offline"}} | null }
+                             fixtures: {[name]: {state: "on"|"off"|"offline",
+                                                 rgb: [r,g,b] | null, brightness_pct: number | null}}} | null }
+   A fixture without rgb or brightness_pct uses the group's kelvin and brightness.
    A room with no status gets no label and its devices are drawn off.
+   recolor(rooms) repaints fixture, wash and label colors in place with a 1 s
+   fade; it is only valid when CasatronHouse.shape(rooms) is unchanged since
+   the render (otherwise render again).
 
    Geometry and colors follow the approved mockup
    (docs/superpowers/specs/2026-11-06-dollhouse-ui/dollhouse-mockup.html). */
@@ -43,6 +52,33 @@
   const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
   const WARM = [255, 194, 122];
   const reducedMotion = () => window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* one fixture's look: state, color (its own, else the group's white) and strength 0..1 */
+  function look(L, name) {
+    const fx = L && L.fixtures ? L.fixtures[name] : null;
+    const state = !L ? "off" : fx ? fx.state : L.on ? "on" : "off";
+    const pct = fx && fx.brightness_pct != null ? fx.brightness_pct : L && L.brightness_pct != null ? L.brightness_pct : 60;
+    return { state, rgb: (fx && fx.rgb) || kColor((L && L.kelvin) || 2700), b: Math.max(0, Math.min(1, pct / 100)) };
+  }
+  const poolFill = (lk) => rgba(lk.rgb, 0.18 + 0.30 * lk.b);
+  const dotFill = (lk) => (lk.state === "on" ? rgba(mix(lk.rgb, [255, 255, 255], 0.35 + 0.3 * (1 - lk.b)), 1) : OFF);
+  /* the room wash: the average of the fixtures that are on (null: none is) */
+  function washRgb(d, L) {
+    const names = Object.keys(d.fixtures || {});
+    if (!names.length) return kColor(L.kelvin || 2700);
+    const on = names.map((n) => look(L, n)).filter((lk) => lk.state === "on");
+    return on.length ? [0, 1, 2].map((j) => Math.round(on.reduce((s, lk) => s + lk.rgb[j], 0) / on.length)) : null;
+  }
+  /* rooms minus what recolor() repaints in place: fixture colors and brightness, line colors */
+  function shape(rooms) {
+    const out = {};
+    for (const id of Object.keys(rooms || {})) {
+      const s = rooms[id], L = s && s.lights;
+      out[id] = s && { ...s, lines: (s.lines || []).map((ln) => ({ text: ln.text, rgb: !!ln.rgb })),
+        lights: L && { on: L.on, fixtures: Object.fromEntries(Object.entries(L.fixtures || {}).map(([n, f]) => [n, f.state])) } };
+    }
+    return out;
+  }
 
   let bb;
   const P = (x, y, z) => {
@@ -234,7 +270,7 @@
 
   /* --- floors -------------------------------------------------------------- */
 
-  function drawFloor(g, defs, M, f, rooms, cover, selected, hits) {
+  function drawFloor(g, defs, M, f, rooms, cover, selected, hits, fixHits, paints) {
     const z = f.z;
     el("polygon", { points: pts([W(f, f.w, 0, z), W(f, f.w, f.h, z), W(f, f.w, f.h, z - SLAB), W(f, f.w, 0, z - SLAB)]), fill: "#1c232c" }, g);
     el("polygon", { points: pts([W(f, 0, f.h, z), W(f, f.w, f.h, z), W(f, f.w, f.h, z - SLAB), W(f, 0, f.h, z - SLAB)]), fill: "#161b22" }, g);
@@ -251,13 +287,17 @@
       const s = st(r.id), planned = M.plannedOnly.has(r.id);
       const ac = devs.find((d) => d.room === r.id && acOn(d)), li = devs.find((d) => d.room === r.id && lightsOn(d));
       let fill = planned ? "#161b22" : "#1a2028";
-      const glow = ac ? s.ac.rgb : li ? kColor(s.lights.kelvin || 2700) : null;
+      const glow = ac ? s.ac.rgb : li ? washRgb(li, s.lights) : null;
       if (glow) {
         const gid = "wash-" + safeId(r.id);
         const gr = el("radialGradient", { id: gid, cx: "50%", cy: "50%", r: "60%" }, defs);
-        el("stop", { offset: "0", "stop-color": rgba(glow, ac ? 0.34 : 0.30) }, gr);
-        el("stop", { offset: "1", "stop-color": rgba(glow, 0.07) }, gr);
+        const s0 = el("stop", { offset: "0", "stop-color": rgba(glow, ac ? 0.34 : 0.30), class: "fade" }, gr);
+        const s1 = el("stop", { offset: "1", "stop-color": rgba(glow, 0.07), class: "fade" }, gr);
         fill = `url(#${gid})`;
+        if (!ac) paints.push((rs) => {
+          const w = washRgb(li, rs[r.id].lights);
+          s0.setAttribute("stop-color", rgba(w, 0.30)); s1.setAttribute("stop-color", rgba(w, 0.07));
+        });
       }
       el("polygon", { points: pts(quad(f, r, z)), fill, stroke: planned ? "#3a4350" : "none", "stroke-dasharray": "4 4", "stroke-width": 1, class: "floor", "data-room": r.id }, g);
       const c = W(f, r.x + r.w / 2, r.y + r.h / 2, z);
@@ -280,14 +320,14 @@
         drawWaves(g, defs, f, r, d, s.ac.rgb);
       }
       if (lightsOn(d)) {
-        const pg = planeG(g, defs, f, r, 0), L = s.lights;
-        const col = kColor(L.kelvin || 2700), op = 0.18 + 0.30 * ((L.brightness_pct == null ? 60 : L.brightness_pct) / 100);
+        const pg = planeG(g, defs, f, r, 0);
         const fx = Object.entries(d.fixtures || {});
-        const spots = fx.length ? fx.filter(([n]) => ((L.fixtures || {})[n] || "on") === "on").map(([, p]) => p) : [[r.x + r.w / 2, r.y + r.h / 2]];
-        for (const [x, y] of spots) {
+        const spots = fx.length ? fx.filter(([n]) => look(s.lights, n).state === "on") : [[null, [r.x + r.w / 2, r.y + r.h / 2]]];
+        for (const [name, [x, y]] of spots) {
           const corner = Math.min(x - r.x, r.x + r.w - x) < 1 && Math.min(y - r.y, r.y + r.h - y) < 1;
           const rad = corner ? 3.4 : 2.8;
-          el("ellipse", { cx: x, cy: y, rx: rad, ry: rad, fill: rgba(col, op), filter: "url(#softp)" }, pg);
+          const e = el("ellipse", { cx: x, cy: y, rx: rad, ry: rad, fill: poolFill(look(s.lights, name)), filter: "url(#softp)", class: "fade" }, pg);
+          paints.push((rs) => e.setAttribute("fill", poolFill(look(rs[d.room].lights, name))));
         }
       }
     }
@@ -332,13 +372,17 @@
         drawAC(g, defs, f, r, d, mode, s && s.ac ? s.ac.rgb : MODE_RGB.cool);
       } else if (!d.planned) {
         const L = s && s.lights, hg = hullG(g, defs, f, r, WALL_IN);
-        const col = kColor((L && L.kelvin) || 2700);
         for (const [name, [x0, y0]] of Object.entries(d.fixtures || {})) {
-          const state = L ? ((L.fixtures || {})[name] || (L.on ? "on" : "off")) : "off";
+          const lk = look(L, name), on = lk.state === "on";
           const [x, y] = W(f, x0, y0, z + 0.25);
-          if (state === "on") el("circle", { cx: x, cy: y, r: 10, fill: rgba(col, 0.85), filter: "url(#glow)" }, hg);
-          el("circle", { cx: x, cy: y, r: 4.5, fill: state === "on" ? "#fff1dc" : OFF, stroke: state === "on" ? "none" : "#0e1116", "stroke-width": 1 }, g);
-          if (state === "offline") warnMark(g, x + 7, y - 7);
+          if (on) {
+            const e = el("circle", { cx: x, cy: y, r: 10, fill: rgba(lk.rgb, 0.85), filter: "url(#glow)", class: "fade" }, hg);
+            paints.push((rs) => e.setAttribute("fill", rgba(look(rs[d.room].lights, name).rgb, 0.85)));
+          }
+          const dot = el("circle", { cx: x, cy: y, r: 4.5, fill: dotFill(lk), stroke: on ? "none" : "#0e1116", "stroke-width": 1, class: "fade" }, g);
+          if (L) paints.push((rs) => dot.setAttribute("fill", dotFill(look(rs[d.room].lights, name))));
+          if (lk.state === "offline") warnMark(g, x + 7, y - 7);
+          if (s) fixHits.push({ roomId: d.room, name, at: [x, y] });
         }
       }
     }
@@ -358,23 +402,33 @@
     while (s.length > 1 && t.getComputedTextLength() > maxW) { s = s.slice(0, -1); t.textContent = s.trimEnd() + "…"; }
   }
 
-  function drawLabel(g, M, id, s, minX, maxX, anchors) {
+  const accentOf = (lines) => { const ln = lines.find((x) => x.rgb); return ln ? ln.rgb : null; };
+  const lineFill = (ln) => (ln.rgb ? rgba(ln.rgb, 1) : "#8792a0");
+
+  function drawLabel(g, M, id, s, minX, maxX, anchors, paints) {
     const { f, r } = M.roomIndex[id];
     const [ax, ay] = r.label_at || [r.x + r.w / 2, r.y + r.h / 2];
     const [fx, fy] = W(f, ax, ay, f.z);
     const lines = (s.lines || []).slice(0, 2).map((ln) => ({ text: ln.text, rgb: ln.rgb }));
-    const accent = lines.find((ln) => ln.rgb) ? lines.find((ln) => ln.rgb).rgb : null;
+    const accent = accentOf(lines);
     const hgt = 26 + 18 * lines.length, y = fy - 50, top = y - 25;
-    el("line", { x1: fx, y1: fy - 4, x2: fx, y2: top + hgt, stroke: accent ? rgba(accent, 0.6) : "#3a4350", "stroke-width": 1.2, "stroke-dasharray": "2 3" }, g);
-    const dot = el("circle", { cx: fx, cy: fy, r: 4, fill: accent ? rgba(accent, 1) : "#3a4350", "data-room": id }, g);
-    const box = el("rect", { y: top, height: hgt, rx: 15, fill: "rgba(20,25,32,.94)", stroke: accent ? rgba(accent, 0.55) : "#2f3742", "stroke-width": 1.2, class: "hit", "data-room": id }, g);
+    const lead = el("line", { x1: fx, y1: fy - 4, x2: fx, y2: top + hgt, stroke: accent ? rgba(accent, 0.6) : "#3a4350", "stroke-width": 1.2, "stroke-dasharray": "2 3", class: "fade" }, g);
+    const dot = el("circle", { cx: fx, cy: fy, r: 4, fill: accent ? rgba(accent, 1) : "#3a4350", "data-room": id, class: "fade" }, g);
+    const box = el("rect", { y: top, height: hgt, rx: 15, fill: "rgba(20,25,32,.94)", stroke: accent ? rgba(accent, 0.55) : "#2f3742", "stroke-width": 1.2, class: "hit fade", "data-room": id }, g);
     const maxW = Math.max(80, maxX - minX), texts = [];
     const t1 = el("text", { x: fx, y: top + 18, "text-anchor": "middle", "font-size": 15, "font-weight": 650, fill: "#e9edf2", "pointer-events": "none" }, g);
     t1.textContent = s.title; texts.push(t1);
-    lines.forEach((ln, i) => {
+    const lineEls = lines.map((ln, i) => {
       const t = el("text", { x: fx, y: top + 36 + 18 * i, "text-anchor": "middle", "font-size": 12.5, "font-weight": 550,
-        fill: ln.rgb ? rgba(ln.rgb, 1) : "#8792a0", "pointer-events": "none" }, g);
+        fill: lineFill(ln), "pointer-events": "none", class: "fade" }, g);
       t.textContent = ln.text; texts.push(t);
+      return t;
+    });
+    paints.push((rs) => {   /* shape() pins which lines have a color, so only the colors move */
+      const ls = (rs[id].lines || []).slice(0, 2), a = accentOf(ls);
+      if (!a) return;
+      lead.setAttribute("stroke", rgba(a, 0.6)); dot.setAttribute("fill", rgba(a, 1)); box.setAttribute("stroke", rgba(a, 0.55));
+      ls.forEach((ln, i) => lineEls[i] && lineEls[i].setAttribute("fill", lineFill(ln)));
     });
     texts.forEach((t) => fitText(t, maxW - 26));
     const w = Math.min(maxW, Math.max(...texts.map((t) => t.getComputedTextLength())) + 26);
@@ -419,13 +473,39 @@
     return null;
   }
 
+  /* fixture dot within 16 screen px of a point, floors from the top down;
+     a point over an upper floor never reaches a fixture below it */
+  function fixtureAt(svg, x, y) {
+    const h = svg.__house, m = svg.getScreenCTM(), p = toUser(svg, x, y);
+    if (!h || !m || !p) return null;
+    for (const fl of h.floors) {
+      let best = null, bestD = 16;
+      for (const fx of fl.fixtures) {
+        const s = new DOMPoint(fx.at[0], fx.at[1]).matrixTransform(m), d = Math.hypot(s.x - x, s.y - y);
+        if (d <= bestD) { best = fx; bestD = d; }
+      }
+      if (best) return { roomId: best.roomId, name: best.name };
+      if (inside(p, fl.footprint)) return null;
+    }
+    return null;
+  }
+
+  /* what a tap hits: a label opens its room, then a fixture dot, then the room */
+  function tapAt(svg, x, y, target) {
+    if (target && target.closest && target.closest(".labels [data-room]")) return { roomId: roomAt(svg, x, y, target), name: null };
+    const fx = fixtureAt(svg, x, y);
+    if (fx) return fx;
+    const id = roomAt(svg, x, y, null);
+    return id ? { roomId: id, name: null } : null;
+  }
+
   function bind(svg) {
     if (svg.__houseBound) return;
     svg.__houseBound = true;
     let down = null;
     svg.addEventListener("pointerdown", (e) => {
       if (e.button > 0) return;
-      const id = roomAt(svg, e.clientX, e.clientY, e.target);
+      const hit = tapAt(svg, e.clientX, e.clientY, e.target), id = hit && hit.roomId;
       down = { x: e.clientX, y: e.clientY, id: e.pointerId };
       /* Touch input is captured by the shape under the finger, and the press
          redraw removes that shape; capture on the persistent svg instead so
@@ -438,9 +518,9 @@
       const d = down;
       down = null;
       const still = Math.hypot(e.clientX - d.x, e.clientY - d.y) < 12;
-      const id = tap && still ? roomAt(svg, e.clientX, e.clientY, e.target) : null;
+      const hit = tap && still ? tapAt(svg, e.clientX, e.clientY, e.target) : null;
       if (svg.__house.onPress) svg.__house.onPress(null);
-      if (id) svg.__house.onTap(id);
+      if (hit) svg.__house.onTap(hit.roomId, hit.name);
     };
     svg.addEventListener("pointerup", (e) => finish(e, true));
     svg.addEventListener("pointercancel", (e) => finish(e, false));
@@ -455,7 +535,13 @@
     svg.replaceChildren();
     const anchors = {};
     const M = model(layout || {});
-    if (!M.floors.length) { svg.removeAttribute("viewBox"); return { anchor: () => null, roomAt: () => null }; }
+    if (!M.floors.length) {
+      svg.removeAttribute("viewBox");
+      return { anchor: () => null, roomAt: () => null, fixtureAt: () => null, recolor: () => {} };
+    }
+    const paints = [];
+    el("style", {}, svg).textContent = ".fade{transition:fill 1s ease,stroke 1s ease,stop-color 1s ease}"
+      + "@media (prefers-reduced-motion:reduce){.fade{transition:none}}";
     const defs = el("defs", {}, svg);
     el("feGaussianBlur", { stdDeviation: 0.75 }, el("filter", { id: "softp", x: "-60%", y: "-60%", width: "220%", height: "220%" }, defs));
     el("feGaussianBlur", { stdDeviation: 5 }, el("filter", { id: "glow", x: "-200%", y: "-200%", width: "500%", height: "500%" }, defs));
@@ -466,9 +552,9 @@
     M.floors.forEach((f, i) => {
       const above = M.floors.slice(i + 1);
       const cover = above.length ? hull(above.flatMap(box)) : null;
-      const hits = [];
-      drawFloor(el("g", { "data-floor": f.id }, svg), defs, M, f, rooms, cover, opts.selected, hits);
-      hitFloors.unshift({ footprint: hull(box(f)), rooms: hits });   /* top floor first */
+      const hits = [], fixtures = [];
+      drawFloor(el("g", { "data-floor": f.id }, svg), defs, M, f, rooms, cover, opts.selected, hits, fixtures, paints);
+      hitFloors.unshift({ footprint: hull(box(f)), rooms: hits, fixtures });   /* top floor first */
       const next = M.floors[i + 1];
       if (next) {   /* the next floor's shadow falls on this one */
         const sh = [W(next, 0.4, 0.6, f.z), W(next, next.w + 0.3, 0.6, f.z), W(next, next.w + 0.3, next.h + 0.4, f.z), W(next, 0.4, next.h + 0.4, f.z)];
@@ -481,13 +567,15 @@
     const minX = bb[0] + 8, maxX = bb[2] - 8;
     for (const id of Object.keys(rooms)) {
       if (!M.roomIndex[id] || !rooms[id]) continue;
-      minTop = Math.min(minTop, drawLabel(lab, M, id, rooms[id], minX, maxX, anchors));
+      minTop = Math.min(minTop, drawLabel(lab, M, id, rooms[id], minX, maxX, anchors, paints));
     }
     /* tight fit: labels are already in minTop, so no extra headroom above the house */
     const pad = 12, x0 = bb[0] - pad, y0 = Math.min(bb[1], minTop) - pad;
     svg.setAttribute("viewBox", `${x0.toFixed(0)} ${y0.toFixed(0)} ${(bb[2] + pad - x0).toFixed(0)} ${(bb[3] + pad - y0).toFixed(0)}`);
     return {
       roomAt: (x, y) => roomAt(svg, x, y, null),
+      fixtureAt: (x, y) => fixtureAt(svg, x, y),
+      recolor(rs) { for (const p of paints) p(rs || {}); },
       anchor(id) {
         const a = anchors[id];
         return a ? { box: a.box.getBoundingClientRect(), dot: a.dot.getBoundingClientRect() } : null;
@@ -495,5 +583,5 @@
     };
   }
 
-  window.CasatronHouse = { render, MODE_RGB, kColor };
+  window.CasatronHouse = { render, shape, MODE_RGB, kColor };
 })();

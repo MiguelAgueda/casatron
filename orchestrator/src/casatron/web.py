@@ -45,6 +45,8 @@ from casatron.config import (
 )
 from casatron.evening import evening_for, target_at
 from casatron.ladder import brightness_pct_of, kelvin_of, nearest_step
+from casatron import patterns as patterns_mod
+from casatron.color import Color, display_of
 from casatron.lights import LightGroup, LightRegistry
 from casatron.registry import Registry, Unit
 
@@ -113,7 +115,34 @@ def light_group_json(group: LightGroup, now: datetime, tz: ZoneInfo,
     target = target_at(ev, now)
     suspend_until = group.suspension(now)
     bri, ct = group.reported_brightness, group.reported_color_temp
+    light_rows = []
+    for n in group.cfg.lights:
+        st = group.light_state.get(n) or {}
+        hex_, kelvin = display_of(st)
+        raw_bri = st.get("brightness")
+        light_rows.append({
+            "name": n,
+            "display_name": group.cfg.display_name(n),
+            "online": group.device_online.get(n),
+            "on": {"ON": True, "OFF": False}.get(st.get("state")),
+            "brightness_pct": brightness_pct_of(raw_bri) if raw_bri is not None else None,
+            "hex": hex_,
+            "kelvin": kelvin,
+            "color_name": group.color_names.get(n),
+        })
+    active = None
+    if group.pattern is not None:
+        try:
+            active = {"id": group.pattern, "name": patterns_mod.get(group.pattern).name}
+        except KeyError:
+            active = {"id": group.pattern, "name": group.pattern}
     return {
+        "lights": light_rows,
+        "pattern": active,
+        "patterns": [{"id": p.id, "name": p.name, "description": p.description,
+                      "loop_text": p.loop_text, "palette": p.palette}
+                     for p in patterns_mod.all_patterns()],
+        "remote_power": group.cfg.remote_power,
         "id": group.id,
         "name": group.name,
         "on": group.reported_on,
@@ -446,6 +475,99 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             lights.command(group_id, clock.now(), **{key: val})
         except ValueError as exc:
             return _error(422, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/lights/{group_id}/set")
+    async def api_light_set(group_id: str, request: Request) -> dict:
+        g = _group_or_404(group_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _error(422, "set body must be an object")
+        extra = set(body) - {"lights", "state", "color", "brightness_pct"}
+        if extra:
+            return _error(422, f"unknown fields {sorted(extra)}")
+        names = None
+        if "lights" in body:
+            names = body["lights"]
+            if (not isinstance(names, list) or not names
+                    or not all(isinstance(n, str) for n in names)):
+                return _error(422, "lights must be a non-empty list of names")
+            unknown = [n for n in names if n not in g.cfg.lights]
+            if unknown:
+                return _error(422, f"unknown lights {unknown}")
+            names = tuple(names)
+        state = body.get("state")
+        if "state" in body and state not in ("on", "off"):
+            return _error(422, "state must be 'on' or 'off'")
+        bri = body.get("brightness_pct")
+        if "brightness_pct" in body and (not _is_int(bri) or not 1 <= bri <= 100):
+            return _error(422, "brightness_pct must be an integer from 1 to 100")
+        color = None
+        color_name = None
+        if "color" in body:
+            c = body["color"]
+            if not isinstance(c, dict):
+                return _error(422, "color must be an object")
+            if set(c) - {"hex", "kelvin", "name"}:
+                return _error(422, "color accepts only hex, kelvin and name")
+            if ("hex" in c) == ("kelvin" in c):
+                return _error(422, "color needs exactly one of hex or kelvin")
+            if "name" in c:
+                color_name = c["name"]
+                if not isinstance(color_name, str) or not 1 <= len(color_name) <= 24:
+                    return _error(422, "color name must be a string of 1 to 24 characters")
+            if "hex" in c:
+                if not isinstance(c["hex"], str):
+                    return _error(422, "hex must be a string like #rrggbb")
+                try:
+                    color = Color.from_hex(c["hex"])
+                except ValueError as exc:
+                    return _error(422, str(exc))
+            else:
+                if not _is_int(c["kelvin"]) or not 1000 <= c["kelvin"] <= 10000:
+                    return _error(422, "kelvin must be an integer from 1000 to 10000")
+                try:
+                    color = Color(kelvin=c["kelvin"])
+                except ValueError as exc:
+                    return _error(422, str(exc))
+        if state is None and color is None and bri is None:
+            return _error(422, "one of state, color, brightness_pct is required")
+        if state == "off" and (color is not None or bri is not None):
+            return _error(422, "state off cannot be combined with color or brightness_pct")
+        logger.info("light set group=%s lights=%s state=%s color=%s brightness_pct=%s",
+                    group_id, names, state, color, bri)
+        try:
+            lights.set_lights(group_id, clock.now(), lights=names, state=state,
+                              color=color, brightness_pct=bri, color_name=color_name)
+        except (ValueError, KeyError) as exc:
+            return _error(422, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/lights/{group_id}/pattern")
+    async def api_light_pattern_start(group_id: str, request: Request) -> dict:
+        group = _group_or_404(group_id)
+        body = await request.json()
+        pid = body.get("id") if isinstance(body, dict) else None
+        if not isinstance(pid, str):
+            return _error(422, "pattern body must be {\"id\": <pattern id>}")
+        try:
+            patterns_mod.get(pid)
+        except KeyError:
+            return _error(422, f"unknown pattern {pid!r}")
+        if not group.cfg.lights:
+            return _error(422, f"group {group_id} lists no lights; patterns need lights:")
+        logger.info("light pattern start group=%s id=%s", group_id, pid)
+        try:
+            lights.start_pattern(group_id, pid, clock.now())
+        except (ValueError, KeyError) as exc:
+            return _error(422, str(exc))
+        return {"ok": True}
+
+    @app.delete("/api/lights/{group_id}/pattern")
+    async def api_light_pattern_stop(group_id: str) -> dict:
+        _group_or_404(group_id)
+        logger.info("light pattern stop group=%s", group_id)
+        lights.stop_pattern(group_id, clock.now())
         return {"ok": True}
 
     @app.post("/api/lights/{group_id}/resume")

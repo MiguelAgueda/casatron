@@ -62,18 +62,34 @@ page has a Timeline card for it. Setup, including the dongle, is in
 `docs/zigbee-setup.md`; the design is
 `docs/superpowers/specs/2026-11-05-ambient-lights-design.md`.
 
+Per-light control, colors and named patterns are overrides on the schedule;
+the Hue button returns to it. The web page uses `POST /api/lights/{id}/set`
+and `POST` / `DELETE` `/api/lights/{id}/pattern`.
+
+To add a pattern, write a frame function `(t, i, n) -> Frame` in
+`orchestrator/src/casatron/patterns/builtin.py` (or a new module, imported at
+the bottom of `patterns/__init__.py`) and `register(Pattern(...))` it; ids must
+be unique. Frames go out at least 2 s apart.
+
+The remote's power button: with `remote_power: binding` (the default) the
+remote's Zigbee binding toggles the group directly, and Casatron only goes
+manual. With `remote_power: pi`, Casatron toggles the lights itself, so the
+button needs the Pi, broker and Z2M up.
+
 Z2M topics used (base `zigbee2mqtt`; shapes live in `casatron/mqtt.py`):
 
-- publishes `zigbee2mqtt/<group>/set`, the only command path
+- publishes `zigbee2mqtt/<light>/set`, one per light (a group listing no
+  lights falls back to `zigbee2mqtt/<group>/set`)
 - subscribes to `zigbee2mqtt/<group>` (state; the group must be retained in Z2M
-  for restart safety), `zigbee2mqtt/<light>/availability`, and
-  `zigbee2mqtt/<remote>` (`action`, `battery`)
+  for restart safety), `zigbee2mqtt/<light>` (retained per-light state; drives
+  pattern resume and the power toggle), `zigbee2mqtt/<light>/availability`
+  (an offline light counts as off), and `zigbee2mqtt/<remote>` (`action`,
+  `battery`)
 
-**No color keys, ever.** Casatron's light payloads carry exactly `state`,
-`brightness`, `color_temp` and `transition`, built in one place
-(`ladder.on_payload()` / `OFF_PAYLOAD`); never `color`, `xy`, `hue`,
-`saturation`, `effect` or scenes. The schedule never turns lights off by
-itself, and a missed turn-on is never fired after `end_time`.
+The schedule's payloads carry `state`, `brightness`, `color_temp` and
+`transition`, built in one place (`ladder.on_payload()` / `OFF_PAYLOAD`).
+The schedule never turns lights off by itself, and a missed turn-on is never
+fired after `end_time`.
 
 On a first install `deploy.sh` copies `config.example.yaml` to
 `/etc/casatron/config.yaml`, and that file now ships a live `light_groups`

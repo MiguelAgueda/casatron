@@ -114,8 +114,10 @@ Casatron silently sees no state.
 ## 5. Create the group, and set retain on it
 
 1. Frontend, Groups tab: create group `living_room` and add all three lights.
-2. Casatron commands the group with one publish, so all three change in one
-   radio broadcast.
+2. Casatron reads the group's state, and the remote's on/off is bound to the
+   group. Casatron's own commands go to each light directly (the `lights` list
+   in `config.yaml`), because group commands are Zigbee broadcasts and the
+   coordinator rate-limits those, which made fast +/- presses fail with BUSY.
 3. **Enable retain on the group as well as the devices.** `device_options.retain:
    true` in the template covers devices only. At startup Casatron also asks Z2M
    for each group's state (`zigbee2mqtt/living_room/get`), so a restart learns
@@ -145,13 +147,20 @@ Casatron silently sees no state.
 
 ## 6. Pair the remote, bind only on/off to the group
 
+The on/off binding (step 2) is needed only with `remote_power: binding`, the
+default. With `remote_power: pi`, Casatron handles the power button itself; see
+"Switching to `remote_power: pi`" at the end of this section.
+
 1. Open joining and pair the Hue Dimmer; rename it `living_room_dimmer`. In the
    device's **Exposes/Dev console** or the log, press every button and **write down
    the `action` names** Z2M reports for your model (RWL020/021 have separate On
    and Off buttons, RWL022 combines them). Casatron's map in
-   `orchestrator/src/casatron/mqtt.py` (`REMOTE_ACTIONS`) is provisional; if the
-   names differ, report them so the map can be corrected. Unknown actions are
-   ignored, so a wrong name makes a button dead rather than harmful.
+   `orchestrator/src/casatron/mqtt.py` (`REMOTE_ACTIONS`) was checked against an
+   RWL022 (Hue dimmer switch gen 2) on 2026-11-06: power = `on_press` on every
+   press, + / - = `up_press` / `down_press` then `up_hold` / `down_hold`, and the
+   **Hue button = `off_press`**. A different model may name them differently;
+   unknown actions are ignored, so a wrong name makes a button dead rather than
+   harmful.
 2. Frontend, remote's **Bind** tab. The remote's existing binding to the
    **coordinator** must stay (Casatron receives every `action` through it). Add a
    binding to the group `living_room` for **only the on/off cluster
@@ -163,6 +172,24 @@ Casatron silently sees no state.
    arriving after binding, the web page's external-change detection still catches
    on/off; if the direct binding causes any other trouble, remove it and the
    remote's on/off then needs the Pi.
+
+### Switching to `remote_power: pi`
+
+1. Deploy with `remote_power: binding` (the default) first.
+2. In the Z2M frontend's **Bind** tab for `living_room_dimmer`, unbind genOnOff
+   from group `living_room`. Keep the coordinator binding.
+3. Set `remote_power: pi` on the light group in `/etc/casatron/config.yaml`.
+4. Restart Casatron.
+5. Press power twice, about a second apart, and check the log. Each accepted
+   press logs `remote power: press at <t>, published at <t>`. The gap between
+   the two times on one line should be under 0.5 s. "press at" is when
+   Casatron received the message, so it does not include the remote-to-Z2M
+   hop. A press within 0.5 s of the last accepted one is ignored and logs
+   `<group>: remote power: ignoring press at <t> (debounce, last <t>)`;
+   that is expected.
+
+Rollback: re-add the genOnOff binding to `living_room`, set
+`remote_power: binding`, restart.
 
 ## 7. Power-on behavior: previous
 

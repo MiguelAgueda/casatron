@@ -10,6 +10,8 @@
 #
 # Optional env: ZB_RESET_PASSWORD=1 re-prompts the zigbee2mqtt MQTT password
 # even if data/secret.yaml already exists.
+# ZB_GENERATE_PASSWORD=1 uses a random password instead of prompting (for
+# unattended runs; only Z2M and the broker ever need it).
 set -euo pipefail
 
 # Zigbee2MQTT requires Node.js ^22.2 || ^24 (engines field of the 2.14.3
@@ -105,7 +107,8 @@ else
 fi
 cd '$Z2M_DIR'
 mkdir -p data
-pnpm install --frozen-lockfile
+# Non-interactive: corepack would otherwise stop to ask before fetching pnpm.
+COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm install --frozen-lockfile
 EOT
 
 echo "==> zigbee2mqtt MQTT user"
@@ -114,15 +117,22 @@ if ssh "$HOST" "test -f '$Z2M_DIR/data/secret.yaml'"; then HAVE_SECRET=1; fi
 if [[ "$HAVE_SECRET" -eq 1 && "${ZB_RESET_PASSWORD:-0}" != 1 ]]; then
   echo "data/secret.yaml exists; keeping the current password (ZB_RESET_PASSWORD=1 to change it)"
 else
-  # One password, asked twice locally, used for both the broker user and Z2M's
-  # secret.yaml, so a typo cannot leave them out of step.
-  while true; do
-    IFS= read -r -s -p "Password for MQTT user 'zigbee2mqtt': " ZB_PW; echo
-    IFS= read -r -s -p "Again to confirm: " ZB_PW2; echo
-    if [[ -n "$ZB_PW" && "$ZB_PW" == "$ZB_PW2" ]]; then break; fi
-    echo "Empty or mismatched, try again."
-  done
-  unset ZB_PW2
+  if [[ "${ZB_GENERATE_PASSWORD:-0}" == 1 ]]; then
+    # Only Z2M and the broker use this password, so nobody needs to know it;
+    # it ends up in data/secret.yaml if it is ever wanted.
+    ZB_PW="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
+    echo "Generated a random password (kept in $Z2M_DIR/data/secret.yaml)"
+  else
+    # One password, asked twice locally, used for both the broker user and Z2M's
+    # secret.yaml, so a typo cannot leave them out of step.
+    while true; do
+      IFS= read -r -s -p "Password for MQTT user 'zigbee2mqtt': " ZB_PW; echo
+      IFS= read -r -s -p "Again to confirm: " ZB_PW2; echo
+      if [[ -n "$ZB_PW" && "$ZB_PW" == "$ZB_PW2" ]]; then break; fi
+      echo "Empty or mismatched, try again."
+    done
+    unset ZB_PW2
+  fi
   # secret.yaml line as a single-quoted YAML scalar ('' is a literal quote), so
   # any characters in the password round-trip.
   ZB_YAML="password: '${ZB_PW//\'/\'\'}'"

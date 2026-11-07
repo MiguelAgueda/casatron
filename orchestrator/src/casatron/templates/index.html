@@ -155,7 +155,8 @@
   .panel:not([open]) .nav-open, .panel[open] .nav-closed { display: none; }
   .nav-open { color: var(--muted); font-size: 0.9rem; font-weight: 600; }
   /* an open panel takes over the sheet: only the card head and the panel show */
-  .unit:has(.panel[open]) > :not(.unit-head):not(.more):not(.lt-glow),
+  .unit:has(.panel[open]) > :not(.unit-head):not(.more):not(.lt-glow):not(.pane-sched),
+  .pane-sched:has(.panel[open]) > :not(.more),
   .more:has(.panel[open]) > :not(.panel[open]) { display: none !important; }
   .sheet:has(.panel[open]) .switcher { display: none; }
   .more:has(.panel[open]), .more:has(.panel[open]) > .panel { border-top: 0; margin-top: 0; padding-top: 0; }
@@ -480,6 +481,68 @@
   .devices span:last-child { margin-left: auto; color: var(--faint); font-size: 0.8rem; }
   @media (prefers-reduced-motion: reduce) { .now-glow { animation: none; } }
 
+  /* light card tabs: Schedule | Lights | Patterns. Schedule is the card as it
+     always was; Lights and Patterns only exist for groups that list lights. */
+  .tabs { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; padding: 3px;
+    margin: 0.8rem 0 0; background: var(--inset); border: 1px solid var(--line); border-radius: 12px; }
+  .tabs button { padding: 8px 0; border: 0; border-radius: 9px; background: none; color: var(--muted);
+    font: inherit; font-size: 0.83rem; font-weight: 600; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .tabs button.on { background: #252e3a; color: var(--text); }
+  .run { position: relative; display: flex; align-items: center; gap: 10px; margin: 0.75rem 0 0;
+    padding: 8px 8px 8px 11px; border-radius: 12px; font-size: 0.8rem; border: 1px solid #3a4350; background: #1b222c; }
+  .run .run-t { flex: 1; min-width: 0; }
+  .run .run-t b { font-weight: 650; }
+  .run button, .ovr button { font: inherit; font-size: 0.77rem; font-weight: 650; padding: 6px 10px; border-radius: 9px;
+    border: 1px solid #6b7787; background: #222a35; color: var(--text); cursor: pointer; flex: none;
+    -webkit-tap-highlight-color: transparent; }
+  .pv { display: flex; gap: 5px; flex: none; }
+  .pv i { width: 13px; height: 13px; border-radius: 50%; background: #2a313b; }
+  .lt-pane { position: relative; margin: 0.75rem 0 1rem; }
+  .ovr { display: flex; align-items: center; gap: 8px; margin: 0 0 0.5rem; padding: 8px 8px 8px 11px; border-radius: 12px;
+    font-size: 0.8rem; background: var(--inset); border: 1px solid var(--line); color: var(--muted); }
+  .ovr span { flex: 1; }
+  .lrow { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .lrow:first-child { border-top: 0; }
+  .lrow .bulb { width: 34px; height: 34px; border-radius: 50%; flex: none; padding: 0; border: 0; background: #2a313b;
+    cursor: pointer; transition: background .6s, box-shadow .6s; -webkit-tap-highlight-color: transparent; }
+  .lrow .nm { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit;
+    text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .lrow .nm b { display: block; font-size: 0.87rem; font-weight: 600; color: var(--text); }
+  .lrow .nm small { font-size: 0.77rem; color: var(--muted); }
+  .lrow .nm em { font-style: normal; color: var(--faint); }
+  .lrow.offline { opacity: 0.45; }
+  .lrow.offline button { cursor: default; }
+  .tog { width: 44px; height: 26px; border-radius: 13px; flex: none; position: relative; padding: 0; border: 0;
+    background: #2a313b; cursor: pointer; transition: background .2s; -webkit-tap-highlight-color: transparent; }
+  .tog::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
+    background: #8792a0; transition: left .2s, background .2s; }
+  .tog.on { background: rgba(255,194,122,.85); }
+  .tog.on::after { left: 21px; background: #fff; }
+  .picker { margin: 0 0 6px; padding: 12px; border-radius: 14px; background: var(--inset); border: 1px solid var(--line); }
+  .swl { font-size: 0.67rem; color: var(--faint); margin: 10px 0 6px; letter-spacing: .1em; text-transform: uppercase; }
+  .picker .swl:first-child { margin-top: 0; }
+  .sw { display: grid; grid-template-columns: repeat(6, 1fr); gap: 9px 8px; justify-items: center; }
+  .sw button { width: 32px; height: 32px; border-radius: 50%; padding: 0; cursor: pointer;
+    border: 2px solid rgba(255,255,255,.06); -webkit-tap-highlight-color: transparent; }
+  .sw button.on { border-color: #fff; box-shadow: 0 0 0 2px var(--inset) inset; }
+  .bri { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 0.8rem; color: var(--muted); }
+  .bri output { width: 2.4rem; text-align: right; font-variant-numeric: tabular-nums; color: var(--text); }
+  .bri input[type=range] { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 6px; margin: 0;
+    border-radius: 6px; background: linear-gradient(90deg, #2a313b, #c9d1db); outline-offset: 6px; }
+  .bri input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; border-radius: 50%;
+    background: #fff; border: 0; box-shadow: 0 1px 6px rgba(0,0,0,.5); }
+  .bri input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: #fff; border: 0; }
+  .prow { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 0; border: 0;
+    border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+    -webkit-tap-highlight-color: transparent; }
+  .prow:first-child { border-top: 0; }
+  .prow .nm { flex: 1; min-width: 0; }
+  .prow .nm b { display: block; font-size: 0.87rem; font-weight: 600; }
+  .prow .nm small { display: block; font-size: 0.77rem; color: var(--muted); }
+  .prow .play { width: 34px; height: 34px; border-radius: 50%; flex: none; display: grid; place-items: center;
+    border: 1px solid var(--line); background: var(--inset); color: var(--muted); font-size: 0.8rem; }
+  .prow.on .play { background: #fff; color: #0e1116; border-color: #fff; }
+
 </style>
 </head>
 <body>
@@ -615,6 +678,19 @@
     <p data-field="sub"></p>
   </div>
 
+  <div class="tabs" data-field="tabs" role="tablist" hidden>
+    <button type="button" role="tab" data-tab="sched">Schedule</button>
+    <button type="button" role="tab" data-tab="lights">Lights</button>
+    <button type="button" role="tab" data-tab="pat">Patterns</button>
+  </div>
+
+  <div class="run" data-field="run" hidden>
+    <span class="pv" data-field="run-pv"><i></i><i></i><i></i></span>
+    <span class="run-t">▶ <b data-field="run-name"></b> is playing</span>
+    <button type="button" data-action="stop">■ Stop</button>
+  </div>
+
+  <div class="pane-sched" data-pane="sched">
   <p class="paused-note" data-field="paused-note" hidden></p>
 
   <div class="lt-override" data-field="override" hidden>
@@ -690,6 +766,16 @@
       <div class="drawer-body devices" data-field="devices"></div>
     </details>
   </details>
+  </div>
+
+  <div class="lt-pane" data-pane="lights" hidden>
+    <div class="ovr" data-field="lt-ovr" hidden><span data-field="lt-ovr-text"></span><button type="button" data-action="lt-back">Back to schedule</button></div>
+    <div data-field="lrows"></div>
+  </div>
+
+  <div class="lt-pane" data-pane="pat" hidden>
+    <div data-field="prows"></div>
+  </div>
 </section>
 </template>
 
@@ -1407,12 +1493,271 @@ function readLightForm(root, d) {
   };
 }
 
+/* ---- Lights and Patterns tabs ----------------------------------------- */
+
+/* The picker's swatches (the mockup's set). Whites are sent as color
+   temperatures, colors as hex with their name. */
+const WHITES = [["Candle", 2000], ["Warm", 2700], ["Soft", 3200], ["Neutral", 4000], ["Cool", 5000], ["Day", 6500]];
+const COLORS = [["Red", "#ff3b30"], ["Amber", "#ff8a00"], ["Gold", "#ffc400"], ["Lime", "#a3e635"],
+                ["Green", "#22c55e"], ["Teal", "#14d3c0"], ["Sky", "#38bdf8"], ["Blue", "#3b5bff"],
+                ["Indigo", "#6d4dff"], ["Violet", "#a855f7"], ["Magenta", "#e040fb"], ["Pink", "#ff5fa2"]];
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const mixRgb = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+const lightLit = (l) => l.on === true && l.online !== false;
+/* A light's live color, or null when it is off, offline or unreported. */
+function lightRgb(l) {
+  if (!lightLit(l)) return null;
+  if (l.hex) return hexRgb(l.hex);
+  if (l.kelvin) return kColor(l.kelvin);
+  return null;
+}
+/* A swatch: paler and glowing more the brighter the light; off-gray when dark. */
+function paintBulb(el, rgb, pct) {
+  if (!rgb) { el.style.background = ""; el.style.boxShadow = "none"; return; }
+  const b = Math.max(0, Math.min(1, (pct ?? 100) / 100));
+  el.style.background = rgba(mixRgb(rgb, [255, 255, 255], 0.35 + 0.3 * (1 - b)));
+  el.style.boxShadow = `0 0 ${Math.round(6 + 10 * b)}px ${rgba(rgb, 0.75)}`;
+}
+/* Three static dots from a pattern's 3–5 color palette: first, middle, last. */
+function paintDots(pv, palette) {
+  const n = palette.length;
+  [...pv.children].forEach((d, i) => {
+    const c = n ? palette[Math.round(i * (n - 1) / 2)] : null;
+    d.style.background = c || "";
+    d.style.boxShadow = c ? `0 0 6px ${rgba(hexRgb(c), 0.6)}` : "";
+  });
+}
+/* DELETE or a bodiless POST, then look again like lightPost does. */
+const lightCall = (url, method) => api(url, { method }).then((r) => {
+  if (r) { refresh(); setTimeout(refresh, 800); }
+  return r;
+});
+const hasLights = (g) => !!(g && g.lights && g.lights.length);
+
+function pickerHtml() {
+  const sw = (set, tag, bg, label) => set.map((w, i) =>
+    `<button type="button" data-sw="${tag}${i}" aria-label="${label(w)}" style="background:${bg(w)}"></button>`).join("");
+  return `<div class="swl">Whites</div><div class="sw">${sw(WHITES, "w", (w) => rgba(kColor(w[1])), (w) => `${w[0]} white, ${w[1]} K`)}</div>
+    <div class="swl">Colors</div><div class="sw">${sw(COLORS, "c", (w) => w[1], (w) => w[0])}</div>
+    <div class="bri"><span>Brightness</span><input type="range" min="1" max="100" step="1" data-bri aria-label="Brightness"><output></output></div>`;
+}
+
+/* Which tab shows, the tab bar and the "is playing" banner. */
+function renderLightTabs(entry) {
+  const root = entry.root, g = entry.g, any = hasLights(g);
+  if (!any) { entry.tab = "sched"; entry.exp = null; }
+  $(root, "tabs").hidden = !any;
+  root.querySelectorAll("[data-tab]").forEach((b) => {
+    const on = b.dataset.tab === entry.tab;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", String(on));
+  });
+  root.querySelectorAll("[data-pane]").forEach((p) => { p.hidden = p.dataset.pane !== entry.tab; });
+  const pat = g && g.pattern;
+  $(root, "run").hidden = !pat || entry.tab === "pat";
+  if (pat) {
+    $(root, "run-name").textContent = pat.name;
+    const info = (g.patterns || []).find((p) => p.id === pat.id);
+    paintDots($(root, "run-pv"), info ? info.palette : []);
+  }
+}
+
+/* Lights tab: an All row, then one row per light; the open row gets a picker
+   under it. Rows are rebuilt only when the list or the open picker changes,
+   so a poll never pulls a slider out from under a finger. */
+function renderLightsPane(entry) {
+  const root = entry.root, g = entry.g;
+  if (!hasLights(g)) return;
+  const L = g.lights;
+  if (entry.exp && entry.exp !== "all") {
+    const l = L.find((x) => x.name === entry.exp);
+    if (!l || l.online === false) entry.exp = null;
+  }
+  const box = $(root, "lrows");
+  const keyOf = (k) => (k === "all" ? "all" : L[+k].name);
+  const shape = JSON.stringify([L.map((l) => l.name), entry.exp]);
+  if (box.dataset.shape !== shape) {
+    box.dataset.shape = shape;
+    const row = (k) => `<div class="lrow" data-k="${k}"><button type="button" class="bulb" data-ex></button>
+      <button type="button" class="nm" data-ex><b></b><small><span></span> <em></em></small></button>
+      <button type="button" class="tog" data-tg role="switch"></button></div>
+      ${keyOf(k) === entry.exp ? `<div class="picker" data-pk="${k}">${pickerHtml()}</div>` : ""}`;
+    box.innerHTML = row("all") + L.map((_, i) => row(String(i))).join("");
+  }
+
+  const lit = L.filter(lightLit), N = L.length;
+  const fill = (k, name, status, on, rgb, pct, offline) => {
+    const r = box.querySelector(`.lrow[data-k="${k}"]`), [bulb, nm, tog] = r.children;
+    const open = keyOf(k) === entry.exp;
+    r.classList.toggle("offline", offline);
+    nm.querySelector("b").textContent = name;
+    nm.querySelector("span").textContent = status;
+    nm.querySelector("em").textContent = offline ? "" : `· ${open ? "close" : "color"} ›`;
+    tog.classList.toggle("on", on);
+    tog.setAttribute("aria-checked", String(on));
+    tog.setAttribute("aria-label", `${name} on`);
+    bulb.setAttribute("aria-label", `${name}: color`);
+    [bulb, nm, tog].forEach((b) => { b.disabled = offline; });
+    nm.setAttribute("aria-expanded", String(open));
+    paintBulb(bulb, rgb, pct);
+  };
+  const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+  const rgbs = lit.map(lightRgb).filter(Boolean);
+  const allRgb = rgbs.length ? [0, 1, 2].map((j) => Math.round(avg(rgbs.map((c) => c[j])))) : null;
+  fill("all", "All lights", lit.length === N ? "all on" : lit.length ? `${lit.length} of ${N} on` : "all off",
+       lit.length > 0, allRgb, avg(lit.map((l) => l.brightness_pct).filter((v) => v != null)), false);
+  L.forEach((l, i) => {
+    let status;
+    if (l.online === false) status = "offline";
+    else if (l.on === false) status = "off";
+    else if (l.on !== true) status = "no report yet";
+    else if (g.pattern) status = g.pattern.name;
+    else {
+      const pct = l.brightness_pct != null ? `${Math.round(l.brightness_pct)}%` : "";
+      status = [l.color_name, pct].filter(Boolean).join(" · ") || "on";
+    }
+    fill(String(i), l.display_name, status, lightLit(l), lightRgb(l), l.brightness_pct, l.online === false);
+  });
+
+  /* the open picker: the selected swatch and the brightness */
+  const pk = box.querySelector(".picker");
+  if (!pk) return;
+  const targets = pk.dataset.pk === "all" ? L.filter((l) => l.online !== false) : [L[+pk.dataset.pk]];
+  const allLit = targets.length && targets.every(lightLit) && !g.pattern;
+  pk.querySelectorAll("[data-sw]").forEach((b) => {
+    const i = +b.dataset.sw.slice(1);
+    const match = b.dataset.sw[0] === "w"
+      ? (l) => !l.hex && l.kelvin && Math.abs(l.kelvin - WHITES[i][1]) <= WHITES[i][1] * 0.03
+      : (l) => !!l.hex && l.color_name === COLORS[i][0];
+    b.classList.toggle("on", !!allLit && targets.every(match));
+  });
+  const range = pk.querySelector("[data-bri]");
+  if (!editing(range) && !entry.briHeld) {
+    const pct = avg(targets.filter(lightLit).map((l) => l.brightness_pct).filter((v) => v != null));
+    range.value = String(Math.round(pct ?? g.brightness_pct ?? 100));
+    range.nextElementSibling.textContent = `${range.value}%`;
+  }
+}
+
+/* Patterns tab: one row per pattern; the playing one shows ■. */
+function renderPatternsPane(entry) {
+  const root = entry.root, g = entry.g;
+  if (!hasLights(g)) return;
+  const P = g.patterns || [], box = $(root, "prows");
+  const shape = JSON.stringify(P);
+  if (box.dataset.shape !== shape) {
+    box.dataset.shape = shape;
+    box.replaceChildren(...P.map((p) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "prow"; b.dataset.pt = p.id;
+      b.innerHTML = `<span class="pv"><i></i><i></i><i></i></span><span class="nm"><b></b><small></small></span><span class="play"></span>`;
+      b.querySelector("b").textContent = p.name;
+      b.querySelector("small").textContent = `${p.description} · ${p.loop_text}`;
+      paintDots(b.querySelector(".pv"), p.palette);
+      return b;
+    }));
+  }
+  const playing = g.pattern ? g.pattern.id : null;
+  box.querySelectorAll("[data-pt]").forEach((b) => {
+    const on = b.dataset.pt === playing;
+    b.classList.toggle("on", on);
+    b.querySelector(".play").textContent = on ? "■" : "▶";
+    b.setAttribute("aria-label", `${b.querySelector("b").textContent}: ${on ? "stop" : "play"}`);
+  });
+}
+
+function renderLightPanes(entry) {
+  if (!entry.g) return;
+  renderLightTabs(entry);
+  renderLightsPane(entry);
+  renderPatternsPane(entry);
+  /* Lights tab: while the group is by hand and no pattern plays, the way back */
+  const g = entry.g, ov = $(entry.root, "lt-ovr");
+  ov.hidden = !(g.mode === "manual" && !g.pattern && g.schedule.enabled && !g.suspend_until);
+  if (!ov.hidden) {
+    const who = { remote: "Changed by the remote", external: "Changed outside Casatron" }[g.manual_source] || "Changed in the app";
+    $(entry.root, "lt-ovr-text").textContent = `${who}. The schedule is waiting.`;
+  }
+}
+
+function wireLightTabs(entry, base) {
+  const root = entry.root, gname = (k) => (k === "all" ? null : entry.g.lights[+k].name);
+  root.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.tab === entry.tab) return;
+    entry.tab = b.dataset.tab;
+    if (entry.tab !== "sched") $(root, "pause-d").open = false;
+    renderLightPanes(entry);
+    requestAnimationFrame(() => fitSheet(true));
+  }));
+  root.querySelector('[data-action="stop"]').addEventListener("click", () => lightCall(`${base}/pattern`, "DELETE"));
+  root.querySelector('[data-action="lt-back"]').addEventListener("click", () => lightCall(`${base}/resume`, "POST"));
+
+  const lrows = $(root, "lrows");
+  const keyAt = (el) => { const h = el.closest("[data-k],[data-pk]"); return h.dataset.k ?? h.dataset.pk; };
+  const target = (k) => { const n = gname(k); return n ? { lights: [n] } : {}; };
+  lrows.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-ex],[data-tg],[data-sw]");
+    if (!t || t.disabled) return;
+    const k = keyAt(t);
+    if (t.dataset.ex !== undefined) {
+      const key = k === "all" ? "all" : gname(k);
+      entry.exp = entry.exp === key ? null : key;
+      renderLightsPane(entry);
+      requestAnimationFrame(() => fitSheet(true));
+    } else if (t.dataset.tg !== undefined) {
+      lightPost(`${base}/set`, { ...target(k), state: t.classList.contains("on") ? "off" : "on" });
+    } else {
+      const i = +t.dataset.sw.slice(1);
+      const color = t.dataset.sw[0] === "w" ? { kelvin: WHITES[i][1] } : { hex: COLORS[i][1], name: COLORS[i][0] };
+      lightPost(`${base}/set`, { ...target(k), color });
+    }
+  });
+  /* the slider sends on release only, to keep Zigbee traffic down; while a
+     finger is on it (a touch drag may not focus it) polls leave it alone */
+  lrows.addEventListener("pointerdown", (e) => { if (e.target.matches("[data-bri]")) entry.briHeld = true; });
+  for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { entry.briHeld = false; }, true);
+  lrows.addEventListener("input", (e) => {
+    if (e.target.matches("[data-bri]")) e.target.nextElementSibling.textContent = `${e.target.value}%`;
+  });
+  lrows.addEventListener("change", (e) => {
+    if (!e.target.matches("[data-bri]")) return;
+    lightPost(`${base}/set`, { ...target(keyAt(e.target)), brightness_pct: Number(e.target.value) });
+  });
+
+  $(root, "prows").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pt]");
+    if (!b) return;
+    const g = entry.g;
+    if (g.pattern && g.pattern.id === b.dataset.pt) lightCall(`${base}/pattern`, "DELETE");
+    else lightPost(`${base}/pattern`, { id: b.dataset.pt });
+  });
+}
+
+/* Open a light group's sheet on a tab; for "lights", optionally with one
+   light's picker open (a fixture tap in the house). */
+function openLightTab(groupId, tab, light) {
+  const entry = lightCards.get(groupId), rid = roomOf.get(groupId);
+  if (!entry || !rid) return;
+  chosenDevice.set(rid, groupId);
+  openSheet(rid);
+  entry.tab = (tab === "lights" || tab === "pat") && hasLights(entry.g) ? tab : "sched";
+  entry.exp = entry.tab === "lights" && light ? light : null;
+  renderLightPanes(entry);
+  if (entry.exp) {
+    requestAnimationFrame(() => {
+      const pk = $(entry.root, "lrows").querySelector(".picker");
+      if (pk) pk.scrollIntoView({ block: "nearest" });
+    });
+  }
+}
+
 function buildLightCard(g) {
   const root = lightTmpl.content.cloneNode(true).querySelector("[data-light]");
   root.dataset.groupId = g.id;
   lightsEl.appendChild(root);
   const entry = { root, g: null, now: 0, W: 340, prefix: `lt${lightSeq++}-`, draft: null,
-                  editRange: null, drag: null, svg: "", tOf: null, xOf: null };
+                  editRange: null, drag: null, svg: "", tOf: null, xOf: null,
+                  tab: "sched", exp: null, briHeld: false };   /* exp: the open picker, "all" or a light name */
   lightCards.set(g.id, entry);
   const gid = g.id, base = `/api/lights/${gid}`;
   const tl = $(root, "tl"), sched = $(root, "sched");
@@ -1524,6 +1869,7 @@ function buildLightCard(g) {
   });
 
   wirePauseAndMore(root, base, () => entry.g);
+  wireLightTabs(entry, base);
   return entry;
 }
 
@@ -1566,7 +1912,15 @@ function renderLight(entry, anim) {
   } else if (manual) {
     const since = g.manual_since ? ` since ${fmtT(Date.parse(g.manual_since))}` : "";
     const who = { remote: "by the remote", ui: "from the app", external: "outside Casatron" }[g.manual_source] || "by hand";
-    if (lit) {
+    const ls = g.lights || [], litN = ls.filter(lightLit).length;
+    const litTxt = `${litN === ls.length ? "all" : `${litN} of`} ${ls.length} lights on`;
+    if (lit && g.manual_source === "pattern" && g.pattern) {
+      title = `Playing ${g.pattern.name}`;
+      sub = `${litTxt}${since}`;
+    } else if (lit && g.manual_source === "ui" && ls.some((l) => l.color_name || l.hex)) {
+      title = "Colors set in the app";
+      sub = `${litTxt}${since}`;
+    } else if (lit) {
       title = { remote: "Set by the remote", ui: "Set from the app", external: "Changed outside Casatron" }[g.manual_source] || "Set by hand";
       sub = `${lv(act.pct, act.k)}${since}`;
     } else {
@@ -1701,6 +2055,8 @@ function renderLight(entry, anim) {
       return row;
     }));
   }
+
+  renderLightPanes(entry);
 }
 
 addEventListener("resize", () => lightCards.forEach((e) => renderLight(e)));
@@ -1713,7 +2069,7 @@ const rowsEl = document.getElementById("rows");
 const sheetEl = document.getElementById("sheet");
 const switcherEl = document.getElementById("switcher");
 let layout = { floors: [], devices: [], planned: [] };
-let lastState = null, houseView = null, openRoom = null, pressedRoom = null, lastHouseKey = "", sheetOpenedAt = 0;
+let lastState = null, houseView = null, openRoom = null, pressedRoom = null, lastHouseKey = "", lastHouseShape = "", sheetOpenedAt = 0;
 const roomOf = new Map();          /* device id -> room id ("dev:<id>" when unplaced) */
 const devicesIn = new Map();       /* room id -> [{kind, id}] in /api/state order */
 const chosenDevice = new Map();    /* room id -> device id shown when a room has two */
@@ -1746,24 +2102,45 @@ function unitSummary(u) {
            ac: { state: on ? "on" : "off", rgb: modeRgb(mode) }, on };
 }
 
+/* Average of colors, or null for none. */
+const avgRgb = (cs) => (cs.length ? [0, 1, 2].map((j) => Math.round(cs.reduce((s, c) => s + c[j], 0) / cs.length)) : null);
+
 function lightSummary(g, nowIso) {
-  const devs = g.devices || [];
+  const devs = g.devices || [], L = g.lights || [];
   const down = devs.filter((d) => d.online === false).length;
   const fixtures = {};
   const on = g.on === true;
-  for (const d of devs) fixtures[d.name] = d.online === false ? "offline" : on ? "on" : "off";
+  if (L.length) {
+    for (const l of L) {
+      const lit = l.on === true || (l.on == null && on);   /* no report yet: as the group */
+      fixtures[l.name] = { state: l.online === false ? "offline" : lit ? "on" : "off",
+                           rgb: lightRgb(l), brightness_pct: l.brightness_pct ?? null };
+    }
+  } else {
+    for (const d of devs) fixtures[d.name] = { state: d.online === false ? "offline" : on ? "on" : "off", rgb: null, brightness_pct: null };
+  }
   const lights = { on, kelvin: g.kelvin, brightness_pct: g.brightness_pct, fixtures };
   if (devs.length && down === devs.length) {
     lights.on = false;
     return { text: "offline", rgb: null, offline: true, lights, on: false };
   }
+  const lit = L.filter(lightLit), online = L.filter((l) => l.online !== false);
+  const rgbs = lit.map(lightRgb).filter(Boolean);
+  const names = new Set(lit.map((l) => l.color_name || null));
+  /* unnamed colors that visibly differ (whites picked per light, a Hue app
+     change) also read as mixed; the schedule sends one payload to all */
+  const spread = g.mode !== "schedule" && rgbs.some((c) => c.some((v, j) => Math.abs(v - rgbs[0][j]) > 16));
   let text;
-  if (on) text = `${Math.round(g.brightness_pct || 0)}% · ${g.kelvin ? k10(g.kelvin) : "?"} K`;
+  if (on && lit.length && g.pattern) text = `▶ ${g.pattern.name}`;
+  else if (on && lit.length && names.size === 1 && lit[0].color_name) text = lit[0].color_name;
+  else if (on && lit.length && (names.size > 1 || spread)) text = "mixed colors";
+  else if (on) text = `${Math.round(g.brightness_pct || 0)}% · ${g.kelvin ? k10(g.kelvin) : "?"} K`;
   else if (g.schedule.enabled && !g.suspend_until && Date.parse(g.tonight.on_at) > Date.parse(nowIso)) {
     text = `off · on at ${clockOf(g.tonight.on_at)}`;
   } else text = "off";
+  if (on && lit.length && lit.length < online.length) text += ` · ${lit.length} of ${online.length} on`;
   if (down) text += ` · ${down} offline`;
-  return { text, rgb: on ? kColor(g.kelvin || 2700) : null, offline: false, lights, on };
+  return { text, rgb: on ? avgRgb(rgbs) || kColor(g.kelvin || 2700) : null, offline: false, lights, on };
 }
 
 function placementOf(id) { return layout.devices.find((d) => d.ref === id); }
@@ -1834,16 +2211,28 @@ function renderRows(state, sums) {
   });
 }
 
+/* A fixture tap opens its light group on Lights with that light's picker. */
+function houseTap(rid, fixture) {
+  const d = fixture && layout.devices.find((x) => x.room === rid && x.fixtures && fixture in x.fixtures);
+  if (d && lightCards.has(d.ref)) openLightTab(d.ref, "lights", fixture);
+  else openSheet(rid);
+}
+
 /* Draw the house when its status, the layout, or the lit room changed. */
 function drawHouse() {
   if (!lastState) return;
   const rooms = roomStatuses(lastState, summaries(lastState)), selected = pressedRoom || openRoom;
   const key = JSON.stringify([rooms, layout, selected]);
   if (key === lastHouseKey) return;
+  /* only colors moved (a pattern frame, a new swatch): repaint in place so they fade */
+  const shape = JSON.stringify([CasatronHouse.shape(rooms), layout, selected]);
   try {
-    houseView = CasatronHouse.render(houseSvg, layout, rooms, (rid) => openSheet(rid),
-      { selected, onPress: (rid) => { pressedRoom = rid; drawHouse(); } });
-    lastHouseKey = key;
+    if (houseView && shape === lastHouseShape) houseView.recolor(rooms);
+    else {
+      houseView = CasatronHouse.render(houseSvg, layout, rooms, houseTap,
+        { selected, onPress: (rid) => { pressedRoom = rid; drawHouse(); } });
+    }
+    lastHouseKey = key; lastHouseShape = shape;
   } catch (err) {
     console.error("house drawing failed", err);
   }
@@ -1915,6 +2304,8 @@ function closeDetails() {
 
 function openSheet(roomId) {
   if (openRoom && openRoom !== roomId) closeDetails();
+  /* light cards open on Schedule every time, with no picker open */
+  for (const e of lightCards.values()) { e.tab = "sched"; e.exp = null; renderLightPanes(e); }
   openRoom = roomId;
   sheetOpenedAt = performance.now();
   pressedRoom = null;
@@ -1958,7 +2349,11 @@ const DRAG_FROM = "#grab, .unit.shown > .unit-head, .unit.shown > .hero, .unit.s
 (function grabber() {
   const zone = sheetEl;
   let drag = null;
-  const shownMore = () => document.querySelector(".sheet-cards .unit.shown [data-field=more-d]");
+  /* More lives on the light card's Schedule tab: no More while another tab shows */
+  const shownMore = () => {
+    const m = document.querySelector(".sheet-cards .unit.shown [data-field=more-d]");
+    return m && !m.closest("[hidden]") ? m : null;
+  };
   zone.addEventListener("pointerdown", (e) => {
     const from = e.target.closest(DRAG_FROM);
     if (!from) return;
