@@ -786,7 +786,10 @@
 /* All display is °F; the API is °C. Setpoints step in whole °F and are sent
    as °C rounded to 0.5 (well inside the verifier's 0.25 °C match window). */
 const cToF = (c) => c * 9 / 5 + 32;
-const fToC = (f) => Math.round((f - 32) * 5 / 9 * 2) / 2;
+/* The AC holds whole °C only (the firmware lrounds), so a °F value maps to
+   the whole °C the unit will actually run at. */
+const fToC = (f) => Math.round((f - 32) * 5 / 9);
+const MIN_C = 16, MAX_C = 30;
 const MIN_F = 61, MAX_F = 86;   /* 16–30 °C */
 
 /* Halo/swatch colors per theme: the glow that reads on near-black washes
@@ -897,7 +900,10 @@ function buildCard(unit) {
     btn.addEventListener("click", () => {
       const e = cards.get(uid);
       if (e.targetF === null) return;
-      e.targetF = Math.min(MAX_F, Math.max(MIN_F, e.targetF + Number(btn.dataset.step)));
+      /* Step one whole °C (what the AC can hold), shown in °F: a 1 °F step
+         can land on the same °C and the tap would do nothing. */
+      const c = Math.min(MAX_C, Math.max(MIN_C, fToC(e.targetF) + Math.sign(Number(btn.dataset.step))));
+      e.targetF = Math.round(cToF(c));
       $(root, "target").textContent = e.targetF;
       $(root, "target-value").classList.add("sending");
       $(root, "target-label").textContent = "sending…";

@@ -361,3 +361,47 @@ def test_is_awaiting_only_inside_confirm_window(registry, clock):
     clock.advance(11); v.tick(clock.now())
     assert v.is_awaiting(UNIT_ID) is False
     assert u.unconfirmed is True
+
+
+def test_half_degree_target_snaps_to_whole_c_like_the_firmware(registry, store, clock):
+    """The AC takes whole °C and the firmware lrounds (half away from zero), so
+    26.5 goes out as 27 on IR. Casatron must send and await 27, not 26.5 —
+    the node otherwise reports "26" and verify retries (an extra chime).
+    Regression for 2026-11-06 22:26: 80 °F -> 26.5 -> IR 27C -> UNCONFIRMED."""
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"mode": "heat", "target_c": 26.5})
+
+    assert pub.calls[-1][1]["target_c"] == 27.0
+    assert unit.last_commanded["target_c"] == 27.0
+    assert unit.desired_state()["target_c"] == 27.0
+
+    for f, val in (("mode", "heat"), ("target_c", "27"), ("fan", "auto"), ("swing", "off")):
+        v.on_state("casita-1", f, val)
+    assert unit.unconfirmed is False
+    clock.advance(11)
+    v.tick(clock.now())
+    assert len(pub.calls) == 1  # no retry
+
+
+def test_whole_c_snapping_rounds_half_up_not_to_even(registry, clock):
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+    for sent, want in ((24.5, 25.0), (22.4, 22.0), (22.6, 23.0), (16.0, 16.0)):
+        v.send(unit, {"target_c": sent})
+        assert pub.calls[-1][1]["target_c"] == want, sent
+
+
+def test_stale_half_degree_desired_state_is_snapped_on_next_send(registry, store, clock):
+    """A desired target_c persisted before the fix (e.g. 26.5) goes out whole."""
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+    unit.set_desired_state({"mode": "heat", "target_c": 26.5, "fan": "medium", "swing": "off"})
+
+    v.send(unit, {"fan": "high"})
+
+    assert pub.calls[-1][1]["target_c"] == 27.0

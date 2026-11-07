@@ -11,6 +11,7 @@ lives.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -36,6 +37,16 @@ DESIRED_FIELDS = ("mode", "target_c", "fan", "swing")
 
 # Performs the actual atomic-set MQTT publish for `unit` with the given payload.
 PublishFn = Callable[[Unit, dict], None]
+
+
+def whole_c(value) -> float:
+    """Snap a setpoint to the AC's whole-°C resolution, half away from zero.
+
+    Mirrors the firmware's std::lround (samsung_aqv.cpp), so what Casatron
+    records and awaits is exactly what goes out on IR. Python's round() is
+    half-to-even (26.5 -> 26) and would disagree with the firmware (-> 27).
+    """
+    return float(math.floor(float(value) + 0.5))
 
 
 def _matches(field_name: str, expected: str, actual: str) -> bool:
@@ -78,6 +89,8 @@ class Verifier:
         carries every DESIRED_FIELDS entry, plus any unverifiable extras.
         """
         payload = self._full_state(unit, payload)
+        if payload.get("target_c") is not None:
+            payload["target_c"] = whole_c(payload["target_c"])
         unit.set_desired_state({k: payload[k] for k in DESIRED_FIELDS})
         unit.last_commanded = dict(payload)
         if "mode" in payload:
