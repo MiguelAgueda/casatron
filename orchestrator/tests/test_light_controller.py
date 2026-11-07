@@ -363,6 +363,17 @@ def test_power_pi_light_reports_beat_group_state(rig_pi):
     assert rig_pi.sent == [(GID, None, {"state": "ON"})]
 
 
+def test_power_pi_offline_light_with_retained_on_counts_off(rig_pi):
+    """First press turns the lights on when the only "on" lamp is unpowered."""
+    t = local(2026, 11, 5, 15, 0)
+    rig_pi.ctl.on_light_state(GID, "floor_lamp", True, t)
+    for n in ("play_left", "play_right"):
+        rig_pi.ctl.on_light_state(GID, n, False, t)
+    rig_pi.g.device_online["floor_lamp"] = False
+    rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=1))
+    assert rig_pi.sent == [(GID, None, {"state": "ON"})]
+
+
 def test_power_pi_stops_pattern(rig_pi, probe):
     rig = rig_pi
     t = _evening_pattern(rig)
@@ -1020,6 +1031,45 @@ def test_restart_resumes_pattern_when_a_light_reports_on(rig, probe):
     assert rig.sent == [(GID, ("floor_lamp",), _probe_payload(0, 1))]
     rig.tick_range(t + timedelta(seconds=11), t + timedelta(seconds=12))
     assert len(rig.sent) == 2
+
+
+def test_restart_clears_pattern_when_only_on_light_is_offline(rig, probe):
+    """A lamp cut at the wall keeps its retained ON; availability says it is off."""
+    t = _evening_pattern(rig)
+    rig.ctl = rig.new_controller()
+    rig.ctl.on_light_state(GID, "floor_lamp", True, t + timedelta(seconds=9))
+    rig.g.device_online["floor_lamp"] = False
+    rig.sent.clear()
+    rig.tick_range(t + timedelta(seconds=10), t + timedelta(seconds=30))
+    assert rig.g.pattern is None and rig.g.mode == "manual"
+    assert rig.g.manual_source == "external"
+    assert rig.sent == []
+
+
+def test_pattern_skips_offline_light_and_clears_when_rest_off(rig, probe):
+    t = _evening_pattern(rig)
+    rig.g.device_online["floor_lamp"] = False
+    rig.sent.clear()
+    rig.tick_range(t + timedelta(seconds=1), t + timedelta(seconds=3))
+    assert rig.sent == [(GID, ("play_left",), _probe_payload(0, 2)),
+                        (GID, ("play_right",), _probe_payload(1, 2))]
+    rig.ctl.set_lights(GID, t + timedelta(seconds=3), lights=("play_left", "play_right"),
+                       state="off")
+    assert rig.g.pattern is None and rig.g.mode == "manual"
+    assert rig.g.manual_source == "ui" and rig.g.last_on is False
+    rig.sent.clear()
+    rig.tick_range(t + timedelta(seconds=4), t + timedelta(seconds=10))
+    assert rig.sent == []
+
+
+def test_pattern_rejoins_light_back_online(rig, probe):
+    t = _evening_pattern(rig)
+    rig.g.device_online["floor_lamp"] = False
+    rig.tick_at(t + timedelta(seconds=2))
+    rig.g.device_online["floor_lamp"] = True
+    rig.sent.clear()
+    rig.tick_at(t + timedelta(seconds=4))
+    assert rig.sent == [(GID, (n,), _probe_payload(i, 3)) for i, n in enumerate(LIGHTS)]
 
 
 def test_unknown_persisted_pattern_is_cleared(rig):

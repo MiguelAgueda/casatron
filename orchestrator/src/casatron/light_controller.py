@@ -34,7 +34,8 @@ Hard rules (spec section 4):
   lights. Colors and pattern frames come from color.color_payload() and are
   only ever sent in manual mode.
 - A pattern frame goes only to a light that is on (most recent of reported
-  and commanded state), so a pattern never turns a light on (spec 5.4).
+  and commanded state, and not reported offline by Z2M availability), so a
+  pattern never turns a light on (spec 5.4).
 
 Unlike the AC scheduler this is a small continuous loop (deliberate exception
 to README invariant 3): while in control with the lights on, it publishes the
@@ -122,7 +123,8 @@ class LightController(threading.Thread):
         # while we were down, and retained state may never arrive.
         self._state_seen: set[str] = set()
         # Per light: (on, at) from the most recent of a Z2M report or our own
-        # command. Unknown lights count as off.
+        # command. Unknown lights count as off, and so do lights whose
+        # LightGroup.device_online is False (read at use, so no callback).
         self._light_on: dict[str, dict[str, tuple[bool, datetime]]] = {}
         # Pattern runner: when the last frame went out, and which groups have
         # had their restart check (spec 5.4) since this controller started.
@@ -193,7 +195,7 @@ class LightController(threading.Thread):
             self._light_on.setdefault(g.id, {})[light] = (on, now)
 
     def lights_on(self, group_id: str) -> dict[str, bool]:
-        """Effective on/off per light; lights with no information are off."""
+        """Effective on/off per light; unknown or offline lights are off."""
         with self._lock:
             return self._lights_on_locked(self.registry.get(group_id))
 
@@ -458,13 +460,16 @@ class LightController(threading.Thread):
     def _power_any_on_locked(self, g: LightGroup) -> bool:
         """Is any light on? Per-light state, else the group's reported state.
 
-        Neither known (just after a restart) counts as off (Review Focus 3).
+        Neither known (just after a restart) counts as off (Review Focus 3),
+        and so does a light Z2M reports offline (see _lights_on_locked).
         """
         group_on = g.last_on if g.id in self._state_seen else False
         if not g.cfg.lights:
             return group_on
         seen = self._light_on.get(g.id, {})
-        return any(seen[n][0] if n in seen else group_on for n in g.cfg.lights)
+        return any((seen[n][0] if n in seen else group_on)
+                   and g.device_online.get(n) is not False
+                   for n in g.cfg.lights)
 
     def _step_locked(self, g: LightGroup, direction: int, source: str,
                      now: datetime) -> None:
@@ -518,8 +523,13 @@ class LightController(threading.Thread):
         g.set_runtime(**fields)
 
     def _lights_on_locked(self, g: LightGroup) -> dict[str, bool]:
+        # A light Z2M reports offline (availability) is off, whatever its
+        # retained state says: a lamp cut at the wall keeps a retained "ON".
+        # Unknown availability (None) trusts the state, as before.
         seen = self._light_on.get(g.id, {})
-        return {n: seen[n][0] if n in seen else False for n in g.cfg.lights}
+        return {n: (seen[n][0] if n in seen else False)
+                and g.device_online.get(n) is not False
+                for n in g.cfg.lights}
 
     def _publish_locked(self, g: LightGroup, payload: dict,
                         lights: tuple[str, ...] | None, now: datetime) -> None:
