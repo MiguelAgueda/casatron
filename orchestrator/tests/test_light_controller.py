@@ -1,6 +1,6 @@
 import hashlib
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -88,6 +88,16 @@ def lcfg(tmp_path):
 @pytest.fixture
 def rig(lcfg, store, clock):
     return Rig(lcfg, store, clock)
+
+
+@pytest.fixture
+def rig_pi(tmp_path, store, clock):
+    """Like rig, with the remote's power button handled on the Pi (spec 5.3)."""
+    p = tmp_path / "config-pi.yaml"
+    p.write_text(LIGHTS_YAML + "    remote_power: pi\n")
+    cfg = load_config(p)
+    assert cfg.light_groups[0].remote_power == "pi"
+    return Rig(cfg, store, clock)
 
 
 # -- turn-on ---------------------------------------------------------------
@@ -254,6 +264,139 @@ def test_power_action_enters_manual_without_publishing(rig):
     assert rig.g.mode == "manual" and rig.g.manual_source == "remote"
     rig.tick_range(t, t + timedelta(minutes=10), step_s=10)
     assert rig.calls == []
+
+
+def test_power_binding_publishes_nothing(rig):
+    """remote_power: binding (the default) is exactly the old behavior."""
+    assert rig.g.cfg.remote_power == "binding"
+    rig.turn_on()
+    rig.sent.clear()
+    t = rig.ev.on_at + timedelta(minutes=5)
+    for dt in (0, 0.1, 2):  # no debounce either: nothing is published anyway
+        rig.ctl.on_remote(GID, "power", t + timedelta(seconds=dt))
+    assert rig.sent == []
+    assert rig.g.mode == "manual" and rig.g.manual_source == "remote"
+    assert rig.g.last_on is True
+
+
+def test_power_pi_toggles_off_then_on(rig_pi):
+    rig = rig_pi
+    rig.turn_on()
+    rig.sent.clear()
+    t = rig.ev.on_at + timedelta(minutes=5)
+    rig.ctl.on_remote(GID, "power", t)
+    assert rig.sent == [(GID, None, OFF_PAYLOAD)]
+    assert rig.g.mode == "manual" and rig.g.manual_source == "remote"
+    assert rig.g.last_on is False
+    assert rig.ctl.lights_on(GID) == {n: False for n in LIGHTS}
+    rig.ctl.on_remote(GID, "power", t + timedelta(seconds=1))
+    assert rig.sent[1:] == [(GID, None, {"state": "ON"})]
+    assert rig.g.mode == "manual" and rig.g.manual_source == "remote"
+    assert rig.g.last_on is True
+    assert rig.ctl.lights_on(GID) == {n: True for n in LIGHTS}
+
+
+def test_power_pi_any_light_on_turns_all_off(rig_pi):
+    t = local(2026, 11, 5, 15, 0)
+    rig_pi.ctl.on_light_state(GID, "floor_lamp", True, t)
+    rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=1))
+    assert rig_pi.sent == [(GID, None, OFF_PAYLOAD)]
+
+
+def test_power_pi_on_keeps_color_names(rig_pi):
+    """{"state": "ON"} brings each bulb back as it was, swatch names too."""
+    t = local(2026, 11, 5, 15, 0)
+    rig_pi.ctl.set_lights(GID, t, lights=("floor_lamp",), color=MAGENTA, color_name="Magenta")
+    rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=1))
+    rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=2))
+    assert rig_pi.sent[-1] == (GID, None, {"state": "ON"})
+    assert rig_pi.g.color_names["floor_lamp"] == "Magenta"
+
+
+def test_power_pi_debounce(rig_pi, caplog):
+    rig = rig_pi
+    rig.turn_on()
+    rig.sent.clear()
+    t = rig.ev.on_at + timedelta(minutes=5)
+    with caplog.at_level("INFO", logger="casatron.light_controller"):
+        rig.ctl.on_remote(GID, "power", t)
+        rig.ctl.on_remote(GID, "power", t + timedelta(seconds=0.3))
+    assert rig.sent == [(GID, None, OFF_PAYLOAD)]
+    assert any("debounce" in r.getMessage() for r in caplog.records)
+    # Measured from the last accepted press, so 0.6 s after it counts.
+    rig.ctl.on_remote(GID, "power", t + timedelta(seconds=0.6))
+    assert rig.sent[1:] == [(GID, None, {"state": "ON"})]
+
+
+def test_power_pi_debounce_is_from_last_accepted_press(rig_pi):
+    t = local(2026, 11, 5, 15, 0)
+    for dt in (0, 0.3, 0.45):  # 0.45 is within 0.5 s of the accepted press at 0
+        rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=dt))
+    assert rig_pi.sent == [(GID, None, {"state": "ON"})]
+    rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=0.5))
+    assert rig_pi.sent[1:] == [(GID, None, OFF_PAYLOAD)]
+
+
+def test_power_pi_unknown_state_turns_on(rig_pi):
+    """Review Focus 3: nothing reported yet after a restart means off."""
+    rig_pi.g.set_runtime(last_on=True)  # persisted from before the restart
+    ctl = rig_pi.new_controller()
+    ctl.on_remote(GID, "power", local(2026, 11, 5, 15, 0))
+    assert rig_pi.sent == [(GID, None, {"state": "ON"})]
+    assert rig_pi.g.mode == "manual" and rig_pi.g.manual_source == "remote"
+
+
+def test_power_pi_falls_back_to_reported_group_state(rig_pi):
+    """Spec 5.3: per-light state first, else the group's reported state."""
+    t = local(2026, 11, 5, 15, 0)
+    rig_pi.ctl.on_group_state(GID, True, t)
+    rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=1))
+    assert rig_pi.sent == [(GID, None, OFF_PAYLOAD)]
+
+
+def test_power_pi_light_reports_beat_group_state(rig_pi):
+    t = local(2026, 11, 5, 15, 0)
+    rig_pi.ctl.on_group_state(GID, True, t)
+    for n in LIGHTS:
+        rig_pi.ctl.on_light_state(GID, n, False, t + timedelta(seconds=1))
+    rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=2))
+    assert rig_pi.sent == [(GID, None, {"state": "ON"})]
+
+
+def test_power_pi_stops_pattern(rig_pi, probe):
+    rig = rig_pi
+    t = _evening_pattern(rig)
+    rig.tick_range(t, t + timedelta(seconds=1.9), step_s=0.1)
+    at = t + timedelta(seconds=1.95)
+    rig.sent.clear()
+    rig.ctl.on_remote(GID, "power", at)
+    assert rig.sent == [(GID, None, OFF_PAYLOAD)]
+    assert rig.g.pattern is None and rig.g.pattern_started_at is None
+    assert rig.g.mode == "manual" and rig.g.manual_source == "remote"
+    rig.tick_range(at, t + timedelta(seconds=6), step_s=0.05)
+    assert rig.sent == [(GID, None, OFF_PAYLOAD)]
+
+
+def test_power_pi_logs_press_and_publish_times(rig_pi, caplog):
+    t = local(2026, 11, 5, 15, 0)
+    rig_pi.clock.set(t + timedelta(milliseconds=40))
+    with caplog.at_level("INFO", logger="casatron.light_controller"):
+        rig_pi.ctl.on_remote(GID, "power", t)
+    msgs = [r for r in caplog.records if r.msg == "remote power: press at %s, published at %s"]
+    assert len(msgs) == 1
+    press, published = msgs[0].args
+    assert press == t.astimezone(timezone.utc).isoformat()
+    assert published == (t + timedelta(milliseconds=40)).astimezone(timezone.utc).isoformat()
+
+
+def test_power_pi_other_buttons_unchanged(rig_pi):
+    rig_pi.turn_on()
+    t = rig_pi.ev.on_at + timedelta(minutes=30)
+    rig_pi.ctl.on_remote(GID, "down", t)
+    rig_pi.calls.clear()
+    rig_pi.ctl.on_remote(GID, "resume", t)
+    assert rig_pi.calls == [(GID, on_payload(rig_pi.L, target_at(rig_pi.ev, t).position,
+                                             RESUME_TRANSITION_S))]
 
 
 def test_remote_resume_is_back_to_schedule(rig):

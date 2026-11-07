@@ -10,6 +10,12 @@ Two modes per group, persisted on the LightGroup:
   starting a pattern (source "pattern"), or an on/off change Casatron did not
   command ("external").
 
+The remote's power button (spec 5.3) depends on the group's remote_power:
+with "binding" the remote's Zigbee binding toggles the lights and the press
+only means "go manual"; with "pi" Casatron toggles them itself (any light on:
+stop the pattern and turn all off; else {"state": "ON"} to all), debounced by
+POWER_DEBOUNCE_S. Either way the mode goes manual (source "remote").
+
 A pattern (living room colors spec 5.2) is a kind of manual: while
 `LightGroup.pattern` is set, each tick publishes a frame every
 pattern.interval seconds to the lights that are on, one unicast each. Back to
@@ -64,6 +70,9 @@ GLIDE_INTERVAL_S = 120
 STEP_TRANSITION_S = 0.4
 RESUME_TRANSITION_S = 2.0
 STARTUP_SETTLE_S = 5.0
+# remote_power: pi ignores a power press this soon after the last accepted one
+# (the RWL022 can resend, and a double toggle looks broken).
+POWER_DEBOUNCE_S = 0.5
 
 # Semantic remote actions on_remote accepts; mqtt.REMOTE_ACTIONS maps Z2M names onto these.
 SEMANTIC_ACTIONS = {"power", "up", "down", "resume"}
@@ -119,6 +128,8 @@ class LightController(threading.Thread):
         # had their restart check (spec 5.4) since this controller started.
         self._last_frame: dict[str, datetime] = {}
         self._pattern_checked: set[str] = set()
+        # remote_power: pi debounce: when each group's last power press was accepted.
+        self._last_power: dict[str, datetime] = {}
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
 
@@ -154,8 +165,7 @@ class LightController(threading.Thread):
                 logger.warning("%s: ignoring unknown remote action %r", g.id, action)
                 return
             if action == "power":
-                # The Zigbee binding already toggled the lights.
-                self._enter_manual_locked(g, "remote", now)
+                self._power_locked(g, now)
             elif action == "up":
                 self._step_locked(g, +1, "remote", now)
             elif action == "down":
@@ -421,6 +431,40 @@ class LightController(threading.Thread):
         for light, payload in zip(on, payloads):
             self._publish_lights_locked(g, payload, (light,), now)
             g.color_names[light] = None
+
+    def _power_locked(self, g: LightGroup, now: datetime) -> None:
+        """The remote's power button (spec 5.3)."""
+        if g.cfg.remote_power != "pi":
+            # The Zigbee binding already toggled the lights.
+            self._enter_manual_locked(g, "remote", now)
+            return
+        last = self._last_power.get(g.id)
+        if last is not None and 0 <= (now - last).total_seconds() < POWER_DEBOUNCE_S:
+            logger.info("%s: remote power: ignoring press at %s (debounce, last %s)",
+                        g.id, now.isoformat(), last.isoformat())
+            return
+        self._last_power[g.id] = now
+        if self._power_any_on_locked(g):
+            self._clear_pattern_locked(g, "remote power off")
+            self._enter_manual_locked(g, "remote", now)
+            self._publish_off_locked(g, now)
+        else:
+            # No color keys: each Hue bulb comes back exactly as it was.
+            self._enter_manual_locked(g, "remote", now)
+            self._publish_lights_locked(g, {"state": "ON"}, None, now)
+        logger.info("remote power: press at %s, published at %s",
+                    now.isoformat(), self.clock.now().astimezone(timezone.utc).isoformat())
+
+    def _power_any_on_locked(self, g: LightGroup) -> bool:
+        """Is any light on? Per-light state, else the group's reported state.
+
+        Neither known (just after a restart) counts as off (Review Focus 3).
+        """
+        group_on = g.last_on if g.id in self._state_seen else False
+        if not g.cfg.lights:
+            return group_on
+        seen = self._light_on.get(g.id, {})
+        return any(seen[n][0] if n in seen else group_on for n in g.cfg.lights)
 
     def _step_locked(self, g: LightGroup, direction: int, source: str,
                      now: datetime) -> None:
