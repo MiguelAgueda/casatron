@@ -801,6 +801,15 @@ def test_start_pattern_unknown_id_raises(rig):
     assert rig.sent == [] and rig.g.mode == "schedule" and rig.g.pattern is None
 
 
+def test_start_pattern_without_lights_raises(tmp_path, store, clock, probe):
+    p = tmp_path / "nolights.yaml"
+    p.write_text(LIGHTS_YAML.replace("    lights: [play_left, play_right, floor_lamp]\n", ""))
+    rig = Rig(load_config(p), store, clock)
+    with pytest.raises(ValueError, match="lights"):
+        rig.ctl.start_pattern(GID, "probe", local(2026, 11, 5, 15, 0))
+    assert rig.sent == [] and rig.g.pattern is None and rig.g.mode == "schedule"
+
+
 def test_start_pattern_with_all_off_turns_all_on_first(rig, probe):
     t = local(2026, 11, 5, 15, 0)
     rig.ctl.start_pattern(GID, "probe", t)

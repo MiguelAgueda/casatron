@@ -332,6 +332,19 @@ def test_pattern_start_stop(client, stub):
     assert stub.calls == []
 
 
+def test_pattern_rejected_for_group_without_lights(tmp_path, store, stub, lclock):
+    """No lights: list means no per-light unicasts, so a pattern cannot run."""
+    p = tmp_path / "nolights.yaml"
+    p.write_text(LIGHTS_YAML.replace("    lights: [play_left, play_right, floor_lamp]\n", ""))
+    cfg = load_config(p)
+    assert cfg.light_groups[0].lights == ()
+    c = TestClient(create_app(cfg, Registry(cfg, store), StubVerifier(), None, lclock,
+                              light_registry=LightRegistry(cfg, store), lights=stub))
+    r = c.post(f"/api/lights/{GID}/pattern", json={"id": "aurora"})
+    assert r.status_code == 422 and "lights" in r.json()["detail"]
+    assert stub.calls == []
+
+
 def test_unknown_group_404_set_and_pattern(client):
     assert client.post("/api/lights/nope/set", json={"state": "on"}).status_code == 404
     assert client.post("/api/lights/nope/pattern", json={"id": "aurora"}).status_code == 404

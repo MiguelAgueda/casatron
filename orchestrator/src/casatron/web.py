@@ -545,7 +545,7 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
 
     @app.post("/api/lights/{group_id}/pattern")
     async def api_light_pattern_start(group_id: str, request: Request) -> dict:
-        _group_or_404(group_id)
+        group = _group_or_404(group_id)
         body = await request.json()
         pid = body.get("id") if isinstance(body, dict) else None
         if not isinstance(pid, str):
@@ -554,6 +554,8 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             patterns_mod.get(pid)
         except KeyError:
             return _error(422, f"unknown pattern {pid!r}")
+        if not group.cfg.lights:
+            return _error(422, f"group {group_id} lists no lights; patterns need lights:")
         logger.info("light pattern start group=%s id=%s", group_id, pid)
         try:
             lights.start_pattern(group_id, pid, clock.now())

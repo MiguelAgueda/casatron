@@ -252,11 +252,14 @@ class LightController(threading.Thread):
                     self._publish_lights_locked(g, {"state": "ON"}, lights, now)
 
     def start_pattern(self, group_id: str, pattern_id: str, now: datetime) -> None:
-        """Start (or replace) a pattern. KeyError for an unknown id."""
+        """Start (or replace) a pattern. KeyError for an unknown id; ValueError
+        for a group with no lights: list (frames are per-light unicasts)."""
         now = now.astimezone(timezone.utc)
         with self._lock:
             g = self.registry.get(group_id)
             pattern = patterns.get(pattern_id)
+            if not g.cfg.lights:
+                raise ValueError(f"group {g.id} lists no lights; patterns need lights:")
             self._enter_manual_locked(g, "pattern", now, keep_pattern=True)
             logger.info("%s: pattern %s started (was %s)", g.id, pattern.id, g.pattern)
             g.set_runtime(pattern=pattern.id, pattern_started_at=now)
