@@ -6,8 +6,10 @@ value is the override if present, else the config file default.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime
 
+from casatron import ladder as ladder_mod
 from casatron import suspend
 from casatron.config import (
     Config,
@@ -25,7 +27,8 @@ LADDER_KEYS = {
     "ladder.bright.brightness_pct", "ladder.bright.kelvin",
     "ladder.soft.brightness_pct", "ladder.soft.kelvin",
 }
-SCHEDULE_KEYS = {"schedule.enabled", "schedule.on_offset_min", "schedule.end_time"}
+SCHEDULE_KEYS = {"schedule.enabled", "schedule.on_offset_min", "schedule.end_time",
+                 "schedule.curve", "schedule.min_glide_min"}
 
 _RUNTIME_FIELDS = {"mode", "manual_since", "manual_source", "last_turn_on_day",
                    "last_on", "last_position", "pattern", "pattern_started_at"}
@@ -93,6 +96,8 @@ class LightGroup:
             "enabled": o.get("schedule.enabled", s.enabled),
             "on_offset_min": o.get("schedule.on_offset_min", s.on_offset_min),
             "end_time": o.get("schedule.end_time", s.end_time.strftime("%H:%M")),
+            "curve": o.get("schedule.curve", s.curve),
+            "min_glide_min": o.get("schedule.min_glide_min", s.min_glide_min),
         }
 
     def effective_ladder(self) -> LadderConfig:
@@ -100,6 +105,10 @@ class LightGroup:
 
     def effective_schedule(self) -> LightScheduleConfig:
         return validate_light_schedule(self._schedule_dict(), f"{self.id}.schedule")
+
+    def glide_shape(self) -> Callable[[float], float]:
+        """The evening glide's curve, for evening.target_at."""
+        return ladder_mod.glide_shape(self.effective_ladder(), self.effective_schedule().curve)
 
     def _update(self, changes: dict, section: str, allowed: set[str], current: dict,
                 validate) -> None:

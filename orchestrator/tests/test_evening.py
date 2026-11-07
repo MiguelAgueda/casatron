@@ -114,3 +114,40 @@ def test_no_turn_on_due_in_repeated_hour(fold):
     assert ev.day == date(2026, 10, 31)
     assert target_at(ev, t) == Target(True, 0.0)
     assert not turn_on_due(ev, t, None)
+
+
+def test_min_glide_extends_a_short_summer_glide():
+    """July: sunset ~20:08, on at 19:48; an 8pm end would be a 12 min glide."""
+    sched = LightScheduleConfig(True, 20, time(20, 0), min_glide_min=90)
+    ev = evening_for(local(2026, 7, 1, 12, 0), LOC, sched, LA)
+    assert ev.end_at == ev.on_at + timedelta(minutes=90)
+    assert target_at(ev, ev.on_at + timedelta(minutes=45)).position == pytest.approx(0.5)
+
+
+def test_min_glide_leaves_a_long_winter_glide_alone():
+    sched = LightScheduleConfig(True, 20, time(20, 0), min_glide_min=90)
+    ev = evening_for(local(2026, 11, 5, 12, 0), LOC, sched, LA)
+    assert ev.end_at == local(2026, 11, 5, 20, 0)
+
+
+def test_min_glide_rescues_on_after_end():
+    """With a minimum glide, an end_time before turn-on still glides."""
+    sched = LightScheduleConfig(True, 20, time(19, 0), min_glide_min=60)
+    ev = evening_for(local(2026, 6, 21, 12, 0), LOC, sched, LA)
+    assert ev.end_at == ev.on_at + timedelta(minutes=60)
+    assert target_at(ev, ev.on_at) == Target(True, 1.0)
+
+
+def test_min_glide_off_by_default():
+    ev = evening_for(local(2026, 7, 1, 12, 0), LOC, LightScheduleConfig(True, 20, time(20, 0)), LA)
+    assert ev.end_at == local(2026, 7, 1, 20, 0)
+
+
+def test_target_at_applies_the_shape_to_the_glide_only():
+    ev = evening_for(local(2026, 11, 5, 12, 0), LOC, SCHED, LA)
+    sq = lambda p: p * p
+    mid = ev.on_at + (ev.end_at - ev.on_at) / 2
+    assert target_at(ev, mid, sq).position == pytest.approx(0.25)
+    assert target_at(ev, ev.on_at, sq) == Target(True, 1.0)
+    assert target_at(ev, ev.end_at, sq) == Target(True, 0.0)
+    assert target_at(ev, local(2026, 11, 5, 15, 0), sq) == Target(False, None)

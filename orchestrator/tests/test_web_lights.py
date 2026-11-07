@@ -108,10 +108,13 @@ def test_state_includes_light_groups_shape(client, lreg, lcfg, lclock):
     assert set(gj) == GROUP_KEYS
     assert gj["kelvin"] == 4000 and gj["brightness_pct"] == 100.0
     assert gj["target"] == {"on": False, "position": None}
-    assert set(gj["tonight"]) == {"sunrise", "sunset", "on_at", "end_at", "next_sunrise"}
+    assert set(gj["tonight"]) == {"sunrise", "sunset", "on_at", "end_at", "end_time_at",
+                                  "next_sunrise"}
     ev = evening_for(lclock.now(), lcfg.location, g.effective_schedule(), LA)
     assert gj["tonight"]["on_at"] == ev.on_at.isoformat()
-    assert gj["schedule"] == {"enabled": True, "on_offset_min": 20, "end_time": "22:00"}
+    assert gj["schedule"] == {"enabled": True, "on_offset_min": 20, "end_time": "22:00",
+                              "curve": "linear", "min_glide_min": 0}
+    assert gj["tonight"]["end_time_at"] == ev.end_at.isoformat()   # no minimum glide
     assert set(gj["ladder"]) == {"bright", "soft"}
     assert gj["devices"][0] == {"name": "play_left", "online": None}
     assert gj["remote"] == {"name": "living_room_dimmer", "online": None, "battery": None}
@@ -160,6 +163,15 @@ def test_schedule_edit_persists_and_reapplies(client, lreg, stub):
     assert stub.calls == [("reapply", GID)]
 
 
+def test_schedule_glide_options_edit(client, lreg, stub):
+    r = client.post(f"/api/lights/{GID}/schedule", json={"curve": "even", "min_glide_min": 90})
+    assert r.status_code == 200
+    s = lreg.get(GID).effective_schedule()
+    assert s.curve == "even" and s.min_glide_min == 90
+    gj = client.get("/api/state").json()["light_groups"][0]
+    assert gj["schedule"]["curve"] == "even" and gj["schedule"]["min_glide_min"] == 90
+
+
 def test_ladder_edit_persists_and_reapplies(client, lreg, stub):
     r = client.post(f"/api/lights/{GID}/ladder", json={"soft": {"kelvin": 2000}})
     assert r.status_code == 200
@@ -177,7 +189,9 @@ def test_invalid_ladder_edit_is_422_and_not_persisted(client, store, stub, body)
 
 
 @pytest.mark.parametrize("body", [{"enabled": "false"}, {"enabled": 0}, {"end_time": "11:00"},
-                                  {"on_offset_min": 1.5}, {"nope": 1}])
+                                  {"on_offset_min": 1.5}, {"nope": 1},
+                                  {"curve": 1}, {"curve": "tanh"}, {"min_glide_min": "90"},
+                                  {"min_glide_min": False}, {"min_glide_min": 300}])
 def test_invalid_schedule_edit_is_422_and_not_persisted(client, store, stub, body):
     assert client.post(f"/api/lights/{GID}/schedule", json=body).status_code == 422
     assert store.get_overrides(GID) == {}

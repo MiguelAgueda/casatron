@@ -44,6 +44,8 @@ KELVIN_MAX = 6500
 ON_OFFSET_MIN_MIN = 0
 ON_OFFSET_MAX_MIN = 90
 END_TIME_EARLIEST = dtime(12, 0)
+GLIDE_CURVES = ("linear", "even")
+MIN_GLIDE_MAX_MIN = 240
 
 
 class ConfigError(Exception):
@@ -117,6 +119,8 @@ class LightScheduleConfig:
     enabled: bool
     on_offset_min: int
     end_time: dtime
+    curve: str = "linear"        # GLIDE_CURVES; see ladder.glide_shape
+    min_glide_min: int = 0       # 0 = off; else the glide lasts at least this long
 
 
 @dataclass(frozen=True)
@@ -255,7 +259,16 @@ def validate_light_schedule(raw: dict, ctx: str) -> LightScheduleConfig:
         on_offset_min=_int_in(raw.get("on_offset_min", 20),
                               ON_OFFSET_MIN_MIN, ON_OFFSET_MAX_MIN, f"{ctx}.on_offset_min"),
         end_time=end,
+        curve=_curve(raw.get("curve", "linear"), f"{ctx}.curve"),
+        min_glide_min=_int_in(raw.get("min_glide_min", 0), 0, MIN_GLIDE_MAX_MIN,
+                              f"{ctx}.min_glide_min"),
     )
+
+
+def _curve(raw: object, ctx: str) -> str:
+    if raw not in GLIDE_CURVES:
+        raise ConfigError(f"{ctx}: {raw!r} not in {list(GLIDE_CURVES)}")
+    return raw
 
 
 def _location(raw: object) -> Location:

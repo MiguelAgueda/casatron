@@ -1,7 +1,7 @@
 import pytest
 
 from casatron.config import LadderConfig, LadderEnd
-from casatron.ladder import (PRESS_STEPS, LadderPoint, brightness_pct_of, kelvin_of,
+from casatron.ladder import (PRESS_STEPS, LadderPoint, brightness_pct_of, glide_shape, kelvin_of,
                              on_payload, point_at, step_down, step_position, step_up)
 
 L = LadderConfig(LadderEnd(100, 4000), LadderEnd(25, 2200))
@@ -47,3 +47,41 @@ def test_brightness_never_zero():
 def test_unit_conversions():
     assert kelvin_of(250) == 4000 and kelvin_of(455) == 2198
     assert brightness_pct_of(254) == 100
+
+
+def test_linear_glide_shape_is_identity():
+    f = glide_shape(L, "linear")
+    assert [f(p) for p in (0.0, 0.3, 1.0)] == [0.0, 0.3, 1.0]
+
+
+def _pct(ladder, p):
+    b, s = ladder.bright.brightness_pct, ladder.soft.brightness_pct
+    return s + (b - s) * p
+
+
+def test_even_glide_shape_is_even_in_perceived_brightness():
+    """Perceived brightness ~ cube root of light: halfway through the glide the
+    cube root of the brightness is halfway between the ends' cube roots."""
+    lad = LadderConfig(LadderEnd(100, 4000), LadderEnd(10, 2200))
+    f = glide_shape(lad, "even")
+    assert f(1.0) == pytest.approx(1.0) and f(0.0) == pytest.approx(0.0)
+    mid = (100 ** (1 / 3) + 10 ** (1 / 3)) / 2
+    assert _pct(lad, f(0.5)) ** (1 / 3) == pytest.approx(mid)
+    assert f(0.5) == pytest.approx(0.3249, abs=1e-4)   # 39% brightness, vs 55% linear
+
+
+def test_even_glide_shape_is_monotonic_and_below_linear():
+    f = glide_shape(L, "even")
+    vals = [f(i / 100) for i in range(101)]
+    assert vals == sorted(vals)
+    assert all(f(p) <= p + 1e-12 for p in (0.1, 0.5, 0.9))
+
+
+def test_even_glide_shape_with_equal_brightness_ends_is_linear():
+    f = glide_shape(LadderConfig(LadderEnd(50, 4000), LadderEnd(50, 2200)), "even")
+    assert f(0.25) == pytest.approx(0.25)
+
+
+def test_glide_shape_clamps():
+    f = glide_shape(L, "even")
+    assert f(1.5) == pytest.approx(1.0) and f(-0.5) == pytest.approx(0.0)

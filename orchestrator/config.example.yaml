@@ -54,6 +54,8 @@ light_groups:
       enabled: true
       on_offset_min: 20                           # minutes before sunset
       end_time: "22:00"
+      curve: linear          # or "even": dims faster early so each minute looks alike
+      min_glide_min: 0       # e.g. 90: the glide lasts at least this long (summer sunsets)
 # The dollhouse home screen's floor plan (optional; without it the page shows
 # a plain list). Plan units are arbitrary.
 # Each floor's origin is its top-left corner, x to the right, y down the page.

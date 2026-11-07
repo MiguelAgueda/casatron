@@ -1,6 +1,7 @@
 """Pure ladder math: white-to-orange positions and the only Z2M light payloads."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .config import LadderConfig
@@ -32,6 +33,26 @@ def point_at(ladder: LadderConfig, p: float) -> LadderPoint:
     pct = s.brightness_pct + (b.brightness_pct - s.brightness_pct) * p
     mired = 1e6 / s.kelvin + (1e6 / b.kelvin - 1e6 / s.kelvin) * p
     return LadderPoint(max(1, _round(pct * 254 / 100)), _round(mired))
+
+
+
+def glide_shape(ladder: LadderConfig, curve: str) -> Callable[[float], float]:
+    """The schedule's glide curve: maps the linear position (1 at turn-on, 0 at
+    the end) to the ladder position sent. Only the evening glide is shaped; the
+    slider and +/- presses stay linear on the ladder.
+
+    "even": perceived brightness goes roughly as the cube root of light, so the
+    brightness's cube root falls in a straight line. Colour rides the same
+    position, so it warms on the same curve."""
+    b, s = float(ladder.bright.brightness_pct), float(ladder.soft.brightness_pct)
+    if curve != "even" or b <= s:
+        return lambda p: min(1.0, max(0.0, p))
+    cb, cs = b ** (1 / 3), s ** (1 / 3)
+
+    def even(p: float) -> float:
+        p = min(1.0, max(0.0, p))
+        return ((cs + (cb - cs) * p) ** 3 - s) / (b - s)
+    return even
 
 
 # Remote and app +/- presses move between the grid points 0, 0.1 ... 1.0:

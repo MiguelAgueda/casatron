@@ -144,6 +144,22 @@ def test_invalid_light_schedule_rejected(sched):
         validate_light_schedule(sched, "x")
 
 
+@pytest.mark.parametrize("sched", [
+    {"curve": "tanh"}, {"curve": 1}, {"min_glide_min": -1}, {"min_glide_min": 241},
+    {"min_glide_min": True}, {"min_glide_min": 1.5},
+])
+def test_invalid_glide_options_rejected(sched):
+    with pytest.raises(ConfigError):
+        validate_light_schedule(sched, "x")
+
+
+def test_glide_options_default_and_accepted():
+    s = validate_light_schedule({}, "x")
+    assert s.curve == "linear" and s.min_glide_min == 0
+    s = validate_light_schedule({"curve": "even", "min_glide_min": 90}, "x")
+    assert s.curve == "even" and s.min_glide_min == 90
+
+
 def test_valid_light_schedule_accepted():
     s = validate_light_schedule({"enabled": False, "on_offset_min": 0, "end_time": "12:00"}, "x")
     assert s == LightScheduleConfig(False, 0, time(12, 0))

@@ -319,7 +319,7 @@ class LightController(threading.Thread):
             g = self.registry.get(group_id)
             if g.mode != "schedule" or not g.last_on or not self._in_control(g, now):
                 return
-            target = target_at(self._evening(g, now), now)
+            target = target_at(self._evening(g, now), now, g.glide_shape())
             if not target.on:
                 return  # never off on our own
             logger.info("%s: reapply at position %.3f", g.id, target.position)
@@ -358,7 +358,7 @@ class LightController(threading.Thread):
                             g.id, g.manual_source, since.isoformat())
                 g.set_runtime(last_turn_on_day=ev.day)
                 return
-            target = target_at(ev, now)
+            target = target_at(ev, now, g.glide_shape())
             if not target.on:
                 return
             position = target.position
@@ -377,15 +377,16 @@ class LightController(threading.Thread):
             return
         if g.mode != "schedule" or not g.last_on or g.id not in self._state_seen:
             return
-        if not target_at(ev, now).on:
+        shape = g.glide_shape()
+        if not target_at(ev, now, shape).on:
             return
         last = self._last_glide.get(g.id)
         if last is not None and now - last < timedelta(seconds=GLIDE_INTERVAL_S):
             return
         self._last_glide[g.id] = now
-        ahead = target_at(ev, now + timedelta(seconds=GLIDE_INTERVAL_S))
+        ahead = target_at(ev, now + timedelta(seconds=GLIDE_INTERVAL_S), shape)
         # Just before sunrise the look-ahead is "off"; hold where we are.
-        position = ahead.position if ahead.on else target_at(ev, now).position
+        position = ahead.position if ahead.on else target_at(ev, now, shape).position
         ladder = g.effective_ladder()
         if point_at(ladder, position) == self._last_point.get(g.id):
             return  # steady hold after end_time
@@ -495,7 +496,7 @@ class LightController(threading.Thread):
             logger.info("%s: schedule disabled or paused; lights unchanged", g.id)
             return
         ev = self._evening(g, now)
-        target = target_at(ev, now)
+        target = target_at(ev, now, g.glide_shape())
         if not target.on:
             self._publish_off_locked(g, now)
             return

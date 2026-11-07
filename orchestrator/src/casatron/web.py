@@ -112,7 +112,7 @@ def light_group_json(group: LightGroup, now: datetime, tz: ZoneInfo,
     ladder = group.effective_ladder()
     sched = group.effective_schedule()
     ev = evening_for(now, location, sched, tz)
-    target = target_at(ev, now)
+    target = target_at(ev, now, group.glide_shape())
     suspend_until = group.suspension(now)
     bri, ct = group.reported_brightness, group.reported_color_temp
     light_rows = []
@@ -161,6 +161,8 @@ def light_group_json(group: LightGroup, now: datetime, tz: ZoneInfo,
             "sunset": ev.sunset.isoformat(),
             "on_at": ev.on_at.isoformat(),
             "end_at": ev.end_at.isoformat(),
+            # end_time tonight before any minimum glide: the editor's drafts start here
+            "end_time_at": datetime.combine(ev.day, sched.end_time, tzinfo=tz).isoformat(),
             "next_sunrise": ev.next_sunrise.isoformat(),
         },
         "ladder": {
@@ -173,6 +175,8 @@ def light_group_json(group: LightGroup, now: datetime, tz: ZoneInfo,
             "enabled": sched.enabled,
             "on_offset_min": sched.on_offset_min,
             "end_time": sched.end_time.strftime("%H:%M"),
+            "curve": sched.curve,
+            "min_glide_min": sched.min_glide_min,
         },
         "suspend_until": suspend_until.isoformat() if suspend_until else None,
         "devices": [{"name": n, "online": group.device_online.get(n)}
@@ -227,6 +231,12 @@ def _check_schedule_body(body: Any) -> str | None:
         elif key == "end_time":
             if not isinstance(val, str):
                 return "end_time must be an HH:MM string"
+        elif key == "curve":
+            if not isinstance(val, str):
+                return "curve must be a string"
+        elif key == "min_glide_min":
+            if not _is_int(val):
+                return "min_glide_min must be an integer"
         else:
             return f"unknown schedule field {key!r}"
     return None

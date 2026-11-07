@@ -9,7 +9,7 @@ from casatron import patterns
 from casatron.color import Color, color_payload
 from casatron.config import load_config
 from casatron.evening import evening_for, target_at
-from casatron.ladder import OFF_PAYLOAD, PRESS_STEPS, on_payload, step_up
+from casatron.ladder import OFF_PAYLOAD, PRESS_STEPS, glide_shape, on_payload, step_up
 from casatron.light_controller import (
     GLIDE_INTERVAL_S,
     RESUME_TRANSITION_S,
@@ -146,6 +146,38 @@ def test_glide_brightness_and_warmth_fall_monotonically(rig):
     assert all(a["brightness"] >= b["brightness"] for a, b in zip(ons, ons[1:]))
     assert all(a["color_temp"] <= b["color_temp"] for a, b in zip(ons, ons[1:]))
     assert ons[-1] == on_payload(rig.L, 0.0, 120)
+
+
+def test_even_curve_glide_aims_at_the_shaped_position(rig):
+    rig.g.update_schedule({"curve": "even"})
+    rig.turn_on()
+    t = rig.ev.on_at + timedelta(seconds=120)
+    rig.tick_at(t)
+    shape = glide_shape(rig.L, "even")
+    expected = target_at(rig.ev, t + timedelta(seconds=120), shape).position
+    assert expected < target_at(rig.ev, t + timedelta(seconds=120)).position
+    assert rig.calls == [(GID, on_payload(rig.L, expected, 120))]
+
+
+def test_even_curve_resume_mid_glide_uses_shaped_position(rig):
+    rig.g.update_schedule({"curve": "even"})
+    mid = rig.ev.on_at + (rig.ev.end_at - rig.ev.on_at) / 2
+    rig.clock.set(mid)
+    rig.ctl.resume(GID, mid)
+    p = glide_shape(rig.L, "even")(0.5)
+    assert rig.calls[-1] == (GID, on_payload(rig.L, p, RESUME_TRANSITION_S))
+
+
+def test_min_glide_moves_the_hold(rig):
+    """A 4 h minimum glide on a Nov 5 evening (on ~16:37, end 22:00) ends ~20:37+."""
+    rig.g.update_schedule({"min_glide_min": 240, "end_time": "12:00"})
+    ev = evening_for(rig.clock.now(), rig.lcfg.location, rig.g.effective_schedule(), LA)
+    assert ev.end_at == ev.on_at + timedelta(hours=4)
+    rig.tick_at(ev.on_at)
+    rig.calls.clear()
+    t = ev.on_at + timedelta(hours=2)
+    rig.ctl.resume(GID, t)
+    assert rig.calls[-1][1]["brightness"] == on_payload(rig.L, 0.5, 2.0)["brightness"]
 
 
 def test_hold_after_end_publishes_once_then_nothing(rig):

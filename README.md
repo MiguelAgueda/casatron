@@ -60,7 +60,10 @@ on shortly before sunset (`astral`) and glides from a white to a soft orange
 along a ladder until `end_time`; a Hue Dimmer remote can take over, and the web
 page has a Timeline card for it. On the page, a slider sets any point between
 the soft and bright ends (`POST /api/lights/{id}/command {"position": 0..1}`),
-and each +/− press on the page or the remote moves 10% of the way. Setup, including the dongle, is in
+and each +/− press on the page or the remote moves 10% of the way. The schedule
+can glide in a straight line or on an "even-looking" curve (the brightness's
+cube root falls linearly), and a shortest glide stretches the end past
+`end_time` when a late summer sunset leaves too little time. Setup, including the dongle, is in
 `docs/zigbee-setup.md`; the design is
 `docs/superpowers/specs/2026-11-05-ambient-lights-design.md`.
 

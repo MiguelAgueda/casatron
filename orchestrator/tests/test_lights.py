@@ -96,6 +96,15 @@ def test_update_schedule_end_time(lcfg, store, group):
     assert fresh(lcfg, store).effective_schedule().end_time == time(22, 15)
 
 
+def test_update_schedule_glide_options(lcfg, store, group):
+    group.update_schedule({"curve": "even", "min_glide_min": 90})
+    s = fresh(lcfg, store).effective_schedule()
+    assert s.curve == "even" and s.min_glide_min == 90
+    with pytest.raises(ConfigError):
+        group.update_schedule({"curve": "wiggly"})
+    assert fresh(lcfg, store).effective_schedule().curve == "even"
+
+
 def test_name_comes_from_config_even_with_stored_override(lcfg, store, group):
     store.set_override(group.id, "name", "Lounge")
     assert fresh(lcfg, store).name == "Living Room"
