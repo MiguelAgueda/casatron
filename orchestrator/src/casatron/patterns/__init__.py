@@ -38,6 +38,9 @@ _REGISTRY: dict[str, Pattern] = {}
 
 
 def register(p: Pattern) -> Pattern:
+    """Add a pattern; ValueError if its id is already taken."""
+    if p.id in _REGISTRY:
+        raise ValueError(f"pattern id {p.id!r} is already registered")
     _REGISTRY[p.id] = p
     return p
 

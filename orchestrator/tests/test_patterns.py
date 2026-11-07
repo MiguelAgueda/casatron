@@ -39,3 +39,13 @@ def test_party_lights_120_apart():
 def test_get_unknown_raises():
     with pytest.raises(KeyError):
         get("nope")
+
+
+def test_register_duplicate_id_raises():
+    from casatron.patterns import _REGISTRY, register
+    before = dict(_REGISTRY)
+    dup = Pattern("aurora", "Other", "", "", ("#ffffff",) * 3, 2.0,
+                  lambda t, i, n: Frame(Color(kelvin=2700), 50))
+    with pytest.raises(ValueError, match="aurora"):
+        register(dup)
+    assert _REGISTRY == before and get("aurora").name == "Aurora"
