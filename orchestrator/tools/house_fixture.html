@@ -1,0 +1,71 @@
+<!doctype html>
+<!-- Dev-only: draws the house from /api/house with fixture statuses.
+     Served by tools/preview_ui.py at /dev/house. Not shipped. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>House fixture</title>
+<style>
+  body { margin: 0; background: #0b0d11; color: #e9edf2; font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  .bar { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px; }
+  .bar button { background: #171c23; color: #e9edf2; border: 1px solid #262e38; border-radius: 8px; padding: 6px 10px; font: inherit; }
+  .bar button.on { border-color: #52a9ff; }
+  #phone { width: 380px; max-width: 100%; height: 720px; border: 1px solid #2c333d; border-radius: 30px; overflow: hidden;
+    background: radial-gradient(120% 70% at 50% 38%, #151b24 0%, #0e1116 65%); margin: 0 auto; }
+  #house { display: block; width: 100%; height: auto; margin-top: 30px; }
+  #tapped { text-align: center; color: #8792a0; padding: 6px; }
+</style>
+</head>
+<body>
+<div class="bar" id="bar"></div>
+<div id="phone"><svg id="house"></svg></div>
+<div id="tapped">tap a room</div>
+<script src="/static/house.js"></script>
+<script>
+const H = CasatronHouse, COOL = H.MODE_RGB.cool, WARM = H.kColor(2900);
+const lights = (on, fx = {}) => ({ on, kelvin: 2900, brightness_pct: 62,
+  fixtures: Object.assign({ play_left: on ? "on" : "off", play_right: on ? "on" : "off", floor_lamp: on ? "on" : "off" }, fx) });
+const FIXTURES = {
+  structure: {},
+  evening: {
+    bedroom: { title: "Bedroom", lines: [{ text: "78.4° · cooling to 72°", rgb: COOL }], paused: false, offline: false,
+      ac: { state: "on", rgb: COOL }, lights: null },
+    living: { title: "Living Room", lines: [{ text: "62% · 2900 K", rgb: WARM }], paused: false, offline: false, ac: null, lights: lights(true) },
+  },
+  heat: {
+    bedroom: { title: "Bedroom", lines: [{ text: "64.1° · heating to 70°", rgb: H.MODE_RGB.heat }], paused: false, offline: false,
+      ac: { state: "on", rgb: H.MODE_RGB.heat }, lights: null },
+    living: { title: "Living Room", lines: [{ text: "off", rgb: null }], paused: false, offline: false, ac: null, lights: lights(false) },
+  },
+  off: {
+    bedroom: { title: "Bedroom", lines: [{ text: "79.1° · off until 10:30 PM", rgb: null }], paused: false, offline: false, ac: { state: "off", rgb: COOL }, lights: null },
+    living: { title: "Living Room", lines: [{ text: "off · on at 4:52 PM", rgb: null }], paused: false, offline: false, ac: null, lights: lights(false) },
+  },
+  paused: {
+    bedroom: { title: "Bedroom", lines: [{ text: "78.4° · cooling to 72°", rgb: COOL }], paused: true, offline: false, ac: { state: "on", rgb: COOL }, lights: null },
+    living: { title: "Living Room", lines: [{ text: "62% · 2900 K", rgb: WARM }], paused: true, offline: false, ac: null, lights: lights(true) },
+  },
+  offline: {
+    bedroom: { title: "Bedroom", lines: [{ text: "offline · last seen 7:31 PM", rgb: null }], paused: false, offline: true, ac: { state: "offline", rgb: COOL }, lights: null },
+    living: { title: "Living Room", lines: [{ text: "62% · 2900 K · 1 offline", rgb: WARM }], paused: false, offline: false, ac: null,
+      lights: lights(true, { floor_lamp: "offline" }) },
+  },
+  longname: {
+    bedroom: { title: "Bedroom With A Very Long Name", lines: [{ text: "78.4° · cooling to 72° and then some more text", rgb: COOL }],
+      paused: false, offline: false, ac: { state: "on", rgb: COOL }, lights: null },
+  },
+};
+let layout = null, current = "evening";
+function draw() {
+  H.render(document.getElementById("house"), layout, FIXTURES[current], (id) => { document.getElementById("tapped").textContent = "tapped " + id; });
+  document.querySelectorAll("#bar button").forEach((b) => b.classList.toggle("on", b.dataset.f === current));
+}
+for (const k of Object.keys(FIXTURES)) {
+  const b = document.createElement("button"); b.textContent = k; b.dataset.f = k;
+  b.onclick = () => { current = k; draw(); }; document.getElementById("bar").appendChild(b);
+}
+fetch("/api/house").then((r) => r.json()).then((j) => { layout = j; window.layout = j; draw(); });
+</script>
+</body>
+</html>
