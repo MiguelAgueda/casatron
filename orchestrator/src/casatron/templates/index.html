@@ -110,7 +110,8 @@
   .paused-note, .badge[data-field="paused-badge"] { display: flex; align-items: center; gap: 7px; color: var(--warn);
     background: rgba(255,184,79,0.08); border: 1px solid rgba(255,184,79,0.3); }
   .paused-note[hidden], .badge[data-field="paused-badge"][hidden] { display: none; }
-  .grab-zone { padding: 6px 0 10px; margin-top: -8px; touch-action: none; cursor: grab; }
+  .grab-zone { padding: 12px 0 16px; margin-top: -8px; touch-action: none; cursor: grab; }
+  .unit.shown > .unit-head, .unit.shown > .hero, .unit.shown > .readout { touch-action: none; }
   .grab-zone .grab { margin-bottom: 0; }
   .pz > summary, .more > summary { display: none; }
   .pz[open] { display: grid; gap: 0.6rem; margin: 0.3rem 0 0.6rem; padding: 0.8rem; border-radius: 14px;
@@ -1931,12 +1932,18 @@ document.getElementById("scrim").addEventListener("click", () => {
   closeSheet();
 });
 
+/* The sheet's top is a drag handle: the grabber plus the button-free header
+   of the open card (name/status, the temperature or light readout). Only a
+   tap on the grabber itself toggles More. */
+const DRAG_FROM = "#grab, .unit.shown > .unit-head, .unit.shown > .hero, .unit.shown > .readout";
 (function grabber() {
-  const zone = document.getElementById("grab");
+  const zone = sheetEl;
   let drag = null;
   const shownMore = () => document.querySelector(".sheet-cards .unit.shown [data-field=more-d]");
   zone.addEventListener("pointerdown", (e) => {
-    drag = { y: e.clientY, id: e.pointerId };
+    const from = e.target.closest(DRAG_FROM);
+    if (!from) return;
+    drag = { y: e.clientY, id: e.pointerId, onGrab: from.id === "grab" };
     try { zone.setPointerCapture(e.pointerId); } catch (err) { /* not capturable */ }
     sheetEl.style.transition = "none";
   });
@@ -1947,7 +1954,7 @@ document.getElementById("scrim").addEventListener("click", () => {
   });
   const end = (e, done) => {
     if (!drag || e.pointerId !== drag.id) return;
-    const dy = e.clientY - drag.y;
+    const dy = e.clientY - drag.y, onGrab = drag.onGrab;
     drag = null;
     sheetEl.style.transition = "";
     sheetEl.style.transform = "";
@@ -1963,7 +1970,7 @@ document.getElementById("scrim").addEventListener("click", () => {
       if (panel) panel.open = false;
       else if (more && more.open) more.open = false;
       else closeSheet();
-    } else if (Math.abs(dy) < 8 && more) {
+    } else if (Math.abs(dy) < 8 && more && onGrab) {
       more.open = !more.open;
     }
   };
