@@ -24,8 +24,12 @@
 <script src="/static/house.js"></script>
 <script>
 const H = CasatronHouse, COOL = H.MODE_RGB.cool, WARM = H.kColor(2900);
+/* fx: { name: state | {state, rgb, brightness_pct} } overrides */
+const fixture = (v) => (typeof v === "string" ? { state: v, rgb: null, brightness_pct: null } : v);
 const lights = (on, fx = {}) => ({ on, kelvin: 2900, brightness_pct: 62,
-  fixtures: Object.assign({ play_left: on ? "on" : "off", play_right: on ? "on" : "off", floor_lamp: on ? "on" : "off" }, fx) });
+  fixtures: Object.fromEntries(Object.entries(Object.assign(
+    { play_left: on ? "on" : "off", play_right: on ? "on" : "off", floor_lamp: on ? "on" : "off" }, fx)).map(([n, v]) => [n, fixture(v)])) });
+const MAGENTA = [226, 64, 255];
 const FIXTURES = {
   structure: {},
   evening: {
@@ -51,6 +55,10 @@ const FIXTURES = {
     living: { title: "Living Room", lines: [{ text: "62% · 2900 K · 1 offline", rgb: WARM }], paused: false, offline: false, ac: null,
       lights: lights(true, { floor_lamp: "offline" }) },
   },
+  colors: {
+    living: { title: "Living Room", lines: [{ text: "mixed colors · 2 of 3 on", rgb: [241, 132, 198] }], paused: false, offline: false, ac: null,
+      lights: lights(true, { play_right: "off", floor_lamp: { state: "on", rgb: MAGENTA, brightness_pct: 67 } }) },
+  },
   longname: {
     bedroom: { title: "Bedroom With A Very Long Name", lines: [{ text: "78.4° · cooling to 72° and then some more text", rgb: COOL }],
       paused: false, offline: false, ac: { state: "on", rgb: COOL }, lights: null },
@@ -58,7 +66,7 @@ const FIXTURES = {
 };
 let layout = null, current = "evening";
 function draw() {
-  H.render(document.getElementById("house"), layout, FIXTURES[current], (id) => { document.getElementById("tapped").textContent = "tapped " + id; });
+  H.render(document.getElementById("house"), layout, FIXTURES[current], (id, fx) => { document.getElementById("tapped").textContent = "tapped " + id + (fx ? " / " + fx : ""); });
   document.querySelectorAll("#bar button").forEach((b) => b.classList.toggle("on", b.dataset.f === current));
 }
 for (const k of Object.keys(FIXTURES)) {

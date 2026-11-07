@@ -2069,7 +2069,7 @@ const rowsEl = document.getElementById("rows");
 const sheetEl = document.getElementById("sheet");
 const switcherEl = document.getElementById("switcher");
 let layout = { floors: [], devices: [], planned: [] };
-let lastState = null, houseView = null, openRoom = null, pressedRoom = null, lastHouseKey = "", sheetOpenedAt = 0;
+let lastState = null, houseView = null, openRoom = null, pressedRoom = null, lastHouseKey = "", lastHouseShape = "", sheetOpenedAt = 0;
 const roomOf = new Map();          /* device id -> room id ("dev:<id>" when unplaced) */
 const devicesIn = new Map();       /* room id -> [{kind, id}] in /api/state order */
 const chosenDevice = new Map();    /* room id -> device id shown when a room has two */
@@ -2102,24 +2102,45 @@ function unitSummary(u) {
            ac: { state: on ? "on" : "off", rgb: modeRgb(mode) }, on };
 }
 
+/* Average of colors, or null for none. */
+const avgRgb = (cs) => (cs.length ? [0, 1, 2].map((j) => Math.round(cs.reduce((s, c) => s + c[j], 0) / cs.length)) : null);
+
 function lightSummary(g, nowIso) {
-  const devs = g.devices || [];
+  const devs = g.devices || [], L = g.lights || [];
   const down = devs.filter((d) => d.online === false).length;
   const fixtures = {};
   const on = g.on === true;
-  for (const d of devs) fixtures[d.name] = d.online === false ? "offline" : on ? "on" : "off";
+  if (L.length) {
+    for (const l of L) {
+      const lit = l.on === true || (l.on == null && on);   /* no report yet: as the group */
+      fixtures[l.name] = { state: l.online === false ? "offline" : lit ? "on" : "off",
+                           rgb: lightRgb(l), brightness_pct: l.brightness_pct ?? null };
+    }
+  } else {
+    for (const d of devs) fixtures[d.name] = { state: d.online === false ? "offline" : on ? "on" : "off", rgb: null, brightness_pct: null };
+  }
   const lights = { on, kelvin: g.kelvin, brightness_pct: g.brightness_pct, fixtures };
   if (devs.length && down === devs.length) {
     lights.on = false;
     return { text: "offline", rgb: null, offline: true, lights, on: false };
   }
+  const lit = L.filter(lightLit), online = L.filter((l) => l.online !== false);
+  const rgbs = lit.map(lightRgb).filter(Boolean);
+  const names = new Set(lit.map((l) => l.color_name || null));
+  /* unnamed colors that visibly differ (whites picked per light, a Hue app
+     change) also read as mixed; the schedule sends one payload to all */
+  const spread = g.mode !== "schedule" && rgbs.some((c) => c.some((v, j) => Math.abs(v - rgbs[0][j]) > 16));
   let text;
-  if (on) text = `${Math.round(g.brightness_pct || 0)}% · ${g.kelvin ? k10(g.kelvin) : "?"} K`;
+  if (on && lit.length && g.pattern) text = `▶ ${g.pattern.name}`;
+  else if (on && lit.length && names.size === 1 && lit[0].color_name) text = lit[0].color_name;
+  else if (on && lit.length && (names.size > 1 || spread)) text = "mixed colors";
+  else if (on) text = `${Math.round(g.brightness_pct || 0)}% · ${g.kelvin ? k10(g.kelvin) : "?"} K`;
   else if (g.schedule.enabled && !g.suspend_until && Date.parse(g.tonight.on_at) > Date.parse(nowIso)) {
     text = `off · on at ${clockOf(g.tonight.on_at)}`;
   } else text = "off";
+  if (on && lit.length && lit.length < online.length) text += ` · ${lit.length} of ${online.length} on`;
   if (down) text += ` · ${down} offline`;
-  return { text, rgb: on ? kColor(g.kelvin || 2700) : null, offline: false, lights, on };
+  return { text, rgb: on ? avgRgb(rgbs) || kColor(g.kelvin || 2700) : null, offline: false, lights, on };
 }
 
 function placementOf(id) { return layout.devices.find((d) => d.ref === id); }
@@ -2190,16 +2211,28 @@ function renderRows(state, sums) {
   });
 }
 
+/* A fixture tap opens its light group on Lights with that light's picker. */
+function houseTap(rid, fixture) {
+  const d = fixture && layout.devices.find((x) => x.room === rid && x.fixtures && fixture in x.fixtures);
+  if (d && lightCards.has(d.ref)) openLightTab(d.ref, "lights", fixture);
+  else openSheet(rid);
+}
+
 /* Draw the house when its status, the layout, or the lit room changed. */
 function drawHouse() {
   if (!lastState) return;
   const rooms = roomStatuses(lastState, summaries(lastState)), selected = pressedRoom || openRoom;
   const key = JSON.stringify([rooms, layout, selected]);
   if (key === lastHouseKey) return;
+  /* only colors moved (a pattern frame, a new swatch): repaint in place so they fade */
+  const shape = JSON.stringify([CasatronHouse.shape(rooms), layout, selected]);
   try {
-    houseView = CasatronHouse.render(houseSvg, layout, rooms, (rid) => openSheet(rid),
-      { selected, onPress: (rid) => { pressedRoom = rid; drawHouse(); } });
-    lastHouseKey = key;
+    if (houseView && shape === lastHouseShape) houseView.recolor(rooms);
+    else {
+      houseView = CasatronHouse.render(houseSvg, layout, rooms, houseTap,
+        { selected, onPress: (rid) => { pressedRoom = rid; drawHouse(); } });
+    }
+    lastHouseKey = key; lastHouseShape = shape;
   } catch (err) {
     console.error("house drawing failed", err);
   }
