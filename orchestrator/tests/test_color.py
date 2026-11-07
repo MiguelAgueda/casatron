@@ -45,3 +45,9 @@ def test_display_of_reported_states():
     hx, _ = display_of({"color_mode": "xy", "color": {"x": 0.701, "y": 0.299}})
     assert hx.startswith("#") and int(hx[1:3], 16) > 200          # reads red
     assert display_of({}) == (None, None)
+
+
+@pytest.mark.parametrize("k", [0, -5])
+def test_color_rejects_non_positive_kelvin(k):
+    with pytest.raises(ValueError):
+        Color(kelvin=k)

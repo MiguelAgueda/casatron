@@ -37,6 +37,11 @@ class Color:
             len(self.rgb) != 3 or any(not 0 <= c <= 255 for c in self.rgb)
         ):
             raise ValueError(f"bad rgb: {self.rgb!r}")
+        if self.kelvin is not None and (
+            isinstance(self.kelvin, bool) or not isinstance(self.kelvin, (int, float))
+            or self.kelvin <= 0
+        ):
+            raise ValueError(f"kelvin must be positive, got {self.kelvin!r}")
 
     @classmethod
     def from_hex(cls, s: str) -> "Color":

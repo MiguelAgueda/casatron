@@ -514,8 +514,8 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
                 return _error(422, "color needs exactly one of hex or kelvin")
             if "name" in c:
                 color_name = c["name"]
-                if not isinstance(color_name, str) or len(color_name) > 24:
-                    return _error(422, "color name must be a string of at most 24 characters")
+                if not isinstance(color_name, str) or not 1 <= len(color_name) <= 24:
+                    return _error(422, "color name must be a string of 1 to 24 characters")
             if "hex" in c:
                 if not isinstance(c["hex"], str):
                     return _error(422, "hex must be a string like #rrggbb")
@@ -524,8 +524,8 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
                 except ValueError as exc:
                     return _error(422, str(exc))
             else:
-                if not _is_int(c["kelvin"]):
-                    return _error(422, "kelvin must be an integer")
+                if not _is_int(c["kelvin"]) or not 1000 <= c["kelvin"] <= 10000:
+                    return _error(422, "kelvin must be an integer from 1000 to 10000")
                 try:
                     color = Color(kelvin=c["kelvin"])
                 except ValueError as exc:

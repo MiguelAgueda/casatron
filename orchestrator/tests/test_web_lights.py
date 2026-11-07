@@ -312,6 +312,8 @@ def test_set_kelvin_all(client, stub):
     {"state": "off", "color": {"hex": "#ffffff"}}, {"state": "dim"},
     {"color": {"hex": "#ffffff", "kelvin": 2700}},
     {"color": {"hex": "#ffffff", "name": "x" * 25}}, {"color": {"hex": "#ffffff", "name": 3}},
+    {"color": {"kelvin": 0}}, {"color": {"kelvin": -5}}, {"color": {"kelvin": 20000}},
+    {"color": {"hex": "#ffffff", "name": ""}},
     {"bogus": 1, "state": "on"}, [1], {"brightness_pct": True},
 ])
 def test_set_rejects(client, stub, body):
