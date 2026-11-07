@@ -112,15 +112,29 @@ def _xy_to_hex(x: float, y: float) -> str | None:
     return "#%02x%02x%02x" % tuple(out)
 
 
+def _hs_to_hex(c: dict) -> str:
+    r, g, b = colorsys.hsv_to_rgb(c["hue"] % 360 / 360, c["saturation"] / 100, 1.0)
+    return "#%02x%02x%02x" % (_round(r * 255), _round(g * 255), _round(b * 255))
+
+
 def display_of(state: dict) -> tuple[str | None, int | None]:
-    """(hex, kelvin) for a Z2M per-light state; at most one is non-None."""
-    if state.get("color_mode") == "color_temp" and state.get("color_temp"):
-        return None, kelvin_of(state["color_temp"])
+    """(hex, kelvin) for a Z2M per-light state; at most one is non-None.
+
+    Chosen by color_mode: "color_temp" gives kelvin only (a color left over
+    from before is stale); "hs" and "xy" use that form, else the other one.
+    No color_mode: hue/saturation, else xy.
+    """
+    mode = state.get("color_mode")
+    if mode == "color_temp":
+        ct = state.get("color_temp")
+        return (None, kelvin_of(ct)) if ct else (None, None)
     c = state.get("color")
-    if isinstance(c, dict):
-        if "hue" in c and "saturation" in c:
-            r, g, b = colorsys.hsv_to_rgb(c["hue"] % 360 / 360, c["saturation"] / 100, 1.0)
-            return "#%02x%02x%02x" % (_round(r * 255), _round(g * 255), _round(b * 255)), None
-        if "x" in c and "y" in c:
-            return _xy_to_hex(c["x"], c["y"]), None
+    if not isinstance(c, dict):
+        return None, None
+    has_hs = "hue" in c and "saturation" in c
+    has_xy = "x" in c and "y" in c
+    if has_xy and (mode == "xy" or not has_hs):
+        return _xy_to_hex(c["x"], c["y"]), None
+    if has_hs:
+        return _hs_to_hex(c), None
     return None, None

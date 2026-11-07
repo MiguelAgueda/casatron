@@ -47,6 +47,38 @@ def test_display_of_reported_states():
     assert display_of({}) == (None, None)
 
 
+# Z2M often reports both forms; color_mode says which one the bulb is showing.
+_RED_HS = {"hue": 0, "saturation": 100}
+_GREEN_XY = {"x": 0.17, "y": 0.7}
+
+
+def _reads(hx):
+    r, g = int(hx[1:3], 16), int(hx[3:5], 16)
+    return "red" if r > g else "green"
+
+
+def test_display_of_hs_mode_prefers_hue_saturation():
+    hx, k = display_of({"color_mode": "hs", "color": {**_RED_HS, **_GREEN_XY}})
+    assert k is None and _reads(hx) == "red"
+
+
+def test_display_of_xy_mode_prefers_xy():
+    hx, k = display_of({"color_mode": "xy", "color": {**_RED_HS, **_GREEN_XY}})
+    assert k is None and _reads(hx) == "green"
+
+
+def test_display_of_falls_back_when_chosen_form_missing():
+    assert _reads(display_of({"color_mode": "hs", "color": _GREEN_XY})[0]) == "green"
+    assert _reads(display_of({"color_mode": "xy", "color": _RED_HS})[0]) == "red"
+
+
+def test_display_of_color_temp_mode_ignores_stale_color():
+    stale = {**_RED_HS, **_GREEN_XY}
+    assert display_of({"color_mode": "color_temp", "color_temp": 250,
+                       "color": stale}) == (None, 4000)
+    assert display_of({"color_mode": "color_temp", "color": stale}) == (None, None)
+
+
 @pytest.mark.parametrize("k", [0, -5])
 def test_color_rejects_non_positive_kelvin(k):
     with pytest.raises(ValueError):
