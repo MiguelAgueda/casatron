@@ -147,6 +147,10 @@ Casatron silently sees no state.
 
 ## 6. Pair the remote, bind only on/off to the group
 
+The on/off binding (step 2) is needed only with `remote_power: binding`, the
+default. With `remote_power: pi`, Casatron handles the power button itself; see
+"Switching to `remote_power: pi`" at the end of this section.
+
 1. Open joining and pair the Hue Dimmer; rename it `living_room_dimmer`. In the
    device's **Exposes/Dev console** or the log, press every button and **write down
    the `action` names** Z2M reports for your model (RWL020/021 have separate On
@@ -168,6 +172,20 @@ Casatron silently sees no state.
    arriving after binding, the web page's external-change detection still catches
    on/off; if the direct binding causes any other trouble, remove it and the
    remote's on/off then needs the Pi.
+
+### Switching to `remote_power: pi`
+
+1. Deploy with `remote_power: binding` (the default) first.
+2. In the Z2M frontend's **Bind** tab for `living_room_dimmer`, unbind genOnOff
+   from group `living_room`. Keep the coordinator binding.
+3. Set `remote_power: pi` on the light group in `/etc/casatron/config.yaml`.
+4. Restart Casatron.
+5. Press power twice and check the log. Each press logs
+   `remote power: press at <t>, published at <t>`; the two times should stay
+   under 0.5 s apart.
+
+Rollback: re-add the genOnOff binding to `living_room`, set
+`remote_power: binding`, restart.
 
 ## 7. Power-on behavior: previous
 
