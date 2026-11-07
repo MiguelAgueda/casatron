@@ -137,6 +137,9 @@ class LightController(threading.Thread):
                 self._enter_manual_locked(g, "external", now)
             g.set_runtime(last_on=on)
 
+    def on_light_state(self, group_id: str, light: str, on: bool, now: datetime) -> None:
+        """Per-light state report; Task 5 fills this in."""
+
     def command(self, group_id: str, now: datetime, *, step: int | None = None,
                 delta: int | None = None, state: str | None = None) -> None:
         """UI light command (source "ui"). Exactly one of step/delta/state."""

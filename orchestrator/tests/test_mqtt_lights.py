@@ -56,6 +56,9 @@ class StubController:
     def on_group_state(self, group_id, on, now):
         self.calls.append(("state", group_id, on, now))
 
+    def on_light_state(self, group_id, light, on, now):
+        self.calls.append(("light", group_id, light, on))
+
 
 @pytest.fixture
 def rig(tmp_path):
@@ -288,4 +291,31 @@ def test_group_without_listed_lights_is_commanded_as_a_group(tmp_path, monkeypat
     publish_light_command(client, cfg.light_groups[0], {"state": "OFF"})
     assert recorder.published == [
         ("zigbee2mqtt/living_room/set", json.dumps({"state": "OFF"}), 1, False),
+    ]
+
+
+def test_light_state_routed(rig):
+    client, group, ctrl = rig
+    client.dispatch("zigbee2mqtt/play_left", json.dumps({"state": "OFF", "brightness": 10}))
+    assert group.light_state["play_left"]["state"] == "OFF"
+    assert ("light", "living-room", "play_left", False) in ctrl.calls
+
+
+def test_light_state_malformed_ignored(rig):
+    client, group, ctrl = rig
+    client.dispatch("zigbee2mqtt/play_left", "not json")
+    assert group.light_state["play_left"] == {}
+    assert not [c for c in ctrl.calls if c[0] == "light"]
+
+
+def test_publish_subset_of_lights(tmp_path, monkeypatch):
+    p = tmp_path / "c.yaml"
+    p.write_text(LIGHTS_YAML)
+    cfg = load_config(p)
+    client = MqttClient(cfg.mqtt)
+    recorder = _RecordingPaho()
+    monkeypatch.setattr(client, "_client", recorder)
+    publish_light_command(client, cfg.light_groups[0], {"state": "OFF"}, ("play_right",))
+    assert recorder.published == [
+        ("zigbee2mqtt/play_right/set", json.dumps({"state": "OFF"}), 1, False),
     ]

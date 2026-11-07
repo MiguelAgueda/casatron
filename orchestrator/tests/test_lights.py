@@ -129,3 +129,14 @@ def test_ladder_edit_is_one_store_write(group, store, monkeypatch):
     group.update_ladder({"bright": {"kelvin": 5000}, "soft": {"kelvin": 2400}})
     assert calls == [{"ladder.bright.kelvin": 5000, "ladder.soft.kelvin": 2400}]
     assert group.effective_ladder().soft.kelvin == 2400
+
+
+def test_runtime_pattern_fields_roundtrip(lcfg, store, group):
+    dt = datetime(2026, 11, 6, 20, 0, tzinfo=timezone.utc)
+    assert group.pattern is None and group.pattern_started_at is None
+    group.set_runtime(pattern="aurora", pattern_started_at=dt)
+    assert group.pattern == "aurora"
+    assert group.pattern_started_at == dt
+    assert group.light_state == {"play_left": {}, "play_right": {}, "floor_lamp": {}}
+    assert group.color_names == {
+        "play_left": None, "play_right": None, "floor_lamp": None}

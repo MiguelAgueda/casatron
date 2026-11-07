@@ -80,8 +80,8 @@ def main() -> None:
     if cfg.light_groups:
         light_registry = LightRegistry(cfg, store)
 
-        def publish_light(group: LightGroup, payload: dict) -> None:
-            publish_light_command(client, group.cfg, payload)
+        def publish_light(group: LightGroup, payload: dict, lights=None) -> None:
+            publish_light_command(client, group.cfg, payload, lights)
 
         light_controller = LightController(
             light_registry, publish_light, clock, cfg.timezone, cfg.location

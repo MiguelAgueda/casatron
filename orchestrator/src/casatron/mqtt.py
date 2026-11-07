@@ -100,7 +100,8 @@ def z2m_set_topic(name: str) -> str:
     return f"{Z2M_BASE}/{name}/set"
 
 
-def publish_light_command(client: MqttClient, group: LightGroupConfig, payload: dict) -> None:
+def publish_light_command(client: MqttClient, group: LightGroupConfig, payload: dict,
+                          lights: tuple[str, ...] | None = None) -> None:
     """Send one light command to every light in the group, one publish each.
 
     Not to the Z2M group: a group command is a Zigbee broadcast, and the
@@ -109,8 +110,9 @@ def publish_light_command(client: MqttClient, group: LightGroupConfig, payload: 
     BUSY and could leave brightness from one step with warmth from another
     (measured 2026-11-06). Per-light sends are acked unicasts without that
     limit. The group stays for state readback and the remote's on/off binding.
-    A group listing no lights falls back to the group topic."""
-    for name in group.lights or (group.z2m_group,):
+    A group listing no lights falls back to the group topic. `lights` limits
+    the send to a subset; None means every light."""
+    for name in (lights if lights is not None else group.lights or (group.z2m_group,)):
         client.publish_json(z2m_set_topic(name), payload)
 
 
@@ -324,7 +326,8 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
     """Subscribe every light group's Z2M topics (group state, each light's and
     the remote's availability, remote state) and route them into the group's
     live attributes and the (duck-typed) controller, which need only provide
-    `.on_remote(group_id, action, now)` and `.on_group_state(group_id, on, now)`.
+    `.on_remote(group_id, action, now)`, `.on_group_state(group_id, on, now)`
+    and `.on_light_state(group_id, light, on, now)`.
     Malformed payloads are logged and ignored; nothing raises out of a handler.
     A retained remote message is a replay of an old press: its battery reading
     is kept but its action is never acted on. Group state is live either way.
@@ -359,6 +362,17 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
                     group.device_online[light] = online
 
             client.subscribe(z2m_availability_topic(light), on_light_avail)
+
+            def on_light_state(topic: str, payload: str, group=group, light=light) -> None:
+                data = _parse_z2m_json(f"light {light}", payload)
+                if data is None:
+                    return
+                group.light_state[light] = data
+                state = data.get("state")
+                if state in ("ON", "OFF"):
+                    controller.on_light_state(group.id, light, state == "ON", clock.now())
+
+            client.subscribe(z2m_state_topic(light), on_light_state)
 
         remote = group.cfg.remote
         if remote is None:
