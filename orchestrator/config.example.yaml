@@ -48,7 +48,6 @@ light_groups:
       play_right: Play right
       floor_lamp: Floor lamp
     ladder:
-      steps: 10
       bright: { brightness_pct: 100, kelvin: 4000 }
       soft:   { brightness_pct: 25,  kelvin: 2200 }
     schedule:

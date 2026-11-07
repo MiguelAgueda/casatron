@@ -19,7 +19,7 @@ POWER_DEBOUNCE_S. Either way the mode goes manual (source "remote").
 A pattern (living room colors spec 5.2) is a kind of manual: while
 `LightGroup.pattern` is set, each tick publishes a frame every
 pattern.interval seconds to the lights that are on, one unicast each. Back to
-schedule, the Hue button, the evening turn-on, ladder steps, UI on/off and
+schedule, the Hue button, the evening turn-on, ladder presses, UI on/off and
 turning every light off all stop it. It runs while the schedule is paused or
 disabled. After a restart it resumes only if some light is known to be on.
 
@@ -60,7 +60,7 @@ from casatron.ladder import (
     on_payload,
     point_at,
     step_down,
-    step_position,
+    PRESS_STEPS,
     step_up,
 )
 from casatron.lights import LightGroup, LightRegistry
@@ -275,21 +275,24 @@ class LightController(threading.Thread):
             self._clear_pattern_locked(self.registry.get(group_id), "stopped from the app",
                                        "ui")
 
-    def command(self, group_id: str, now: datetime, *, step: int | None = None,
+    def command(self, group_id: str, now: datetime, *, position: float | None = None,
                 delta: int | None = None, state: str | None = None) -> None:
-        """UI light command (source "ui"). Exactly one of step/delta/state."""
-        if sum(x is not None for x in (step, delta, state)) != 1:
-            raise ValueError("exactly one of step, delta, state is required")
+        """UI light command (source "ui"). Exactly one of position/delta/state.
+
+        position is anywhere on the ladder, 0.0 (soft) to 1.0 (bright): the
+        app's slider is continuous and independent of the schedule.
+        """
+        if sum(x is not None for x in (position, delta, state)) != 1:
+            raise ValueError("exactly one of position, delta, state is required")
         now = now.astimezone(timezone.utc)
         with self._lock:
             g = self.registry.get(group_id)
-            ladder = g.effective_ladder()
-            if step is not None:
-                if not 1 <= step <= ladder.steps:
-                    raise ValueError(f"step must be 1..{ladder.steps}, got {step}")
+            if position is not None:
+                if (isinstance(position, bool) or not isinstance(position, (int, float))
+                        or not 0.0 <= position <= 1.0):
+                    raise ValueError(f"position must be 0..1, got {position!r}")
                 self._enter_manual_locked(g, "ui", now)
-                self._publish_on_locked(g, step_position(step, ladder.steps),
-                                        STEP_TRANSITION_S, now=now)
+                self._publish_on_locked(g, float(position), STEP_TRANSITION_S, now=now)
             elif delta is not None:
                 if delta not in (1, -1):
                     raise ValueError(f"delta must be 1 or -1, got {delta}")
@@ -480,7 +483,7 @@ class LightController(threading.Thread):
         ladder = g.effective_ladder()
         p = g.last_position
         if g.last_on:
-            p = step_up(p, ladder.steps) if direction > 0 else step_down(p, ladder.steps)
+            p = step_up(p, PRESS_STEPS) if direction > 0 else step_down(p, PRESS_STEPS)
         # When off: come back as they were, without taking a step.
         self._publish_on_locked(g, p, STEP_TRANSITION_S, ladder, now=now)
 

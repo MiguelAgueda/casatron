@@ -44,7 +44,7 @@ from casatron.config import (
     VALID_SWING_MODES,
 )
 from casatron.evening import evening_for, target_at
-from casatron.ladder import brightness_pct_of, kelvin_of, nearest_step
+from casatron.ladder import brightness_pct_of, kelvin_of
 from casatron import patterns as patterns_mod
 from casatron.color import Color, display_of
 from casatron.lights import LightGroup, LightRegistry
@@ -149,14 +149,12 @@ def light_group_json(group: LightGroup, now: datetime, tz: ZoneInfo,
         "brightness_pct": brightness_pct_of(bri) if bri is not None else None,
         "kelvin": kelvin_of(ct) if ct else None,
         "position": group.last_position,
-        "step": nearest_step(group.last_position, ladder.steps),
         "mode": group.mode,
         "manual_since": group.manual_since.isoformat() if group.manual_since else None,
         "manual_source": group.manual_source,
         "target": {
             "on": target.on,
             "position": target.position if target.on else None,
-            "step": nearest_step(target.position, ladder.steps) if target.on else None,
         },
         "tonight": {
             "sunrise": ev.sunrise.isoformat(),
@@ -166,7 +164,6 @@ def light_group_json(group: LightGroup, now: datetime, tz: ZoneInfo,
             "next_sunrise": ev.next_sunrise.isoformat(),
         },
         "ladder": {
-            "steps": ladder.steps,
             "bright": {"brightness_pct": ladder.bright.brightness_pct,
                        "kelvin": ladder.bright.kelvin},
             "soft": {"brightness_pct": ladder.soft.brightness_pct,
@@ -200,10 +197,7 @@ def _check_ladder_body(body: Any) -> str | None:
     if not isinstance(body, dict) or not body:
         return "ladder body must be a non-empty object"
     for key, val in body.items():
-        if key == "steps":
-            if not _is_int(val):
-                return "steps must be an integer"
-        elif key in ("bright", "soft"):
+        if key in ("bright", "soft"):
             if not isinstance(val, dict):
                 return f"{key} must be an object"
             for k2, v2 in val.items():
@@ -454,14 +448,12 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         body = await request.json()
         if not isinstance(body, dict) or len(body) != 1:
             return _error(422, "command body must be an object with exactly one of "
-                               "step, delta, state")
+                               "position, delta, state")
         (key, val), = body.items()
-        if key == "step":
-            if not _is_int(val):
-                return _error(422, "step must be an integer")
-            steps = light_registry.get(group_id).effective_ladder().steps
-            if not 1 <= val <= steps:
-                return _error(422, f"step must be between 1 and {steps}")
+        if key == "position":
+            if not _is_num(val) or not 0 <= val <= 1:
+                return _error(422, "position must be a number from 0 to 1")
+            val = float(val)
         elif key == "delta":
             if not _is_int(val) or val not in (1, -1):
                 return _error(422, "delta must be 1 or -1")
@@ -469,7 +461,7 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             if val not in ("on", "off"):
                 return _error(422, "state must be 'on' or 'off'")
         else:
-            return _error(422, "command must be one of step, delta, state")
+            return _error(422, "command must be one of position, delta, state")
         logger.info("light command group=%s %s=%s", group_id, key, val)
         try:
             lights.command(group_id, clock.now(), **{key: val})

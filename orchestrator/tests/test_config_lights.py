@@ -54,7 +54,7 @@ def test_light_group_defaults(tmp_path):
     assert g.id == "living-room" and g.name == "Living Room"
     assert g.z2m_group == "living_room" and g.remote == "living_room_dimmer"
     assert g.lights == ("play_left", "play_right", "floor_lamp")
-    assert g.ladder == LadderConfig(10, LadderEnd(100, 4000), LadderEnd(25, 2200))
+    assert g.ladder == LadderConfig(LadderEnd(100, 4000), LadderEnd(25, 2200))
     assert g.schedule == LightScheduleConfig(True, 20, time(22, 0))
 
 
@@ -113,7 +113,6 @@ def test_invalid_location_rejected(tmp_path):
 @pytest.mark.parametrize("ladder", [
     {"bright": {"kelvin": 7000}}, {"soft": {"kelvin": 1800}},
     {"bright": {"brightness_pct": 0}}, {"soft": {"brightness_pct": 101}},
-    {"steps": 1}, {"steps": 21},
     {"bright": {"kelvin": 2200}, "soft": {"kelvin": 4000}},
     {"bright": {"brightness_pct": 20}, "soft": {"brightness_pct": 25}},
 ])
@@ -123,9 +122,17 @@ def test_invalid_ladder_rejected(ladder):
 
 
 def test_valid_ladder_accepted():
-    lad = validate_ladder({"steps": 2, "bright": {"kelvin": 6500, "brightness_pct": 100},
+    lad = validate_ladder({"bright": {"kelvin": 6500, "brightness_pct": 100},
                            "soft": {"kelvin": 2000, "brightness_pct": 1}}, "x")
-    assert lad.steps == 2
+    assert lad.bright.kelvin == 6500 and lad.soft.brightness_pct == 1
+
+
+def test_old_steps_key_is_accepted_and_ignored(caplog):
+    """`steps` was retired 2026-11-07 (the slider is continuous, a press is 10%).
+    A config that still carries it must keep loading."""
+    lad = validate_ladder({"steps": 10}, "x")
+    assert not hasattr(lad, "steps")
+    assert any("steps" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize("sched", [

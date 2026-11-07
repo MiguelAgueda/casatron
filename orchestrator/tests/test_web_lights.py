@@ -32,7 +32,7 @@ light_groups:
 
 LA = ZoneInfo("America/Los_Angeles")
 GID = "living-room"
-GROUP_KEYS = {"id", "name", "on", "brightness_pct", "kelvin", "position", "step", "mode",
+GROUP_KEYS = {"id", "name", "on", "brightness_pct", "kelvin", "position", "mode",
               "manual_since", "manual_source", "target", "tonight", "ladder", "schedule",
               "suspend_until", "devices", "remote", "lights", "pattern", "patterns",
               "remote_power"}
@@ -107,12 +107,12 @@ def test_state_includes_light_groups_shape(client, lreg, lcfg, lclock):
     (gj,) = body["light_groups"]
     assert set(gj) == GROUP_KEYS
     assert gj["kelvin"] == 4000 and gj["brightness_pct"] == 100.0
-    assert gj["target"] == {"on": False, "position": None, "step": None}
+    assert gj["target"] == {"on": False, "position": None}
     assert set(gj["tonight"]) == {"sunrise", "sunset", "on_at", "end_at", "next_sunrise"}
     ev = evening_for(lclock.now(), lcfg.location, g.effective_schedule(), LA)
     assert gj["tonight"]["on_at"] == ev.on_at.isoformat()
     assert gj["schedule"] == {"enabled": True, "on_offset_min": 20, "end_time": "22:00"}
-    assert gj["ladder"]["steps"] == 10
+    assert set(gj["ladder"]) == {"bright", "soft"}
     assert gj["devices"][0] == {"name": "play_left", "online": None}
     assert gj["remote"] == {"name": "living_room_dimmer", "online": None, "battery": None}
 
@@ -120,7 +120,7 @@ def test_state_includes_light_groups_shape(client, lreg, lcfg, lclock):
 def test_state_target_on_during_glide(client, lclock):
     lclock.set(datetime(2026, 11, 5, 18, 0, tzinfo=LA))
     t = client.get("/api/state").json()["light_groups"][0]["target"]
-    assert t["on"] is True and 1 <= t["step"] <= 10 and 0 <= t["position"] <= 1
+    assert t["on"] is True and 0 <= t["position"] <= 1
 
 
 def test_state_light_groups_empty_for_ac_only_config(cfg, registry, clock):
@@ -128,15 +128,17 @@ def test_state_light_groups_empty_for_ac_only_config(cfg, registry, clock):
     assert c.get("/api/state").json()["light_groups"] == []
 
 
-def test_command_step_delta_state_forwarded(client, stub):
-    for body in ({"step": 3}, {"delta": -1}, {"state": "off"}):
+def test_command_position_delta_state_forwarded(client, stub):
+    for body in ({"position": 0.37}, {"position": 1}, {"delta": -1}, {"state": "off"}):
         assert client.post(f"/api/lights/{GID}/command", json=body).status_code == 200
-    assert [c[2] for c in stub.calls] == [{"step": 3}, {"delta": -1}, {"state": "off"}]
+    assert [c[2] for c in stub.calls] == [{"position": 0.37}, {"position": 1.0},
+                                          {"delta": -1}, {"state": "off"}]
 
 
 @pytest.mark.parametrize("body", [
-    {}, {"step": 1, "delta": 1}, {"step": 0}, {"step": 11}, {"step": True},
-    {"step": "3"}, {"delta": 2}, {"state": "dim"}, {"bogus": 1}, [1],
+    {}, {"position": 0.5, "delta": 1}, {"position": -0.1}, {"position": 1.5},
+    {"position": True}, {"position": "0.5"}, {"position": None}, {"step": 3},
+    {"delta": 2}, {"state": "dim"}, {"bogus": 1}, [1],
 ])
 def test_command_validation_422(client, stub, body):
     r = client.post(f"/api/lights/{GID}/command", json=body)
@@ -159,14 +161,14 @@ def test_schedule_edit_persists_and_reapplies(client, lreg, stub):
 
 
 def test_ladder_edit_persists_and_reapplies(client, lreg, stub):
-    r = client.post(f"/api/lights/{GID}/ladder", json={"steps": 5, "soft": {"kelvin": 2000}})
+    r = client.post(f"/api/lights/{GID}/ladder", json={"soft": {"kelvin": 2000}})
     assert r.status_code == 200
     L = lreg.get(GID).effective_ladder()
-    assert L.steps == 5 and L.soft.kelvin == 2000
+    assert L.soft.kelvin == 2000
     assert stub.calls == [("reapply", GID)]
 
 
-@pytest.mark.parametrize("body", [{"steps": 1}, {"bright": {"kelvin": 2100}}])
+@pytest.mark.parametrize("body", [{"steps": 5}, {"bright": {"kelvin": 2100}}])
 def test_invalid_ladder_edit_is_422_and_not_persisted(client, store, stub, body):
     r = client.post(f"/api/lights/{GID}/ladder", json=body)
     assert r.status_code == 422
@@ -213,7 +215,7 @@ def test_unknown_group_404(client):
     for method, path, kw in [
         ("post", "command", {"json": {"state": "on"}}), ("post", "resume", {}),
         ("post", "schedule", {"json": {"enabled": True}}),
-        ("post", "ladder", {"json": {"steps": 5}}),
+        ("post", "ladder", {"json": {"soft": {"kelvin": 2000}}}),
         ("post", "suspend", {"json": {"until": "2030-01-01T00:00:00"}}),
         ("delete", "suspend", {}),
     ]:
@@ -255,7 +257,7 @@ def test_one_bad_light_group_does_not_break_state(tmp_path, store, lclock, caplo
     p.write_text(MIXED_YAML)
     cfg = load_config(p)
     lreg = LightRegistry(cfg, store)
-    store.set_override("den", "ladder.steps", 1)  # corrupt row, bypassing validation
+    store.set_override("den", "ladder.soft.kelvin", 1)  # corrupt row, bypassing validation
     c = TestClient(create_app(cfg, Registry(cfg, store), StubVerifier(), None, lclock,
                               light_registry=lreg, lights=StubLights()))
     r = c.get("/api/state")

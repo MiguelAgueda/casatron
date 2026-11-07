@@ -9,7 +9,7 @@ from casatron import patterns
 from casatron.color import Color, color_payload
 from casatron.config import load_config
 from casatron.evening import evening_for, target_at
-from casatron.ladder import OFF_PAYLOAD, on_payload, step_up
+from casatron.ladder import OFF_PAYLOAD, PRESS_STEPS, on_payload, step_up
 from casatron.light_controller import (
     GLIDE_INTERVAL_S,
     RESUME_TRANSITION_S,
@@ -224,7 +224,7 @@ def test_remote_up_mid_glide_stops_glide(rig):
     rig.calls.clear()
     before = rig.g.last_position
     rig.ctl.on_remote(GID, "up", t)
-    p = step_up(before, rig.L.steps)
+    p = step_up(before, PRESS_STEPS)
     assert rig.calls == [(GID, on_payload(rig.L, p, 0.4))]
     assert rig.g.mode == "manual" and rig.g.manual_source == "remote"
     assert rig.g.manual_since == t
@@ -586,32 +586,36 @@ def test_resume_while_disabled_publishes_nothing(rig):
 # -- UI commands -----------------------------------------------------------
 
 
-def test_ui_step_and_state_commands(rig):
+def test_ui_position_and_state_commands(rig):
     t = local(2026, 11, 5, 19, 0)
-    rig.ctl.command(GID, t, step=10)
+    rig.ctl.command(GID, t, position=1.0)
     assert rig.calls == [(GID, on_payload(rig.L, 1.0, STEP_TRANSITION_S))]
     assert rig.g.mode == "manual" and rig.g.manual_source == "ui"
     assert rig.g.last_on is True and rig.g.last_position == 1.0
-    rig.ctl.command(GID, t, step=1)
+    rig.ctl.command(GID, t, position=0)
     assert rig.calls[-1] == (GID, on_payload(rig.L, 0.0, STEP_TRANSITION_S))
-    rig.ctl.command(GID, t, delta=1)
-    assert rig.calls[-1] == (GID, on_payload(rig.L, step_up(0.0, 10), STEP_TRANSITION_S))
+    rig.ctl.command(GID, t, position=0.37)              # anywhere, not a grid point
+    assert rig.calls[-1] == (GID, on_payload(rig.L, 0.37, STEP_TRANSITION_S))
+    assert rig.g.last_position == 0.37
+    rig.ctl.command(GID, t, delta=1)                    # a press: next 10% mark
+    assert rig.calls[-1] == (GID, on_payload(rig.L, 0.4, STEP_TRANSITION_S))
     rig.ctl.command(GID, t, state="off")
     assert rig.calls[-1] == (GID, OFF_PAYLOAD)
     assert rig.g.last_on is False
     rig.ctl.command(GID, t, state="on")
-    assert rig.calls[-1] == (GID, on_payload(rig.L, step_up(0.0, 10), STEP_TRANSITION_S))
+    assert rig.calls[-1] == (GID, on_payload(rig.L, 0.4, STEP_TRANSITION_S))
     assert rig.g.last_on is True
     assert rig.g.manual_source == "ui"
 
 
 def test_command_requires_exactly_one_argument(rig):
     t = local(2026, 11, 5, 19, 0)
-    for kwargs in ({}, {"step": 3, "delta": 1}, {"step": 3, "state": "on"},
+    for kwargs in ({}, {"position": 0.3, "delta": 1}, {"position": 0.3, "state": "on"},
                    {"delta": 1, "state": "off"}):
         with pytest.raises(ValueError):
             rig.ctl.command(GID, t, **kwargs)
-    for kwargs in ({"step": 0}, {"step": 11}, {"delta": 0}, {"state": "dim"}):
+    for kwargs in ({"position": -0.01}, {"position": 1.01}, {"position": float("nan")},
+                   {"position": True}, {"position": "0.5"}, {"delta": 0}, {"state": "dim"}):
         with pytest.raises(ValueError):
             rig.ctl.command(GID, t, **kwargs)
     assert rig.calls == [] and rig.g.mode == "schedule"
@@ -639,7 +643,7 @@ def test_reapply_after_ladder_edit(rig):
 def test_reapply_does_nothing_in_manual_or_when_off(rig):
     t = rig.ev.on_at + timedelta(minutes=50)
     rig.ctl.reapply(GID, t)           # schedule, but lights off
-    rig.ctl.command(GID, t, step=5)
+    rig.ctl.command(GID, t, position=0.5)
     rig.calls.clear()
     rig.ctl.reapply(GID, t)           # manual
     assert rig.calls == []
@@ -962,7 +966,7 @@ def test_pattern_runs_while_schedule_disabled(rig, probe):
 
 
 @pytest.mark.parametrize("stopper", ["resume", "remote_resume", "remote_up", "remote_power",
-                                     "ui_step", "ui_delta", "ui_off", "ui_on", "all_off",
+                                     "ui_position", "ui_delta", "ui_off", "ui_on", "all_off",
                                      "color_pick", "brightness", "stop", "pause_off"])
 def test_stoppers_clear_pattern_and_no_stray_frame(rig, probe, stopper):
     """Review Focus 1: once stopped, no frame is ever published."""
@@ -975,7 +979,7 @@ def test_stoppers_clear_pattern_and_no_stray_frame(rig, probe, stopper):
         "remote_resume": lambda: ctl.on_remote(GID, "resume", at),
         "remote_up": lambda: ctl.on_remote(GID, "up", at),
         "remote_power": lambda: ctl.on_remote(GID, "power", at),
-        "ui_step": lambda: ctl.command(GID, at, step=3),
+        "ui_position": lambda: ctl.command(GID, at, position=0.3),
         "ui_delta": lambda: ctl.command(GID, at, delta=-1),
         "ui_off": lambda: ctl.command(GID, at, state="off"),
         "ui_on": lambda: ctl.command(GID, at, state="on"),
@@ -1091,7 +1095,10 @@ def test_unknown_persisted_pattern_is_cleared(rig):
 
 # Captured from the controller before per-light commands existed (264dbd4).
 SCHEDULE_ONLY_GOLDEN = (132, "1a1d04d7c2b7a8a9a64922ec174fa9a843268a6d1ac4c8c05dc52b4cc68e4323")
-SCHEDULE_MIXED_GOLDEN = (111, "2304c0db1fabe766dc2e2287ff3d95af608328c7d6f6402939524dd2250e891e")
+# Re-captured 2026-11-07 when a remote press became 10% (PRESS_STEPS = 11) instead
+# of 1/9 (the old default 10 steps); with PRESS_STEPS = 10 the old hash
+# 2304c0db...0e891e still matches, so only the press payload changed.
+SCHEDULE_MIXED_GOLDEN = (111, "08de6d5f2c620ece7c9c815669780b95bd4dcd094c37b8a38cf9041cd6f2881a")
 
 
 def _fingerprint(calls):

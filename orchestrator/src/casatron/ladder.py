@@ -34,13 +34,13 @@ def point_at(ladder: LadderConfig, p: float) -> LadderPoint:
     return LadderPoint(max(1, _round(pct * 254 / 100)), _round(mired))
 
 
+# Remote and app +/- presses move between the grid points 0, 0.1 ... 1.0:
+# each press is a tenth of the way between the soft and bright ends.
+PRESS_STEPS = 11
+
+
 def step_position(step: int, steps: int) -> float:
     return (step - 1) / (steps - 1)
-
-
-def nearest_step(p: float, steps: int) -> int:
-    p = min(1.0, max(0.0, p))
-    return _round(p * (steps - 1)) + 1
 
 
 def step_up(p: float, steps: int) -> float:

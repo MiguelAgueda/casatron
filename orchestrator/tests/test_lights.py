@@ -72,7 +72,7 @@ def test_update_ladder_invalid_persists_nothing(store, group):
         group.update_ladder({"bright": {"kelvin": 2100}})
     assert store.get_overrides("living-room") == {}
     with pytest.raises(ConfigError):
-        group.update_ladder({"steps": 1})
+        group.update_ladder({"steps": 5})      # retired field
     with pytest.raises(ConfigError):
         group.update_ladder({"bogus": 1})
     assert store.get_overrides("living-room") == {}
@@ -140,3 +140,12 @@ def test_runtime_pattern_fields_roundtrip(lcfg, store, group):
     assert group.light_state == {"play_left": {}, "play_right": {}, "floor_lamp": {}}
     assert group.color_names == {
         "play_left": None, "play_right": None, "floor_lamp": None}
+
+
+def test_stale_steps_override_is_ignored(store, group):
+    """The Pi's store holds ladder.steps=20 from before the field was retired."""
+    store.set_override("living-room", "ladder.steps", 20)
+    L = group.effective_ladder()
+    assert not hasattr(L, "steps")
+    group.update_ladder({"soft": {"kelvin": 2300}})     # edits still work around it
+    assert group.effective_ladder().soft.kelvin == 2300

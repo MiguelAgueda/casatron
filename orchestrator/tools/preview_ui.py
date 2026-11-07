@@ -27,7 +27,7 @@ from fastapi import Request
 from fastapi.responses import FileResponse
 
 from casatron.config import load_config
-from casatron.ladder import on_payload, step_position
+from casatron.ladder import on_payload
 from casatron.light_controller import LightController
 from casatron.lights import LightRegistry
 from casatron.registry import Registry, TempReading
@@ -158,7 +158,7 @@ def build(scenario: str):
             g.device_online["floor_lamp"] = False
         if on:
             ladder = g.effective_ladder()
-            pos = step_position(6, ladder.steps)
+            pos = 5 / 9
             p = on_payload(ladder, pos, 0)
             g.reported_on, g.reported_brightness, g.reported_color_temp = True, p["brightness"], p["color_temp"]
             g.set_runtime(mode="schedule", last_on=True, last_position=pos)

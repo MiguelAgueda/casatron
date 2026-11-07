@@ -22,7 +22,6 @@ from casatron.config import (
 from casatron.store import Store
 
 LADDER_KEYS = {
-    "ladder.steps",
     "ladder.bright.brightness_pct", "ladder.bright.kelvin",
     "ladder.soft.brightness_pct", "ladder.soft.kelvin",
 }
@@ -77,7 +76,6 @@ class LightGroup:
             return o.get(key, default)
 
         return {
-            "steps": ov("ladder.steps", l.steps),
             "bright": {
                 "brightness_pct": ov("ladder.bright.brightness_pct", l.bright.brightness_pct),
                 "kelvin": ov("ladder.bright.kelvin", l.bright.kelvin),

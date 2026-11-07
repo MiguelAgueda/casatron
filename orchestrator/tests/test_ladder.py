@@ -1,10 +1,10 @@
 import pytest
 
 from casatron.config import LadderConfig, LadderEnd
-from casatron.ladder import (LadderPoint, brightness_pct_of, kelvin_of, nearest_step,
+from casatron.ladder import (PRESS_STEPS, LadderPoint, brightness_pct_of, kelvin_of,
                              on_payload, point_at, step_down, step_position, step_up)
 
-L = LadderConfig(10, LadderEnd(100, 4000), LadderEnd(25, 2200))
+L = LadderConfig(LadderEnd(100, 4000), LadderEnd(25, 2200))
 
 
 def test_endpoints():
@@ -22,10 +22,16 @@ def test_clamps():
 
 def test_steps():
     assert step_position(1, 10) == 0.0 and step_position(10, 10) == 1.0
-    assert nearest_step(0.5, 10) in (5, 6) and nearest_step(4/9, 10) == 5
     assert step_up(0.5, 10) == pytest.approx(5/9) and step_down(0.5, 10) == pytest.approx(4/9)
     assert step_up(1.0, 10) == 1.0 and step_down(0.0, 10) == 0.0
     assert step_up(4/9, 10) == pytest.approx(5/9)      # on a step: moves a full step
+
+
+def test_a_press_moves_a_tenth_of_the_range():
+    assert step_up(0.0, PRESS_STEPS) == pytest.approx(0.1)
+    assert step_up(0.55, PRESS_STEPS) == pytest.approx(0.6)   # off-grid: next grid point
+    assert step_down(0.55, PRESS_STEPS) == pytest.approx(0.5)
+    assert step_up(1.0, PRESS_STEPS) == 1.0 and step_down(0.0, PRESS_STEPS) == 0.0
 
 
 def test_on_payload_shape():
@@ -35,7 +41,7 @@ def test_on_payload_shape():
 
 
 def test_brightness_never_zero():
-    assert point_at(LadderConfig(10, LadderEnd(0, 4000), LadderEnd(0, 2200)), 0).brightness == 1
+    assert point_at(LadderConfig(LadderEnd(0, 4000), LadderEnd(0, 2200)), 0).brightness == 1
 
 
 def test_unit_conversions():

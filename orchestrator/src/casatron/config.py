@@ -5,6 +5,7 @@ The config file defines defaults; runtime edits from the UI persist to SQLite
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import time as dtime
 from pathlib import Path
@@ -12,6 +13,8 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from casatron.house import House
@@ -38,8 +41,6 @@ OFF_TIMER_FOLLOWUP_DELAY_S = 5.0
 # Ambient light limits (see the ambient-lights plan, Global Constraints).
 KELVIN_MIN = 2000
 KELVIN_MAX = 6500
-LADDER_STEPS_MIN = 2
-LADDER_STEPS_MAX = 20
 ON_OFFSET_MIN_MIN = 0
 ON_OFFSET_MAX_MIN = 90
 END_TIME_EARLIEST = dtime(12, 0)
@@ -107,7 +108,6 @@ class LadderEnd:
 
 @dataclass(frozen=True)
 class LadderConfig:
-    steps: int
     bright: LadderEnd
     soft: LadderEnd
 
@@ -231,8 +231,11 @@ def validate_ladder(raw: dict, ctx: str) -> LadderConfig:
     if bright.brightness_pct < soft.brightness_pct:
         raise ConfigError(f"{ctx}: bright brightness {bright.brightness_pct}% must be "
                           f"at least soft brightness {soft.brightness_pct}%")
+    if "steps" in raw:
+        # Retired 2026-11-07: the app's slider is continuous and a remote or
+        # +/- press moves a fixed 10% (ladder.PRESS_STEPS). Old configs load.
+        logger.warning("%s.steps is no longer used; remove it from the config", ctx)
     return LadderConfig(
-        steps=_int_in(raw.get("steps", 10), LADDER_STEPS_MIN, LADDER_STEPS_MAX, f"{ctx}.steps"),
         bright=bright,
         soft=soft,
     )
