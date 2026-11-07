@@ -93,6 +93,9 @@
   .switcher button.on { color: var(--text); border-color: var(--faint); }
   .sheet-cards .unit { border: 0; border-radius: 0; margin: 0; background: transparent; }
   .sheet-cards .unit:not(.shown) { display: none !important; }
+  .paused-note { margin: 0.4rem 0 0; padding: 0.5rem 0.7rem; border-radius: 12px; font-size: 0.8rem;
+    background: rgba(255,194,122,.08); border: 1px solid rgba(255,194,122,.3); color: #ffd9a8; }
+  .more .timeline { margin-top: 0.6rem; }
   .sheet .hero { padding: 0.6rem 0 0.5rem; }
   .sheet .hero-temp { font-size: 3rem; }
   .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0.9rem 0 0.4rem; }
@@ -627,8 +630,7 @@
     <p data-field="sub"></p>
   </div>
 
-  <div class="timeline" data-field="tl"></div>
-  <p class="tl-edit-hint" data-field="edit-hint" hidden>Drag the handles to reshape the evening.</p>
+  <p class="paused-note" data-field="paused-note" hidden></p>
 
   <div class="lt-override" data-field="override" hidden>
     <p data-field="ov-text"></p>
@@ -644,56 +646,63 @@
     </div>
   </div>
 
-  <details class="drawer" data-field="sched">
-    <summary><span class="drawer-title">Schedule</span><span class="drawer-sub" data-field="sched-summary"></span></summary>
-    <div class="drawer-body">
-      <label class="check"><input type="checkbox" data-field="f-enabled"> Follow the evening schedule</label>
-      <p class="sentence" data-field="sentence"></p>
-      <div class="grid-2">
-        <label class="field">Before sunset<div class="unit-in"><input class="wide-unit" type="number" data-field="f-offset" min="0" max="90" step="5" inputmode="numeric"><span>min</span></div></label>
-        <label class="field">Glide ends<input type="time" data-field="f-end" min="12:00" max="23:45" step="900"></label>
-      </div>
-      <div class="ends">
-        <div class="end-row">
-          <span class="swatch" data-field="sw-bright"></span>
-          <span class="lbl">Bright end<small>at turn-on</small></span>
-          <div class="unit-in"><input type="number" data-field="f-bpct" min="1" max="100" inputmode="numeric" aria-label="Bright end brightness"><span>%</span></div>
-          <div class="unit-in"><input type="number" data-field="f-bk" min="2000" max="6500" step="100" inputmode="numeric" aria-label="Bright end color temperature"><span>K</span></div>
-        </div>
-        <div class="end-row">
-          <span class="swatch" data-field="sw-soft"></span>
-          <span class="lbl">Soft end<small>from end time on</small></span>
-          <div class="unit-in"><input type="number" data-field="f-spct" min="1" max="100" inputmode="numeric" aria-label="Soft end brightness"><span>%</span></div>
-          <div class="unit-in"><input type="number" data-field="f-sk" min="2000" max="6500" step="100" inputmode="numeric" aria-label="Soft end color temperature"><span>K</span></div>
-        </div>
-      </div>
-      <div class="grid-2">
-        <label class="field">Steps on the ladder<select data-field="f-steps"></select></label>
-        <span></span>
-      </div>
-      <p class="form-error" data-field="sched-error" role="alert" hidden></p>
-      <div class="preset-row"><button class="btn quiet" data-action="cancel">Cancel</button><button class="btn warm" data-action="save">Save schedule</button></div>
+  <div class="acts">
+    <button class="act" data-action="pause-toggle" data-field="pause-btn">⏸ Pause schedule</button>
+    <button class="act" data-action="more-toggle" data-field="more-btn">More ⌄</button>
+  </div>
+
+  <details class="pz" data-field="pause-d"><summary></summary>
+    <div class="pzt">Pause the schedule until</div>
+    <div class="pzc">
+      <button class="btn quiet" data-preset="24">+24 h</button>
+      <button class="btn quiet" data-preset="48">+48 h</button>
+      <button class="btn quiet" data-preset="sunday">Sun 3 PM</button>
+      <button class="btn quiet" data-preset="pick">Pick…</button>
     </div>
+    <input type="datetime-local" data-field="pause-until" aria-label="Pause until" hidden>
+    <label class="check"><input type="checkbox" data-field="pause-turn-off" checked> Also turn the lights off now</label>
+    <p class="pz-back" data-field="pause-back"></p>
+    <div class="preset-row"><button class="btn" data-action="pause-cancel">Cancel</button><button class="btn warm" data-action="pause">Pause</button></div>
   </details>
 
-  <details class="drawer">
-    <summary><span class="drawer-title">Pause</span><span class="drawer-sub" data-field="pause-summary">schedule running normally</span></summary>
-    <div class="drawer-body">
-      <button class="btn" data-action="resume-schedule" hidden>Resume schedule now</button>
-      <label class="field">Pause the schedule until<input type="datetime-local" data-field="pause-until"></label>
-      <div class="preset-row">
-        <button class="btn quiet" data-preset="24">+24 h</button>
-        <button class="btn quiet" data-preset="48">+48 h</button>
-        <button class="btn quiet" data-preset="sunday">Sun 3 PM</button>
+  <details class="more" data-field="more-d"><summary></summary>
+    <div class="timeline" data-field="tl"></div>
+    <p class="tl-edit-hint" data-field="edit-hint" hidden>Drag the handles to reshape the evening.</p>
+    <details class="panel" data-field="sched">
+      <summary><span class="nav-closed"><b>Schedule</b><small data-field="sched-summary"></small><em>›</em></span><span class="nav-open">‹ Back</span></summary>
+      <div class="drawer-body">
+        <label class="check"><input type="checkbox" data-field="f-enabled"> Follow the evening schedule</label>
+        <p class="sentence" data-field="sentence"></p>
+        <div class="grid-2">
+          <label class="field">Before sunset<div class="unit-in"><input class="wide-unit" type="number" data-field="f-offset" min="0" max="90" step="5" inputmode="numeric"><span>min</span></div></label>
+          <label class="field">Glide ends<input type="time" data-field="f-end" min="12:00" max="23:45" step="900"></label>
+        </div>
+        <div class="ends">
+          <div class="end-row">
+            <span class="swatch" data-field="sw-bright"></span>
+            <span class="lbl">Bright end<small>at turn-on</small></span>
+            <div class="unit-in"><input type="number" data-field="f-bpct" min="1" max="100" inputmode="numeric" aria-label="Bright end brightness"><span>%</span></div>
+            <div class="unit-in"><input type="number" data-field="f-bk" min="2000" max="6500" step="100" inputmode="numeric" aria-label="Bright end color temperature"><span>K</span></div>
+          </div>
+          <div class="end-row">
+            <span class="swatch" data-field="sw-soft"></span>
+            <span class="lbl">Soft end<small>from end time on</small></span>
+            <div class="unit-in"><input type="number" data-field="f-spct" min="1" max="100" inputmode="numeric" aria-label="Soft end brightness"><span>%</span></div>
+            <div class="unit-in"><input type="number" data-field="f-sk" min="2000" max="6500" step="100" inputmode="numeric" aria-label="Soft end color temperature"><span>K</span></div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <label class="field">Steps on the ladder<select data-field="f-steps"></select></label>
+          <span></span>
+        </div>
+        <p class="form-error" data-field="sched-error" role="alert" hidden></p>
+        <div class="preset-row"><button class="btn quiet" data-action="cancel">Cancel</button><button class="btn warm" data-action="save">Save schedule</button></div>
       </div>
-      <label class="check"><input type="checkbox" data-field="pause-turn-off" checked> Also turn the lights off now</label>
-      <button class="btn warm" data-action="pause">Pause schedule</button>
-    </div>
-  </details>
-
-  <details class="drawer">
-    <summary><span class="drawer-title">Devices</span><span class="drawer-sub" data-field="dev-summary"></span></summary>
-    <div class="drawer-body devices" data-field="devices"></div>
+    </details>
+    <details class="panel">
+      <summary><span class="nav-closed"><b>Devices</b><small data-field="dev-summary"></small><em>›</em></span><span class="nav-open">‹ Back</span></summary>
+      <div class="drawer-body devices" data-field="devices"></div>
+    </details>
   </details>
 </section>
 </template>
@@ -1451,6 +1460,10 @@ function buildLightCard(g) {
   /* Schedule drawer = edit mode: the timeline grows handles, the form and
      the picture edit one draft, and nothing is sent until Save. */
   sched.addEventListener("toggle", () => {
+    /* the timeline is edited inside the Schedule panel and shown in More otherwise */
+    const hint = $(root, "edit-hint");
+    if (sched.open) sched.querySelector(".drawer-body").prepend(tl, hint);
+    else $(root, "more-d").querySelector(":scope > summary").after(tl, hint);
     if (sched.open) {
       entry.draft = draftFromGroup(entry.g);
       entry.editRange = editRangeOf(eveningOf(entry.g, entry.draft));
@@ -1519,17 +1532,7 @@ function buildLightCard(g) {
     sched.open = false;
   });
 
-  root.querySelectorAll("[data-preset]").forEach((btn) => btn.addEventListener("click", () => {
-    $(root, "pause-until").value = presetUntil(btn.dataset.preset);
-  }));
-  root.querySelector('[data-action="pause"]').addEventListener("click", () => {
-    const until = $(root, "pause-until").value;
-    if (!until) { toast("Pick when the schedule should resume."); return; }
-    lightPost(`${base}/suspend`, { until, turn_off_now: $(root, "pause-turn-off").checked });
-  });
-  root.querySelector('[data-action="resume-schedule"]').addEventListener("click", () => {
-    api(`${base}/suspend`, { method: "DELETE" }).then((r) => { if (r) refresh(); });
-  });
+  wirePauseAndMore(root, base, () => entry.g);
   return entry;
 }
 
@@ -1675,11 +1678,10 @@ function renderLight(entry, anim) {
   $(root, "sw-bright").style.cssText = `background:${rgba(bk)};box-shadow:0 0 10px ${rgba(bk, 0.5)}`;
   $(root, "sw-soft").style.cssText = `background:${rgba(skc, 0.5 + L.soft.brightness_pct / 200)};box-shadow:0 0 10px ${rgba(skc, 0.4)}`;
 
-  /* pause drawer */
-  const pauseSub = $(root, "pause-summary");
-  pauseSub.textContent = paused ? `paused until ${fmtWhen(g.suspend_until)}` : "schedule running normally";
-  pauseSub.classList.toggle("warn", paused);
-  root.querySelector('[data-action="resume-schedule"]').hidden = !paused;
+  /* pause */
+  showPauseButton(root, g.suspend_until);
+  $(root, "paused-note").hidden = !paused;
+  if (paused) $(root, "paused-note").textContent = `⏸ Schedule paused until ${fmtWhen(g.suspend_until)}`;
 
   /* devices drawer */
   const up = g.devices.filter((d) => d.online === true).length;
