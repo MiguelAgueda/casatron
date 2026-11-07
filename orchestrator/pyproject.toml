@@ -23,7 +23,7 @@ dev = ["pytest>=8", "httpx>=0.27"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-casatron = ["templates/*"]
+casatron = ["templates/*", "static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

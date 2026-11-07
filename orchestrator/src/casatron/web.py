@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from casatron.clock import Clock
@@ -51,6 +52,7 @@ logger = logging.getLogger(__name__)
 TEMP_STALE_AFTER = timedelta(minutes=5)
 
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
+_STATIC_DIR = Path(__file__).parent / "static"
 
 
 def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
@@ -211,6 +213,7 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
     """``lights`` is the duck-typed LightController: command / resume / reapply."""
     app = FastAPI()
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
     def _unit_or_404(unit_id: str) -> Unit:
         try:
@@ -244,6 +247,13 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             except Exception:
                 logger.exception("light group %s: cannot build state; omitted", g.id)
         return out
+
+    @app.get("/api/house")
+    async def api_house() -> dict:
+        # Static floor plan for the dollhouse; empty when config has no house:.
+        if cfg.house is None:
+            return {"floors": [], "devices": [], "planned": []}
+        return cfg.house.to_json()
 
     @app.get("/api/state")
     async def api_state() -> dict:

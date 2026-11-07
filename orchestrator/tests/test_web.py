@@ -505,3 +505,28 @@ def test_api_state_awaiting_mirrors_verifier_not_state_diff(client, registry, ve
     verifier.awaiting.add(UNIT_ID)
     data = client.get("/api/state").json()["units"][0]
     assert data["awaiting"] is True
+
+
+# --- house layout + static ---------------------------------------------------
+
+
+def test_house_endpoint_empty_without_section(client):
+    assert client.get("/api/house").json() == {"floors": [], "devices": [], "planned": []}
+
+
+def test_house_endpoint_serves_layout(tmp_path, store, verifier, scheduler, clock):
+    from test_house import load
+    hcfg = load(tmp_path)
+    app = create_app(hcfg, Registry(hcfg, store), verifier, scheduler, clock)
+    body = TestClient(app).get("/api/house").json()
+    assert body["devices"][0] == {"kind": "ac", "ref": "casita-1", "room": "bedroom",
+                                  "wall": "left", "at": 3.5}
+    assert body["devices"][1]["fixtures"]["floor_lamp"] == [11.5, 7.5]
+    assert body["floors"][1]["lift"] == 12
+    assert body["planned"][2] == {"kind": "lights", "ref": None, "room": "kitchen", "fixtures": {}}
+
+
+def test_static_house_js_served(client):
+    resp = client.get("/static/house.js")
+    assert resp.status_code == 200
+    assert "javascript" in resp.headers["content-type"]

@@ -118,3 +118,10 @@ def test_rejects_temp_gate_on_sensorless_unit(tmp_path):
     with pytest.raises(ConfigError) as exc:
         load_config(write(tmp_path, SENSORLESS % "true"))
     assert "casita-1" in str(exc.value)
+
+
+def test_example_config_loads_with_house():
+    from pathlib import Path
+    cfg = load_config(Path(__file__).parent.parent / "config.example.yaml")
+    assert cfg.house is not None and len(cfg.house.floors) == 2
+    assert {p.ref for p in cfg.house.devices} == {"casita-1", "living-room"}

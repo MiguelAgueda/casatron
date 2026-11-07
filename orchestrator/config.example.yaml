@@ -50,3 +50,47 @@ light_groups:
       enabled: true
       on_offset_min: 20                           # minutes before sunset
       end_time: "22:00"
+# The dollhouse home screen's floor plan (optional; without it the page shows
+# a plain list). Plan units are arbitrary.
+# Each floor's origin is its top-left corner, x to the right, y down the page.
+# Floors stack in order, ground first; `offset` shifts a floor in plan and
+# `lift` raises it. Rooms are rect: [x, y, width, height].
+#   devices: ties a configured unit or light group to a room. An AC sits on a
+#     wall (left/right/top/bottom), `at` units from the room's top/left corner
+#     along that wall. Light fixtures are keyed by Z2M light name, in floor
+#     coordinates.
+#   planned: drawings only (dashed). Nothing is subscribed to or commanded.
+house:
+  floors:
+    - id: ground
+      size: [12, 8]
+      rooms:
+        - { id: kitchen, name: Kitchen, rect: [0, 0, 5, 4] }
+        - { id: dining, name: Dining, rect: [0, 4, 5, 4] }
+        - { id: hall, name: Hall, rect: [5, 0, 2.5, 8] }
+        - { id: living, name: Living Room, rect: [7.5, 0, 4.5, 8], label_at: [9.75, 5.5] }
+      stairs:
+        - { rect: [5, 3, 2.5, 5], rises: -y, climb: 0.85 }
+      decor:
+        - { kind: tv, room: living, wall: right, from: 2, to: 4.5 }
+    - id: upper
+      size: [12, 8]
+      offset: [0.5, -0.5]
+      lift: 12
+      rooms:
+        - { id: bedroom, name: Bedroom, rect: [0, 0, 5, 8] }
+        - { id: landing, name: Landing, rect: [5, 0, 2.5, 3] }
+        - { id: study, name: Study, rect: [7.5, 0, 4.5, 6] }
+      stairs:
+        - { rect: [5, 3, 2.5, 5], rises: -y, visible_from: 0.15, room: hall }   # tapping it opens the Hall
+      openings:
+        - { along: x, at: 3, from: 5, to: 7.5 }
+  devices:
+    - { unit: casita-1, room: bedroom, wall: left, at: 3.5 }
+    - { lights: living-room, room: living,
+        fixtures: { play_left: [8.2, 0.4], play_right: [11.3, 0.4], floor_lamp: [11.5, 7.5] } }
+    - { motion: stairs, room: hall }
+  planned:
+    - { kind: ac, room: living, wall: right, at: 6.5 }
+    - { kind: ac, room: study, wall: right, at: 2 }
+    - { kind: lights, room: kitchen }
