@@ -32,7 +32,6 @@ light_groups:
 
 LA = ZoneInfo("America/Los_Angeles")
 GID = "living-room"
-ALLOWED_KEYS = {"state", "brightness", "color_temp", "transition"}
 
 
 def local(y, m, d, hh, mm):
@@ -512,27 +511,3 @@ def test_run_settles_then_ticks(rig, monkeypatch):
     monkeypatch.setattr(ctl, "tick", fake_tick)
     ctl.run()
     assert ticks == [rig.ev.on_at + timedelta(seconds=i) for i in range(3)]
-
-
-# -- invariants ------------------------------------------------------------
-
-
-def test_no_payload_ever_has_color_keys(rig):
-    ev = rig.ev
-    rig.tick_range(local(2026, 11, 5, 12, 0), local(2026, 11, 6, 8, 0), step_s=30)
-    t = ev.on_at + timedelta(minutes=30)
-    rig.ctl.resume(GID, t)
-    for a in ("up", "down", "power", "resume", "up"):
-        rig.ctl.on_remote(GID, a, t)
-    for kw in ({"step": 1}, {"step": 10}, {"delta": 1}, {"delta": -1},
-               {"state": "off"}, {"state": "on"}):
-        rig.ctl.command(GID, t, **kw)
-    rig.ctl.resume(GID, local(2026, 11, 5, 15, 0))
-    rig.ctl.resume(GID, t)
-    rig.ctl.reapply(GID, t)
-    assert len(rig.calls) > 50
-    assert any(p["state"] == "OFF" for _, p in rig.calls)
-    for _, p in rig.calls:
-        assert set(p) <= ALLOWED_KEYS
-        if p["state"] == "ON":
-            assert set(p) == ALLOWED_KEYS

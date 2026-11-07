@@ -28,7 +28,7 @@ def test_steps():
     assert step_up(4/9, 10) == pytest.approx(5/9)      # on a step: moves a full step
 
 
-def test_on_payload_has_only_allowed_keys():
+def test_on_payload_shape():
     p = on_payload(L, 0.3, 120)
     assert set(p) == {"state", "brightness", "color_temp", "transition"}
     assert p["state"] == "ON" and p["transition"] == 120

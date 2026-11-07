@@ -69,11 +69,10 @@ Z2M topics used (base `zigbee2mqtt`; shapes live in `casatron/mqtt.py`):
   for restart safety), `zigbee2mqtt/<light>/availability`, and
   `zigbee2mqtt/<remote>` (`action`, `battery`)
 
-**No color keys, ever.** Casatron's light payloads carry exactly `state`,
-`brightness`, `color_temp` and `transition`, built in one place
-(`ladder.on_payload()` / `OFF_PAYLOAD`); never `color`, `xy`, `hue`,
-`saturation`, `effect` or scenes. The schedule never turns lights off by
-itself, and a missed turn-on is never fired after `end_time`.
+The schedule's payloads carry `state`, `brightness`, `color_temp` and
+`transition`, built in one place (`ladder.on_payload()` / `OFF_PAYLOAD`).
+The schedule never turns lights off by itself, and a missed turn-on is never
+fired after `end_time`.
 
 On a first install `deploy.sh` copies `config.example.yaml` to
 `/etc/casatron/config.yaml`, and that file now ships a live `light_groups`

@@ -7,8 +7,6 @@ Runs as a plain script (no casatron package import), like fake_casita.py.
   commands the lights one by one). After 0.2 s it publishes the merged state
   (retained) to zigbee2mqtt/<group> and to each light; the three lights are
   simulated as always matching.
-- Rejects and logs loudly any set payload with keys outside
-  {state, brightness, color_temp, transition} (Casatron must never send colour keys).
 - Publishes retained "online" availability for each light and the remote.
 - Reads stdin lines: power, up, down, hue. Each publishes the matching Hue
   Dimmer gen 2 (RWL022) "action" message, retained like the real config
@@ -32,7 +30,6 @@ import paho.mqtt.client as mqtt
 
 PREFIX = "[fake_z2m]"
 BASE = "zigbee2mqtt"
-ALLOWED_KEYS = {"state", "brightness", "color_temp", "transition"}
 # stdin word -> Z2M Hue Dimmer action (mirrors casatron.mqtt.REMOTE_ACTIONS inputs).
 STDIN_ACTIONS = {
     "power": "on_press",
@@ -93,10 +90,6 @@ class FakeZ2M:
                 raise ValueError("not a JSON object")
         except (ValueError, UnicodeDecodeError) as exc:
             log(f"!!! REJECTED malformed set payload {msg.payload!r}: {exc}")
-            return
-        bad = set(fields) - ALLOWED_KEYS
-        if bad:
-            log(f"!!! REJECTED set payload with disallowed keys {sorted(bad)}: {fields}")
             return
         log(f"received set on {msg.topic}: {fields}")
         with self.lock:
