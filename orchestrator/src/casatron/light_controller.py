@@ -1,12 +1,21 @@
-"""The light-group brain: evening turn-on, the glide, manual overrides, resume.
+"""The light-group brain: evening turn-on, the glide, manual overrides, resume,
+per-light colors and the pattern runner.
 
 Two modes per group, persisted on the LightGroup:
 
 - schedule: Casatron turns the group on at the evening's on_at and glides it
   along the ladder (white -> orange) until end_time, then holds at soft.
 - manual: Casatron leaves the lights alone. Entered by any remote button but
-  the Hue button, any UI light command, or an on/off change Casatron did not
+  the Hue button, any UI light command, any per-light command or color pick,
+  starting a pattern (source "pattern"), or an on/off change Casatron did not
   command ("external").
+
+A pattern (living room colors spec 5.2) is a kind of manual: while
+`LightGroup.pattern` is set, each tick publishes a frame every
+pattern.interval seconds to the lights that are on, one unicast each. Back to
+schedule, the Hue button, the evening turn-on, ladder steps, UI on/off and
+turning every light off all stop it. It runs while the schedule is paused or
+disabled. After a restart it resumes only if some light is known to be on.
 
 Hard rules (spec section 4):
 - The schedule never turns the lights off on its own. OFF is only published
@@ -14,7 +23,12 @@ Hard rules (spec section 4):
 - The schedule never fights a manual override: the glide only runs in
   schedule mode, and every manual action switches the mode first.
 - A missed turn-on is never fired after end_time (evening.turn_on_due).
-- Every payload comes from ladder.on_payload() or ladder.OFF_PAYLOAD.
+- Every schedule payload (turn-on, glide, resume, reapply) and every ladder
+  step still comes from ladder.on_payload() or ladder.OFF_PAYLOAD, sent to all
+  lights. Colors and pattern frames come from color.color_payload() and are
+  only ever sent in manual mode.
+- A pattern frame goes only to a light that is on (most recent of reported
+  and commanded state), so a pattern never turns a light on (spec 5.4).
 
 Unlike the AC scheduler this is a small continuous loop (deliberate exception
 to README invariant 3): while in control with the lights on, it publishes the
@@ -28,6 +42,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
+from casatron import patterns
+from casatron.color import Color, color_payload
 from casatron.config import LadderConfig, LightScheduleConfig, Location
 from casatron.evening import Evening, evening_for, target_at, turn_on_due
 from casatron.ladder import (
@@ -57,7 +73,8 @@ class ClockLike(Protocol):
     def sleep(self, seconds: float) -> None: ...
 
 
-Publish = Callable[[LightGroup, dict], None]
+# (group, payload, lights): lights None means every light in the group.
+Publish = Callable[[LightGroup, dict, tuple[str, ...] | None], None]
 
 
 class LightController(threading.Thread):
@@ -84,6 +101,13 @@ class LightController(threading.Thread):
         # glide: the owner may have switched off via the direct-bound remote
         # while we were down, and retained state may never arrive.
         self._state_seen: set[str] = set()
+        # Per light: (on, at) from the most recent of a Z2M report or our own
+        # command. Unknown lights count as off.
+        self._light_on: dict[str, dict[str, tuple[bool, datetime]]] = {}
+        # Pattern runner: when the last frame went out, and which groups have
+        # had their restart check (spec 5.4) since this controller started.
+        self._last_frame: dict[str, datetime] = {}
+        self._pattern_checked: set[str] = set()
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
 
@@ -138,7 +162,89 @@ class LightController(threading.Thread):
             g.set_runtime(last_on=on)
 
     def on_light_state(self, group_id: str, light: str, on: bool, now: datetime) -> None:
-        """Per-light state report; Task 5 fills this in."""
+        """Per-light state report from Z2M; feeds lights_on()."""
+        now = now.astimezone(timezone.utc)
+        with self._lock:
+            g = self.registry.get(group_id)
+            if light not in g.cfg.lights:
+                logger.warning("%s: state for unknown light %r", g.id, light)
+                return
+            self._light_on.setdefault(g.id, {})[light] = (on, now)
+
+    def lights_on(self, group_id: str) -> dict[str, bool]:
+        """Effective on/off per light; lights with no information are off."""
+        with self._lock:
+            return self._lights_on_locked(self.registry.get(group_id))
+
+    def set_lights(self, group_id: str, now: datetime, *,
+                   lights: tuple[str, ...] | None = None, state: str | None = None,
+                   color: Color | None = None, brightness_pct: int | None = None,
+                   color_name: str | None = None) -> None:
+        """Per-light UI command (source "ui"). lights None means all.
+
+        A color or brightness stops any pattern. state "off" stops it only
+        when no light is left on; state "on" alone keeps it (the light rejoins).
+        """
+        now = now.astimezone(timezone.utc)
+        with self._lock:
+            g = self.registry.get(group_id)
+            if lights is not None:
+                lights = tuple(dict.fromkeys(lights))
+                if not lights:
+                    raise ValueError("lights must name at least one light")
+                unknown = [n for n in lights if n not in g.cfg.lights]
+                if unknown:
+                    raise ValueError(f"unknown lights {unknown}")
+            if state is None and color is None and brightness_pct is None:
+                raise ValueError("one of state, color, brightness_pct is required")
+            if state not in (None, "on", "off"):
+                raise ValueError(f"state must be 'on' or 'off', got {state!r}")
+            if color is not None and not isinstance(color, Color):
+                raise ValueError(f"color must be a Color, got {color!r}")
+            if brightness_pct is not None and (
+                isinstance(brightness_pct, bool)
+                or not isinstance(brightness_pct, (int, float))
+                or not 1 <= brightness_pct <= 100
+            ):
+                raise ValueError(f"brightness_pct must be 1..100, got {brightness_pct!r}")
+            if state == "off" and (color is not None or brightness_pct is not None):
+                raise ValueError("state 'off' cannot carry a color or brightness")
+            targets = lights if lights is not None else g.cfg.lights
+            if color is not None or brightness_pct is not None:
+                self._enter_manual_locked(g, "ui", now)
+                self._publish_lights_locked(
+                    g, color_payload(color, brightness_pct, STEP_TRANSITION_S), lights, now)
+                if color is not None:
+                    for n in targets:
+                        g.color_names[n] = color_name
+            elif state == "off":
+                self._enter_manual_locked(g, "ui", now, keep_pattern=True)
+                self._publish_lights_locked(g, dict(OFF_PAYLOAD), lights, now)
+                if not any(self._lights_on_locked(g).values()):
+                    self._clear_pattern_locked(g, "every light off")
+            else:
+                self._enter_manual_locked(g, "ui", now, keep_pattern=True)
+                self._publish_lights_locked(g, {"state": "ON"}, lights, now)
+
+    def start_pattern(self, group_id: str, pattern_id: str, now: datetime) -> None:
+        """Start (or replace) a pattern. KeyError for an unknown id."""
+        now = now.astimezone(timezone.utc)
+        with self._lock:
+            g = self.registry.get(group_id)
+            pattern = patterns.get(pattern_id)
+            self._enter_manual_locked(g, "pattern", now, keep_pattern=True)
+            logger.info("%s: pattern %s started (was %s)", g.id, pattern.id, g.pattern)
+            g.set_runtime(pattern=pattern.id, pattern_started_at=now)
+            self._pattern_checked.add(g.id)
+            if not any(self._lights_on_locked(g).values()):
+                # Spec 5.2: starting while every light is off turns them all on.
+                self._publish_lights_locked(g, {"state": "ON"}, None, now)
+            self._pattern_frame_locked(g, pattern, now)
+
+    def stop_pattern(self, group_id: str, now: datetime) -> None:
+        """Stop in the app: the lights hold the last frame; mode stays manual."""
+        with self._lock:
+            self._clear_pattern_locked(self.registry.get(group_id), "stopped from the app")
 
     def command(self, group_id: str, now: datetime, *, step: int | None = None,
                 delta: int | None = None, state: str | None = None) -> None:
@@ -154,17 +260,17 @@ class LightController(threading.Thread):
                     raise ValueError(f"step must be 1..{ladder.steps}, got {step}")
                 self._enter_manual_locked(g, "ui", now)
                 self._publish_on_locked(g, step_position(step, ladder.steps),
-                                        STEP_TRANSITION_S)
+                                        STEP_TRANSITION_S, now=now)
             elif delta is not None:
                 if delta not in (1, -1):
                     raise ValueError(f"delta must be 1 or -1, got {delta}")
                 self._step_locked(g, delta, "ui", now)
             elif state == "off":
                 self._enter_manual_locked(g, "ui", now)
-                self._publish_off_locked(g)
+                self._publish_off_locked(g, now)
             elif state == "on":
                 self._enter_manual_locked(g, "ui", now)
-                self._publish_on_locked(g, g.last_position, STEP_TRANSITION_S)
+                self._publish_on_locked(g, g.last_position, STEP_TRANSITION_S, now=now)
             else:
                 raise ValueError(f"state must be 'on' or 'off', got {state!r}")
 
@@ -185,7 +291,7 @@ class LightController(threading.Thread):
             if not target.on:
                 return  # never off on our own
             logger.info("%s: reapply at position %.3f", g.id, target.position)
-            self._publish_on_locked(g, target.position, RESUME_TRANSITION_S)
+            self._publish_on_locked(g, target.position, RESUME_TRANSITION_S, now=now)
             self._last_glide[g.id] = now
 
     # -- internals (caller holds the lock) --------------------------------
@@ -206,10 +312,12 @@ class LightController(threading.Thread):
         return g.effective_schedule().enabled and g.suspension(now) is None
 
     def _tick_group_locked(self, g: LightGroup, now: datetime) -> None:
+        # Order: (1) the turn-on, exactly as before patterns, which replaces
+        # any pattern; (2) the pattern runner, which also runs while paused or
+        # disabled; (3) the glide, only in control and in schedule mode.
         ev = self._evening(g, now)
-        if not self._in_control(g, now):
-            return
-        if turn_on_due(ev, now, g.last_turn_on_day):
+        in_control = self._in_control(g, now)
+        if in_control and turn_on_due(ev, now, g.last_turn_on_day):
             since = g.manual_since
             if g.mode == "manual" and since is not None and since >= ev.on_at:
                 # A late turn-on (we were down or paused at on_at) must not
@@ -224,11 +332,16 @@ class LightController(threading.Thread):
             position = target.position
             if g.mode != "schedule":
                 logger.info("%s: mode manual -> schedule (turn-on)", g.id)
-            g.set_runtime(mode="schedule", manual_since=None, manual_source=None)
+            g.set_runtime(mode="schedule", manual_since=None, manual_source=None,
+                          **self._stop_pattern_fields(g, "turn-on"))
             logger.info("%s: evening turn-on at position %.3f", g.id, position)
-            self._publish_on_locked(g, position, RESUME_TRANSITION_S)
+            self._publish_on_locked(g, position, RESUME_TRANSITION_S, now=now)
             g.set_runtime(last_turn_on_day=ev.day)
             self._last_glide[g.id] = now
+            return
+        if g.pattern is not None:
+            self._pattern_tick_locked(g, now)
+        if not in_control:
             return
         if g.mode != "schedule" or not g.last_on or g.id not in self._state_seen:
             return
@@ -245,7 +358,50 @@ class LightController(threading.Thread):
         if point_at(ladder, position) == self._last_point.get(g.id):
             return  # steady hold after end_time
         logger.debug("%s: glide to position %.3f", g.id, position)
-        self._publish_on_locked(g, position, GLIDE_INTERVAL_S, ladder)
+        self._publish_on_locked(g, position, GLIDE_INTERVAL_S, ladder, now=now)
+
+    def _pattern_tick_locked(self, g: LightGroup, now: datetime) -> None:
+        if g.mode != "manual":
+            # A pattern is a kind of manual; never run one beside the glide.
+            self._clear_pattern_locked(g, f"mode is {g.mode}")
+            return
+        if g.id not in self._pattern_checked:
+            # Spec 5.4: after a restart, resume only if some light is on.
+            self._pattern_checked.add(g.id)
+            if not any(self._lights_on_locked(g).values()):
+                self._clear_pattern_locked(g, "restart with every light off")
+                return
+        try:
+            pattern = patterns.get(g.pattern)
+        except KeyError:
+            self._clear_pattern_locked(g, "unknown pattern")
+            return
+        last = self._last_frame.get(g.id)
+        if last is not None and 0 <= (now - last).total_seconds() < pattern.interval:
+            return
+        self._pattern_frame_locked(g, pattern, now)
+
+    def _pattern_frame_locked(self, g: LightGroup, pattern: patterns.Pattern,
+                              now: datetime) -> None:
+        """One frame to each light that is on, re-indexed in config order."""
+        on = [n for n, is_on in self._lights_on_locked(g).items() if is_on]
+        if not on:
+            self._clear_pattern_locked(g, "every light off")
+            return
+        self._last_frame[g.id] = now
+        started = g.pattern_started_at or now
+        t = (now - started).total_seconds()
+        interval = pattern.interval
+        try:
+            frames = [pattern.frame(t, i, len(on)) for i in range(len(on))]
+        except Exception:
+            logger.exception("%s: pattern %s frame failed", g.id, pattern.id)
+            self._clear_pattern_locked(g, "frame error")
+            return
+        for light, f in zip(on, frames):
+            self._publish_lights_locked(
+                g, color_payload(f.color, f.brightness_pct, interval), (light,), now)
+            g.color_names[light] = None
 
     def _step_locked(self, g: LightGroup, direction: int, source: str,
                      now: datetime) -> None:
@@ -255,39 +411,85 @@ class LightController(threading.Thread):
         if g.last_on:
             p = step_up(p, ladder.steps) if direction > 0 else step_down(p, ladder.steps)
         # When off: come back as they were, without taking a step.
-        self._publish_on_locked(g, p, STEP_TRANSITION_S, ladder)
+        self._publish_on_locked(g, p, STEP_TRANSITION_S, ladder, now=now)
 
     def _resume_locked(self, g: LightGroup, now: datetime, source: str) -> None:
         logger.info("%s: back to schedule (%s, was %s)", g.id, source, g.mode)
-        g.set_runtime(mode="schedule", manual_since=None, manual_source=None)
+        g.set_runtime(mode="schedule", manual_since=None, manual_source=None,
+                      **self._stop_pattern_fields(g, f"back to schedule ({source})"))
         if not self._in_control(g, now):
             logger.info("%s: schedule disabled or paused; lights unchanged", g.id)
             return
         ev = self._evening(g, now)
         target = target_at(ev, now)
         if not target.on:
-            self._publish_off_locked(g)
+            self._publish_off_locked(g, now)
             return
-        self._publish_on_locked(g, target.position, RESUME_TRANSITION_S)
+        self._publish_on_locked(g, target.position, RESUME_TRANSITION_S, now=now)
         self._last_glide[g.id] = now
         if now >= ev.on_at:
             g.set_runtime(last_turn_on_day=ev.day)
 
-    def _enter_manual_locked(self, g: LightGroup, source: str, now: datetime) -> None:
+    def _enter_manual_locked(self, g: LightGroup, source: str, now: datetime,
+                             keep_pattern: bool = False) -> None:
         if g.mode != "manual" or g.manual_source != source:
             logger.info("%s: mode %s -> manual (%s)", g.id, g.mode, source)
-        g.set_runtime(mode="manual", manual_since=now, manual_source=source)
+        extra = {} if keep_pattern else self._stop_pattern_fields(g, f"manual ({source})")
+        g.set_runtime(mode="manual", manual_since=now, manual_source=source, **extra)
+
+    def _stop_pattern_fields(self, g: LightGroup, why: str) -> dict:
+        """Runtime fields that stop a playing pattern; empty if none plays."""
+        if g.pattern is None:
+            return {}
+        logger.info("%s: pattern %s stopped (%s)", g.id, g.pattern, why)
+        return {"pattern": None, "pattern_started_at": None}
+
+    def _clear_pattern_locked(self, g: LightGroup, why: str) -> None:
+        fields = self._stop_pattern_fields(g, why)
+        if fields:
+            g.set_runtime(**fields)
+
+    def _lights_on_locked(self, g: LightGroup) -> dict[str, bool]:
+        seen = self._light_on.get(g.id, {})
+        return {n: seen[n][0] if n in seen else False for n in g.cfg.lights}
+
+    def _publish_locked(self, g: LightGroup, payload: dict,
+                        lights: tuple[str, ...] | None, now: datetime) -> None:
+        self._publish_fn(g, payload, lights)
+        on = payload.get("state") == "ON"
+        seen = self._light_on.setdefault(g.id, {})
+        for n in (lights if lights is not None else g.cfg.lights):
+            seen[n] = (on, now)
+
+    def _publish_lights_locked(self, g: LightGroup, payload: dict,
+                               lights: tuple[str, ...] | None, now: datetime) -> None:
+        """A color, per-light on/off or pattern frame; never a schedule payload."""
+        self._publish_locked(g, payload, lights, now)
+        # The lights no longer show a ladder point; let the glide re-send.
+        self._last_point[g.id] = None
+        if all(n in self._light_on[g.id] for n in g.cfg.lights):
+            self._state_seen.add(g.id)
+        if g.cfg.lights:
+            any_on = any(self._lights_on_locked(g).values())
+        else:  # a group listing no lights: the send went to the group topic
+            any_on = payload.get("state") == "ON"
+        if g.last_on != any_on:
+            g.set_runtime(last_on=any_on)
 
     def _publish_on_locked(self, g: LightGroup, position: float, transition_s: float,
-                           ladder: LadderConfig | None = None) -> None:
+                           ladder: LadderConfig | None = None, *,
+                           now: datetime) -> None:
         ladder = ladder or g.effective_ladder()
-        self._publish_fn(g, on_payload(ladder, position, transition_s))
+        self._publish_locked(g, on_payload(ladder, position, transition_s), None, now)
         self._last_point[g.id] = point_at(ladder, position)
         self._state_seen.add(g.id)
         g.set_runtime(last_on=True, last_position=position)
+        # Every light now shows a ladder white, not a swatch.
+        for n in g.color_names:
+            g.color_names[n] = None
 
-    def _publish_off_locked(self, g: LightGroup) -> None:
-        self._publish_fn(g, dict(OFF_PAYLOAD))
+    def _publish_off_locked(self, g: LightGroup, now: datetime) -> None:
+        self._publish_locked(g, dict(OFF_PAYLOAD), None, now)
         self._last_point[g.id] = None
         self._state_seen.add(g.id)
         g.set_runtime(last_on=False)

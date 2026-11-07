@@ -1,8 +1,12 @@
+import hashlib
+import json
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from casatron import patterns
+from casatron.color import Color, color_payload
 from casatron.config import load_config
 from casatron.evening import evening_for, target_at
 from casatron.ladder import OFF_PAYLOAD, on_payload, step_up
@@ -43,6 +47,7 @@ class Rig:
         self.lcfg = lcfg
         self.store = store
         self.calls: list[tuple[str, dict]] = []
+        self.sent: list[tuple[str, tuple[str, ...] | None, dict]] = []
         self.clock = clock
         clock.set(local(2026, 11, 5, 12, 0))
         self.registry = LightRegistry(lcfg, store)
@@ -53,7 +58,8 @@ class Rig:
 
     def new_controller(self):
         return LightController(
-            self.registry, lambda g, p: self.calls.append((g.id, p)),
+            self.registry,
+            lambda g, p, lights=None: self.calls.append((g.id, p)) or self.sent.append((g.id, lights, p)),
             self.clock, LA, self.lcfg.location)
 
     def tick_at(self, t):
@@ -511,3 +517,412 @@ def test_run_settles_then_ticks(rig, monkeypatch):
     monkeypatch.setattr(ctl, "tick", fake_tick)
     ctl.run()
     assert ticks == [rig.ev.on_at + timedelta(seconds=i) for i in range(3)]
+
+
+# -- per-light commands and patterns (living room colors spec 5.2, 5.4) ----
+
+LIGHTS = ("play_left", "play_right", "floor_lamp")
+MAGENTA = Color.from_hex("#e040fb")
+
+
+def _probe_frame(t, i, n):
+    # Encodes i and n in the color so tests can read them back.
+    return patterns.Frame(Color(rgb=(i, n, 0)), 50)
+
+
+@pytest.fixture
+def probe(monkeypatch):
+    """A 2 s test pattern registered only for the test that uses it."""
+    p = patterns.Pattern("probe", "Probe", "test", "test", ("#000000",), 2.0, _probe_frame)
+    monkeypatch.setitem(patterns._REGISTRY, "probe", p)
+    return p
+
+
+def _probe_payload(i, n):
+    return color_payload(Color(rgb=(i, n, 0)), 50, 2.0)
+
+
+def _evening_pattern(rig, pattern_id="probe"):
+    """Turn on at on_at, start a pattern ten minutes later; returns that time."""
+    rig.turn_on()
+    rig.sent.clear()
+    t = rig.ev.on_at + timedelta(minutes=10)
+    rig.clock.set(t)
+    rig.ctl.start_pattern(GID, pattern_id, t)
+    return t
+
+
+def test_set_lights_color_enters_manual_and_targets_one(rig):
+    rig.turn_on()
+    t = rig.ev.on_at + timedelta(minutes=5)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), color=MAGENTA, color_name="Magenta")
+    assert rig.g.mode == "manual" and rig.g.manual_source == "ui"
+    assert rig.sent[-1] == (GID, ("floor_lamp",),
+                            {"state": "ON", "color": {"hex": "#e040fb"}, "transition": 0.4})
+    assert rig.g.color_names["floor_lamp"] == "Magenta"
+    assert rig.g.color_names["play_left"] is None
+    assert rig.g.last_on is True
+
+
+def test_set_lights_brightness_all_lights(rig):
+    t = local(2026, 11, 5, 15, 0)
+    rig.ctl.set_lights(GID, t, brightness_pct=50)
+    assert rig.sent == [(GID, None, color_payload(None, 50, STEP_TRANSITION_S))]
+    assert rig.ctl.lights_on(GID) == {n: True for n in LIGHTS}
+    assert rig.g.last_on is True and rig.g.mode == "manual"
+
+
+def test_set_lights_unknown_light_raises(rig):
+    t = local(2026, 11, 5, 15, 0)
+    with pytest.raises(ValueError):
+        rig.ctl.set_lights(GID, t, lights=("kitchen",), color=MAGENTA)
+    with pytest.raises(ValueError):
+        rig.ctl.set_lights(GID, t, lights=("floor_lamp",))  # no change
+    with pytest.raises(ValueError):
+        rig.ctl.set_lights(GID, t, state="dim")
+    with pytest.raises(ValueError):
+        rig.ctl.set_lights(GID, t, brightness_pct=0)
+    with pytest.raises(ValueError):
+        rig.ctl.set_lights(GID, t, lights=(), state="on")
+    assert rig.sent == [] and rig.g.mode == "schedule"
+
+
+def test_set_lights_off_and_on_per_light(rig):
+    rig.turn_on()
+    t = rig.ev.on_at + timedelta(minutes=5)
+    rig.ctl.set_lights(GID, t, lights=("play_left",), state="off")
+    assert rig.sent[-1] == (GID, ("play_left",), OFF_PAYLOAD)
+    assert rig.ctl.lights_on(GID) == {"play_left": False, "play_right": True, "floor_lamp": True}
+    assert rig.g.last_on is True
+    rig.ctl.set_lights(GID, t, lights=("play_right", "floor_lamp"), state="off")
+    assert rig.g.last_on is False
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), state="on")
+    assert rig.sent[-1] == (GID, ("floor_lamp",), {"state": "ON"})
+    assert rig.g.last_on is True
+
+
+def test_own_per_light_echo_is_not_external(rig):
+    """Spec 6.4: last_on follows our own per-light commands before Z2M reports."""
+    rig.turn_on()
+    t = rig.ev.on_at + timedelta(minutes=5)
+    rig.ctl.set_lights(GID, t, lights=LIGHTS, state="off")
+    assert rig.g.last_on is False
+    # Back to schedule while paused publishes nothing; the late group report
+    # of our own off must not then look like an external change.
+    rig.g.suspend_until(local(2026, 11, 7, 0, 0))
+    rig.ctl.resume(GID, t)
+    rig.ctl.on_group_state(GID, False, t + timedelta(seconds=1))
+    assert rig.g.mode == "schedule"
+
+
+def test_lights_on_most_recent_wins(rig):
+    t = local(2026, 11, 5, 15, 0)
+    assert rig.ctl.lights_on(GID) == {n: False for n in LIGHTS}
+    rig.ctl.on_light_state(GID, "play_left", True, t)
+    assert rig.ctl.lights_on(GID)["play_left"] is True
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("play_left",), state="off")
+    assert rig.ctl.lights_on(GID)["play_left"] is False
+    rig.ctl.on_light_state(GID, "play_left", True, t + timedelta(seconds=2))
+    assert rig.ctl.lights_on(GID)["play_left"] is True
+
+
+def test_start_pattern_publishes_first_frame_to_each_on_light(rig):
+    t = _evening_pattern(rig, "party")
+    assert rig.g.pattern == "party" and rig.g.pattern_started_at == t
+    assert rig.g.mode == "manual" and rig.g.manual_source == "pattern"
+    assert [lights for _, lights, _ in rig.sent] == [(n,) for n in LIGHTS]
+    for _, _, p in rig.sent:
+        assert p["state"] == "ON" and p["transition"] == 2.0
+    assert rig.g.color_names == {n: None for n in LIGHTS}
+
+
+def test_start_pattern_indexes_lights_in_config_order(rig, probe):
+    _evening_pattern(rig)
+    assert rig.sent == [(GID, (n,), _probe_payload(i, 3)) for i, n in enumerate(LIGHTS)]
+
+
+def test_start_pattern_unknown_id_raises(rig):
+    with pytest.raises(KeyError):
+        rig.ctl.start_pattern(GID, "disco", local(2026, 11, 5, 15, 0))
+    assert rig.sent == [] and rig.g.mode == "schedule" and rig.g.pattern is None
+
+
+def test_start_pattern_with_all_off_turns_all_on_first(rig, probe):
+    t = local(2026, 11, 5, 15, 0)
+    rig.ctl.start_pattern(GID, "probe", t)
+    assert rig.sent[0] == (GID, None, {"state": "ON"})
+    assert rig.sent[1:] == [(GID, (n,), _probe_payload(i, 3)) for i, n in enumerate(LIGHTS)]
+    assert rig.g.last_on is True
+
+
+def test_start_pattern_with_some_on_uses_only_those(rig, probe):
+    t = local(2026, 11, 5, 15, 0)
+    rig.ctl.on_light_state(GID, "play_right", True, t)
+    rig.ctl.start_pattern(GID, "probe", t)
+    assert rig.sent == [(GID, ("play_right",), _probe_payload(0, 1))]
+
+
+def test_pattern_rate_floor(rig, probe):
+    t = _evening_pattern(rig)
+    rig.sent.clear()
+    rig.tick_range(t + timedelta(seconds=0.25), t + timedelta(seconds=10), step_s=0.25)
+    assert len(rig.sent) == 5 * 3
+    for light in LIGHTS:
+        assert sum(1 for _, ls, _ in rig.sent if ls == (light,)) == 5
+
+
+def test_pattern_rate_floor_clamps_fast_patterns(rig, monkeypatch):
+    fast = patterns.Pattern("fast", "Fast", "", "", ("#000000",), 0.1, _probe_frame)
+    monkeypatch.setitem(patterns._REGISTRY, "fast", fast)
+    t = _evening_pattern(rig, "fast")
+    rig.sent.clear()
+    rig.tick_range(t + timedelta(seconds=0.25), t + timedelta(seconds=10), step_s=0.25)
+    assert len(rig.sent) == 5 * 3
+    assert all(p["transition"] == 2.0 for _, _, p in rig.sent)
+
+
+def test_pattern_frame_time_is_since_start(rig, monkeypatch):
+    seen = []
+
+    def frame(t, i, n):
+        seen.append(t)
+        return patterns.Frame(Color(kelvin=2700), 40)
+
+    monkeypatch.setitem(patterns._REGISTRY, "clock",
+                        patterns.Pattern("clock", "Clock", "", "", ("#000000",), 3.0, frame))
+    t = _evening_pattern(rig, "clock")
+    rig.tick_range(t, t + timedelta(seconds=6))
+    assert seen == [0.0] * 3 + [3.0] * 3 + [6.0] * 3
+    assert rig.sent[-1][2] == color_payload(Color(kelvin=2700), 40, 3.0)
+
+
+def test_pattern_skips_light_reported_off_after_last_command(rig, probe):
+    """Review Focus 2: a frame never goes to a light that is off."""
+    t = _evening_pattern(rig)
+    rig.sent.clear()
+    rig.ctl.on_light_state(GID, "play_right", False, t + timedelta(seconds=1))
+    rig.tick_at(t + timedelta(seconds=2))
+    assert rig.sent == [(GID, ("play_left",), _probe_payload(0, 2)),
+                        (GID, ("floor_lamp",), _probe_payload(1, 2))]
+
+
+def test_pattern_rejoins_light_switched_back_on(rig, probe):
+    t = _evening_pattern(rig)
+    rig.ctl.on_light_state(GID, "play_right", False, t + timedelta(seconds=1))
+    rig.tick_at(t + timedelta(seconds=2))
+    rig.ctl.on_light_state(GID, "play_right", True, t + timedelta(seconds=3))
+    rig.sent.clear()
+    rig.tick_at(t + timedelta(seconds=4))
+    assert rig.sent == [(GID, (n,), _probe_payload(i, 3)) for i, n in enumerate(LIGHTS)]
+
+
+def test_pattern_continues_when_one_light_switched_off_by_ui(rig, probe):
+    t = _evening_pattern(rig)
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("play_left",), state="off")
+    assert rig.g.pattern == "probe"
+    rig.sent.clear()
+    rig.tick_at(t + timedelta(seconds=2))
+    assert rig.sent == [(GID, ("play_right",), _probe_payload(0, 2)),
+                        (GID, ("floor_lamp",), _probe_payload(1, 2))]
+
+
+def test_pattern_ui_on_for_one_light_keeps_pattern(rig, probe):
+    t = _evening_pattern(rig)
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("play_left",), state="off")
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("play_left",), state="on")
+    assert rig.g.pattern == "probe"
+    rig.sent.clear()
+    rig.tick_at(t + timedelta(seconds=2))
+    assert len(rig.sent) == 3
+
+
+def test_pattern_stops_when_all_off(rig, probe):
+    t = _evening_pattern(rig)
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("play_left", "play_right"),
+                       state="off")
+    assert rig.g.pattern == "probe"
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("floor_lamp",), state="off")
+    assert rig.g.pattern is None and rig.g.mode == "manual"
+    rig.sent.clear()
+    rig.tick_range(t + timedelta(seconds=1), t + timedelta(seconds=10))
+    assert rig.sent == []
+
+
+def test_pattern_stops_when_every_light_reported_off(rig, probe):
+    t = _evening_pattern(rig)
+    for n in LIGHTS:
+        rig.ctl.on_light_state(GID, n, False, t + timedelta(seconds=1))
+    rig.sent.clear()
+    rig.tick_range(t + timedelta(seconds=1), t + timedelta(seconds=10))
+    assert rig.sent == [] and rig.g.pattern is None and rig.g.mode == "manual"
+
+
+def test_color_pick_stops_pattern_others_hold(rig, probe):
+    t = _evening_pattern(rig)
+    rig.sent.clear()
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("floor_lamp",), color=MAGENTA,
+                       color_name="Magenta")
+    assert rig.g.pattern is None and rig.g.manual_source == "ui"
+    assert rig.sent == [(GID, ("floor_lamp",), color_payload(MAGENTA, None, STEP_TRANSITION_S))]
+    rig.tick_range(t + timedelta(seconds=1), t + timedelta(seconds=10))
+    assert len(rig.sent) == 1
+
+
+def test_stop_pattern_holds_last_frame_and_stays_manual(rig, probe):
+    t = _evening_pattern(rig)
+    rig.sent.clear()
+    rig.ctl.stop_pattern(GID, t + timedelta(seconds=1))
+    assert rig.g.pattern is None and rig.g.mode == "manual"
+    rig.tick_range(t + timedelta(seconds=1), t + timedelta(minutes=10), step_s=1)
+    assert rig.sent == []
+
+
+def test_pattern_runs_while_schedule_paused(rig, probe):
+    """Spec 5.2: colors and patterns work while the schedule is paused."""
+    rig.g.suspend_until(local(2026, 11, 7, 0, 0))
+    t = local(2026, 11, 5, 15, 0)
+    rig.ctl.start_pattern(GID, "probe", t)
+    rig.sent.clear()
+    rig.tick_range(t, t + timedelta(seconds=4))
+    assert len(rig.sent) == 2 * 3
+    rig.tick_range(rig.ev.on_at, rig.ev.on_at + timedelta(seconds=1))
+    assert rig.g.pattern == "probe"  # paused: no turn-on takes it over
+
+
+def test_pattern_runs_while_schedule_disabled(rig, probe):
+    rig.g.update_schedule({"enabled": False})
+    t = local(2026, 11, 5, 15, 0)
+    rig.ctl.start_pattern(GID, "probe", t)
+    rig.sent.clear()
+    rig.tick_range(t, t + timedelta(seconds=4))
+    assert len(rig.sent) == 2 * 3
+
+
+@pytest.mark.parametrize("stopper", ["resume", "remote_resume", "remote_up", "remote_power",
+                                     "ui_step", "ui_delta", "ui_off", "ui_on", "all_off",
+                                     "color_pick", "brightness", "stop", "pause_off"])
+def test_stoppers_clear_pattern_and_no_stray_frame(rig, probe, stopper):
+    """Review Focus 1: once stopped, no frame is ever published."""
+    t = _evening_pattern(rig)
+    rig.tick_range(t, t + timedelta(seconds=1.9), step_s=0.1)
+    at = t + timedelta(seconds=1.95)
+    ctl = rig.ctl
+    {
+        "resume": lambda: ctl.resume(GID, at),
+        "remote_resume": lambda: ctl.on_remote(GID, "resume", at),
+        "remote_up": lambda: ctl.on_remote(GID, "up", at),
+        "remote_power": lambda: ctl.on_remote(GID, "power", at),
+        "ui_step": lambda: ctl.command(GID, at, step=3),
+        "ui_delta": lambda: ctl.command(GID, at, delta=-1),
+        "ui_off": lambda: ctl.command(GID, at, state="off"),
+        "ui_on": lambda: ctl.command(GID, at, state="on"),
+        "all_off": lambda: ctl.set_lights(GID, at, state="off"),
+        "color_pick": lambda: ctl.set_lights(GID, at, color=MAGENTA, color_name="Magenta"),
+        "brightness": lambda: ctl.set_lights(GID, at, lights=("play_left",), brightness_pct=30),
+        "stop": lambda: ctl.stop_pattern(GID, at),
+        "pause_off": lambda: (rig.g.suspend_until(local(2026, 11, 7, 0, 0)),
+                              ctl.command(GID, at, state="off")),
+    }[stopper]()
+    assert rig.g.pattern is None
+    n = len(rig.sent)
+    rig.tick_range(at, t + timedelta(seconds=6), step_s=0.05)
+    assert rig.sent[n:] == []
+
+
+def test_afternoon_pattern_replaced_at_turn_on(rig, probe):
+    t = local(2026, 11, 5, 15, 0)
+    rig.ctl.on_light_state(GID, "floor_lamp", True, t)
+    rig.ctl.start_pattern(GID, "probe", t)
+    rig.tick_at(rig.ev.on_at)
+    assert rig.g.pattern is None and rig.g.mode == "schedule"
+    assert rig.calls[-1] == (GID, on_payload(rig.L, 1.0, RESUME_TRANSITION_S))
+    assert rig.sent[-1][1] is None
+    n = len(rig.sent)
+    rig.tick_range(rig.ev.on_at, rig.ev.on_at + timedelta(seconds=60))
+    assert rig.sent[n:] == []
+
+
+def test_pattern_after_on_at_survives_until_next_turn_on(rig, probe):
+    t = _evening_pattern(rig)
+    rig.tick_range(t, rig.ev.end_at + timedelta(minutes=10), step_s=60)
+    assert rig.g.pattern == "probe" and rig.g.mode == "manual"
+    assert rig.sent[-1][1] in [(n,) for n in LIGHTS]  # frames, never the glide
+    assert all(lights is not None for _, lights, _ in rig.sent)
+    ev2 = evening_for(local(2026, 11, 6, 12, 0), rig.lcfg.location,
+                      rig.g.effective_schedule(), LA)
+    rig.tick_at(local(2026, 11, 6, 12, 0))
+    assert rig.g.pattern == "probe"
+    rig.tick_at(ev2.on_at)
+    assert rig.g.pattern is None and rig.g.mode == "schedule"
+    assert rig.calls[-1] == (GID, on_payload(rig.L, 1.0, RESUME_TRANSITION_S))
+
+
+def test_restart_clears_pattern_when_lights_off(rig, probe):
+    """Review Focus 5: a restart never turns lights on to resume a pattern."""
+    t = _evening_pattern(rig)
+    rig.ctl = rig.new_controller()  # knows nothing about the lights
+    rig.sent.clear()
+    rig.tick_range(t + timedelta(seconds=10), t + timedelta(seconds=30))
+    assert rig.g.pattern is None and rig.g.mode == "manual"
+    assert rig.sent == []
+
+
+def test_restart_resumes_pattern_when_a_light_reports_on(rig, probe):
+    t = _evening_pattern(rig)
+    rig.ctl = rig.new_controller()
+    rig.ctl.on_light_state(GID, "floor_lamp", True, t + timedelta(seconds=9))
+    rig.sent.clear()
+    rig.tick_at(t + timedelta(seconds=10))
+    assert rig.g.pattern == "probe"
+    assert rig.sent == [(GID, ("floor_lamp",), _probe_payload(0, 1))]
+    rig.tick_range(t + timedelta(seconds=11), t + timedelta(seconds=12))
+    assert len(rig.sent) == 2
+
+
+def test_unknown_persisted_pattern_is_cleared(rig):
+    rig.g.set_runtime(mode="manual", manual_source="pattern", pattern="gone",
+                      pattern_started_at=local(2026, 11, 5, 15, 0))
+    rig.ctl.on_light_state(GID, "floor_lamp", True, local(2026, 11, 5, 15, 0))
+    rig.tick_at(local(2026, 11, 5, 15, 1))
+    assert rig.g.pattern is None and rig.sent == []
+
+
+# Captured from the controller before per-light commands existed (264dbd4).
+SCHEDULE_ONLY_GOLDEN = (132, "1a1d04d7c2b7a8a9a64922ec174fa9a843268a6d1ac4c8c05dc52b4cc68e4323")
+SCHEDULE_MIXED_GOLDEN = (111, "2304c0db1fabe766dc2e2287ff3d95af608328c7d6f6402939524dd2250e891e")
+
+
+def _fingerprint(calls):
+    blob = json.dumps(calls, sort_keys=True)
+    return len(calls), hashlib.sha256(blob.encode()).hexdigest()
+
+
+def test_schedule_payloads_unchanged(rig):
+    """A full evening with no UI use publishes exactly today's payloads."""
+    rig.tick_range(local(2026, 11, 5, 12, 0), local(2026, 11, 6, 7, 0), step_s=10)
+    assert _fingerprint(rig.calls) == SCHEDULE_ONLY_GOLDEN
+    assert all(lights is None for _, lights, _ in rig.sent)
+    for _, p in rig.calls:
+        assert set(p) == {"state", "brightness", "color_temp", "transition"}
+
+
+def test_schedule_payloads_unchanged_with_manual_detours(rig):
+    """Remote step, resume, pause and UI off still publish today's payloads."""
+    ev = rig.ev
+
+    def m(x):
+        return ev.on_at + timedelta(minutes=x)
+
+    rig.tick_range(local(2026, 11, 5, 12, 0), m(30), step_s=10)
+    rig.ctl.on_remote(GID, "down", m(30))
+    rig.tick_range(m(30), m(40), step_s=10)
+    rig.ctl.resume(GID, m(40))
+    rig.tick_range(m(40), m(60), step_s=10)
+    rig.g.suspend_until(m(90))
+    rig.tick_range(m(60), m(100), step_s=10)
+    rig.ctl.command(GID, m(100), state="off")
+    rig.tick_range(m(100), m(110), step_s=10)
+    rig.ctl.on_remote(GID, "resume", m(110))
+    rig.tick_range(m(110), ev.end_at + timedelta(minutes=30), step_s=10)
+    assert _fingerprint(rig.calls) == SCHEDULE_MIXED_GOLDEN
+    assert all(lights is None for _, lights, _ in rig.sent)

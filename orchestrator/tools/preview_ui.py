@@ -85,7 +85,7 @@ class PretendScheduler:
 
 def light_publisher(lreg: LightRegistry):
     """Stands in for Zigbee2MQTT: what is "sent" is immediately "reported"."""
-    def publish(group, payload: dict) -> None:
+    def publish(group, payload: dict, lights=None) -> None:
         g = lreg.get(group.id)
         g.reported_on = payload.get("state") == "ON"
         if "brightness" in payload:
