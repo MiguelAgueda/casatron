@@ -58,8 +58,12 @@ class PretendVerifier:
         self._awaiting.add(unit.id)
 
         def confirm() -> None:
-            unit.state.update({k: v for k, v in payload.items()
-                               if k in ("mode", "target_c", "fan", "swing")})
+            # ESPHome reports the "auto" command back as "heat_cool"; echo it
+            # the way the real casita does.
+            state = {k: v for k, v in payload.items() if k in ("mode", "target_c", "fan", "swing")}
+            if state.get("mode") == "auto":
+                state["mode"] = "heat_cool"
+            unit.state.update(state)
             self._awaiting.discard(unit.id)
 
         threading.Timer(0.3, confirm).start()

@@ -535,9 +535,17 @@ def test_static_house_js_served(client):
 def test_index_is_dollhouse_shell(client):
     html = client.get("/").text
     assert 'id="house"' in html
-    assert 'src="/static/house.js"' in html
+    assert 'src="/static/house.js?v=' in html
     assert 'id="rows"' in html
     assert 'class="sheet"' in html
     # names come from config only: no editable name field on any card
     assert '<input class="name" data-field="name"' not in html
     assert not any('data-field="name"' in tag for tag in html.split("<") if tag.startswith("input"))
+
+
+def test_house_js_is_cache_busted_by_content(client):
+    import hashlib
+    from pathlib import Path
+    import casatron.web as web
+    digest = hashlib.sha256((Path(web.__file__).parent / "static" / "house.js").read_bytes()).hexdigest()[:12]
+    assert f'src="/static/house.js?v={digest}"' in client.get("/").text

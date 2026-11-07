@@ -16,6 +16,7 @@ This module must not import casatron.verify or casatron.scheduler.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -233,9 +234,13 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
     async def _not_found_handler(request: Request, exc: "_NotFound") -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": f"unknown {exc.kind} {exc.unit_id!r}"})
 
+    # Content hash on the script URL so a phone never pairs a cached old
+    # house.js with a newer page after a deploy.
+    house_js_v = hashlib.sha256((_STATIC_DIR / "house.js").read_bytes()).hexdigest()[:12]
+
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> HTMLResponse:
-        return templates.TemplateResponse(request, "index.html", {})
+        return templates.TemplateResponse(request, "index.html", {"house_js_v": house_js_v})
 
     def _light_groups_json(now: datetime) -> list[dict]:
         # One broken group (say a corrupt stored override) must not take the

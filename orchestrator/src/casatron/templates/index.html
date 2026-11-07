@@ -346,7 +346,7 @@
   /* Sized to their labels, not stretched: the row must stay on one line. */
   .off-timer .btn { flex: none; white-space: nowrap; padding: 0.5rem 0.6rem; font-size: 0.85rem; }
 
-  .offline-lock .modes, .offline-lock .target-row, .offline-lock .seg, .offline-lock .acts,
+  .offline-lock .modes, .offline-lock .target-row, .offline-lock .seg,
   .offline-lock .off-timer { opacity: 0.35; pointer-events: none; }
   .offline-lock .hero-temp, .offline-lock .action-line { opacity: 0.55; }
 
@@ -664,7 +664,7 @@
 </section>
 </template>
 
-<script src="/static/house.js"></script>
+<script src="/static/house.js?v={{ house_js_v }}"></script>
 <script>
 "use strict";
 
@@ -680,6 +680,9 @@ const MODE_COLOR = {
   off: "154,164,177", cool: "82,169,255", heat: "255,153,80",
   fan_only: "71,207,194", dry: "229,193,95", auto: "127,214,146",
 };
+/* ESPHome's MQTT climate reports the "auto" command back as "heat_cool". */
+const normMode = (m) => (m === "heat_cool" ? "auto" : m);
+const normState = (st) => { const s = { ...(st || {}) }; if (s.mode) s.mode = normMode(s.mode); return s; };
 const MODE_VERB = {
   off: "Off", cool: "Cooling", heat: "Heating",
   fan_only: "Fan only", dry: "Drying", auto: "Auto",
@@ -750,7 +753,7 @@ const UNVERIFIABLE_FIELDS = new Set(["off_timer_min", "on_timer_min"]);
    legitimately disagree with the last command: the AC turns itself off on
    its own timer with nothing sent, and that must not read as "sending…". */
 function pendingFields(unit) {
-  const cmd = unit.last_commanded, st = unit.state || {};
+  const cmd = unit.last_commanded, st = normState(unit.state);
   if (!cmd || !unit.awaiting) return [];
   return Object.keys(cmd).filter((k) => {
     if (UNVERIFIABLE_FIELDS.has(k)) return false;
@@ -861,7 +864,7 @@ function fillScheduleEditor(root, unit) {
 
 function updateCard(entry, unit, nowIso) {
   const root = entry.root;
-  const st = unit.state || {};
+  const st = normState(unit.state);
   const pending = pendingFields(unit);
   const displayMode = pending.includes("mode") ? unit.last_commanded.mode : (st.mode || "off");
   const colors = MODE_COLOR;
@@ -1668,7 +1671,7 @@ const rowsEl = document.getElementById("rows");
 const sheetEl = document.getElementById("sheet");
 const switcherEl = document.getElementById("switcher");
 let layout = { floors: [], devices: [], planned: [] };
-let lastState = null, houseView = null, openRoom = null;
+let lastState = null, houseView = null, openRoom = null, lastRowsKey = "", lastHouseKey = "";
 const roomOf = new Map();          /* device id -> room id ("dev:<id>" when unplaced) */
 const devicesIn = new Map();       /* room id -> [{kind, id}] in /api/state order */
 const chosenDevice = new Map();    /* room id -> device id shown when a room has two */
@@ -1679,7 +1682,7 @@ const modeRgb = (m) => CasatronHouse.MODE_RGB[m] || CasatronHouse.MODE_RGB.cool;
 
 /* One device's line for its label and row, plus what the house draws. */
 function unitSummary(u) {
-  const mode = (u.state && u.state.mode) || "off";
+  const mode = normMode((u.state && u.state.mode) || "off");
   const t = u.has_temp_sensor && u.temp ? `${cToF(u.temp.value_c).toFixed(1)}°` : null;
   const stale = !!(u.temp && u.temp.stale);
   if (!u.available) {
@@ -1691,7 +1694,7 @@ function unitSummary(u) {
   if (on) {
     const tgt = u.state.target_c != null && (mode === "cool" || mode === "heat")
       ? ` to ${Math.round(cToF(u.state.target_c))}°` : "";
-    parts.push(MODE_VERB[mode].toLowerCase() + tgt);
+    parts.push((MODE_VERB[mode] || mode).toLowerCase() + tgt);
   } else if (u.schedule.enabled && !u.suspend_until) {
     parts.push(`off until ${fmt12(u.schedule.on_time)}`);
   } else {
@@ -1708,7 +1711,10 @@ function lightSummary(g, nowIso) {
   const on = g.on === true;
   for (const d of devs) fixtures[d.name] = d.online === false ? "offline" : on ? "on" : "off";
   const lights = { on, kelvin: g.kelvin, brightness_pct: g.brightness_pct, fixtures };
-  if (devs.length && down === devs.length) return { text: "offline", rgb: null, offline: true, lights, on: false };
+  if (devs.length && down === devs.length) {
+    lights.on = false;
+    return { text: "offline", rgb: null, offline: true, lights, on: false };
+  }
   let text;
   if (on) text = `${Math.round(g.brightness_pct || 0)}% · ${g.kelvin ? k10(g.kelvin) : "?"} K`;
   else if (g.schedule.enabled && !g.suspend_until && Date.parse(g.tonight.on_at) > Date.parse(nowIso)) {
@@ -1781,8 +1787,18 @@ function renderHome() {
   if (!lastState) return;
   indexDevices(lastState);
   const sums = summaries(lastState);
-  houseView = CasatronHouse.render(houseSvg, layout, roomStatuses(lastState, sums), (rid) => openSheet(rid));
-  renderRows(lastState, sums);
+  /* Rebuild only on change: a rebuild under a finger swallows the tap. */
+  const rowsKey = JSON.stringify([...sums]);
+  if (rowsKey !== lastRowsKey) { renderRows(lastState, sums); lastRowsKey = rowsKey; }
+  const rooms = roomStatuses(lastState, sums), houseKey = JSON.stringify([rooms, layout]);
+  if (houseKey !== lastHouseKey) {
+    try {
+      houseView = CasatronHouse.render(houseSvg, layout, rooms, (rid) => openSheet(rid));
+      lastHouseKey = houseKey;
+    } catch (err) {
+      console.error("house drawing failed", err);
+    }
+  }
   if (openRoom) { showSheetCards(); fitSheet(false); }
 }
 
