@@ -34,9 +34,16 @@
   }
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; }
+  /* One screen, no page scroll: header and house stay put, the device
+     list takes the rest and scrolls on its own. */
+  html, body { height: 100%; }
   body {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow: hidden;
     margin: 0;
-    padding: 0 0 3rem;
+    padding: 0;
     background: var(--bg);
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
@@ -62,9 +69,10 @@
   .top time { font-size: 0.8rem; color: var(--faint); font-variant-numeric: tabular-nums; }
 
   /* -- dollhouse home: house, rows, bottom sheet ------------------------ */
-  .top, .home { max-width: 30rem; margin: 0 auto; }
-  .home { padding: 0 0.9rem; }
-  #house { display: block; width: 100%; height: auto; overflow: visible;
+  .top, .home { width: 100%; max-width: 30rem; margin: 0 auto; }
+  .top { flex: none; }
+  .home { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 0.9rem; }
+  #house { flex: none; display: block; width: 100%; height: auto; max-height: calc(100dvh - 10rem); overflow: visible;
     transition: transform .3s cubic-bezier(.2,.8,.2,1), opacity .3s; }
   /* no browser tap rectangle: the pressed room lights up instead */
   #house, .row { -webkit-tap-highlight-color: transparent; }
@@ -72,7 +80,10 @@
   .home.stale #house { opacity: 0.5; }
   #note { margin: 0.4rem 0 0; padding: 0.5rem 0.8rem; border-radius: 12px; font-size: 0.85rem;
     background: rgba(255,122,118,0.12); color: #ffc9c7; text-align: center; }
-  #rows { display: grid; gap: 6px; margin-top: 0.4rem; }
+  #rows { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 6px;
+    align-content: start; margin-top: 0.4rem; padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
+    scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  #note { flex: none; }
   .row { display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 14px;
     background: var(--card); border: 1px solid var(--line); font: inherit; font-size: 0.85rem;
     color: var(--muted); text-align: left; cursor: pointer; width: 100%; }

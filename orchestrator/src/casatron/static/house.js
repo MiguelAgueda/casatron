@@ -483,7 +483,8 @@
       if (!M.roomIndex[id] || !rooms[id]) continue;
       minTop = Math.min(minTop, drawLabel(lab, M, id, rooms[id], minX, maxX, anchors));
     }
-    const pad = 12, x0 = bb[0] - pad, y0 = Math.min(bb[1] - pad - 60, minTop - pad);
+    /* tight fit: labels are already in minTop, so no extra headroom above the house */
+    const pad = 12, x0 = bb[0] - pad, y0 = Math.min(bb[1], minTop) - pad;
     svg.setAttribute("viewBox", `${x0.toFixed(0)} ${y0.toFixed(0)} ${(bb[2] + pad - x0).toFixed(0)} ${(bb[3] + pad - y0).toFixed(0)}`);
     return {
       roomAt: (x, y) => roomAt(svg, x, y, null),
