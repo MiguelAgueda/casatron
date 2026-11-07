@@ -530,3 +530,14 @@ def test_static_house_js_served(client):
     resp = client.get("/static/house.js")
     assert resp.status_code == 200
     assert "javascript" in resp.headers["content-type"]
+
+
+def test_index_is_dollhouse_shell(client):
+    html = client.get("/").text
+    assert 'id="house"' in html
+    assert 'src="/static/house.js"' in html
+    assert 'id="rows"' in html
+    assert 'class="sheet"' in html
+    # names come from config only: no editable name field on any card
+    assert '<input class="name" data-field="name"' not in html
+    assert not any('data-field="name"' in tag for tag in html.split("<") if tag.startswith("input"))

@@ -5,8 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Casatron</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171c23'/%3E%3Ctext x='16' y='23' font-size='18' text-anchor='middle'%3E%E2%9D%84%EF%B8%8F%3C/text%3E%3C/svg%3E">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1116">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#eef1f5">
+<meta name="theme-color" content="#0e1116">
 <style>
   /* Nightstand thermostat: warm blue-black, one glowing state halo.
      All temperatures shown in °F; the API underneath speaks °C. */
@@ -62,7 +61,38 @@
   }
   .top time { font-size: 0.8rem; color: var(--faint); font-variant-numeric: tabular-nums; }
 
-  main { max-width: 30rem; margin: 0 auto; padding: 0 0.9rem; }
+  /* -- dollhouse home: house, rows, bottom sheet ------------------------ */
+  .top, .home { max-width: 30rem; margin: 0 auto; }
+  .home { padding: 0 0.9rem; }
+  #house { display: block; width: 100%; height: auto; overflow: visible;
+    transition: transform .3s cubic-bezier(.2,.8,.2,1), opacity .3s; }
+  #house .hit { cursor: pointer; }
+  .home.stale #house { opacity: 0.5; }
+  #note { margin: 0.4rem 0 0; padding: 0.5rem 0.8rem; border-radius: 12px; font-size: 0.85rem;
+    background: rgba(255,122,118,0.12); color: #ffc9c7; text-align: center; }
+  #rows { display: grid; gap: 6px; margin-top: 0.4rem; }
+  .row { display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 14px;
+    background: var(--card); border: 1px solid var(--line); font: inherit; font-size: 0.85rem;
+    color: var(--muted); text-align: left; cursor: pointer; width: 100%; }
+  .row b { flex: 1; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .dotc { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
+  .scrim { position: fixed; inset: 0; background: rgba(5,7,10,.45); opacity: 0; pointer-events: none;
+    transition: opacity .25s; z-index: 20; }
+  .sheet { position: fixed; left: 50%; bottom: 0; z-index: 21; width: 100%; max-width: 30rem; max-height: 88vh;
+    overflow-y: auto; overscroll-behavior: contain; background: var(--card); border-top: 1px solid var(--line);
+    border-radius: 22px 22px 0 0; padding: 8px 0 calc(16px + env(safe-area-inset-bottom));
+    transform: translate(-50%, 105%); transition: transform .3s cubic-bezier(.2,.8,.2,1), visibility 0s linear .3s;
+    box-shadow: 0 -12px 30px rgba(0,0,0,.45); visibility: hidden; }
+  body.sheet-open .sheet { visibility: visible; transition: transform .3s cubic-bezier(.2,.8,.2,1), visibility 0s; }
+  body.sheet-open .scrim { opacity: 1; pointer-events: auto; }
+  body.sheet-open .sheet { transform: translate(-50%, 0); }
+  .grab { width: 36px; height: 4px; border-radius: 4px; background: var(--line); margin: 0 auto 6px; }
+  .switcher { display: flex; gap: 6px; margin: 4px 1.1rem 0; }
+  .switcher button { flex: 1; padding: 7px 0; border-radius: 10px; border: 1px solid var(--line); background: var(--inset);
+    color: var(--muted); font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+  .switcher button.on { color: var(--text); border-color: var(--faint); }
+  .sheet-cards .unit { border: 0; border-radius: 0; margin: 0; background: transparent; }
+  .sheet-cards .unit:not(.shown) { display: none !important; }
 
   .unit {
     background: var(--card);
@@ -78,17 +108,14 @@
   .name {
     flex: 1;
     min-width: 6rem;
+    margin: 0;
     font-size: 1.05rem;
     font-weight: 650;
     color: var(--text);
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 0.2rem 0.35rem;
-    margin-left: -0.35rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .name:hover { border-color: var(--line); }
-  .name:focus { border-color: var(--faint); outline: none; background: var(--inset); }
   .status { display: flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; color: var(--muted); white-space: nowrap; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
   .dot.on { background: var(--ok); box-shadow: 0 0 6px rgba(88,201,134,0.7); }
@@ -353,44 +380,13 @@
     * { transition: none !important; }
   }
 
-  /* -- desktop: two-column card, hero beside controls -------------------- */
-  @media (min-width: 700px) {
-    body { font-size: 16px; }
-    .top, main { max-width: 46rem; }
-    .unit {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      grid-template-areas:
-        "head head"
-        "hero modes"
-        "hero target"
-        "hero selects"
-        "hero offtimer"
-        "sched sched"
-        "pause pause";
-      column-gap: 1.75rem;
-      align-items: center;
-      padding: 1.4rem 1.6rem 0.6rem;
-    }
-    .unit-head { grid-area: head; }
-    .hero { grid-area: hero; padding: 1rem 0; }
-    .hero-temp { font-size: 5rem; }
-    .modes { grid-area: modes; margin-top: 0.9rem; }
-    .target-row { grid-area: target; margin: 0.8rem 0 0.2rem; }
-    .selects { grid-area: selects; margin: 0.5rem 0 0.7rem; }
-    .off-timer { grid-area: offtimer; margin: 0 0 1rem; }
-    .unit > details:nth-of-type(1) { grid-area: sched; }
-    .unit > details:nth-of-type(2) { grid-area: pause; }
-    .drawer { margin: 0 -1.6rem; padding: 0 1.6rem; }
-    .drawer-body { max-width: 28rem; }
-  }
+  @media (min-width: 700px) { body { font-size: 16px; } }
   @media (hover: hover) {
     .chip:hover { border-color: var(--mc); color: var(--mc); }
     .step:hover { border-color: var(--faint); }
     .btn:hover { border-color: var(--faint); }
     .btn.primary:hover { filter: brightness(1.12); }
     .drawer summary:hover .drawer-title { color: var(--text); }
-    .name:hover { border-color: var(--line); }
   }
 
   /* -- lights: the Timeline card ----------------------------------------- */
@@ -462,57 +458,27 @@
   .devices span:last-child { margin-left: auto; color: var(--faint); font-size: 0.8rem; }
   @media (prefers-reduced-motion: reduce) { .now-glow { animation: none; } }
 
-  /* -- light theme: follows the device setting --------------------------- */
-  @media (prefers-color-scheme: light) {
-    :root {
-      color-scheme: light;
-      --bg: #eef1f5;
-      --card: #ffffff;
-      --inset: #f1f3f7;
-      --line: #dfe4eb;
-      --text: #1d2530;
-      --muted: #5c6675;
-      --faint: #8b94a3;
-      --warn: #9a6b00;
-      --danger: #c62f2a;
-      --ok: #1e8e4e;
-      --glow: #a35a0c;
-      --glow-btn: #2a2f3a;
-      --glow-btn-ink: #ffe2bb;
-      --sky-day: #2b3547;
-      --sky-dusk: #2a2633;
-      --sky-night: #1a1e27;
-    }
-    .pip { opacity: 0.75; box-shadow: inset 0 0 0 1px rgba(29,37,48,.18); }
-    .pip.cur { opacity: 1; box-shadow: 0 0 0 2px var(--card), 0 0 0 3.2px rgba(29,37,48,.35), 0 0 12px 2px currentColor; }
-    .lights.off-state .pip { opacity: 0.35; }
-    .unit { box-shadow: 0 1px 2px rgba(16,24,40,0.05), 0 10px 28px rgba(16,24,40,0.07); }
-    .chip[data-mode="off"]      { --mc: #5c6675; --mc-soft: rgba(92,102,117,0.10); }
-    .chip[data-mode="cool"]     { --mc: #1b6fd0; --mc-soft: rgba(27,111,208,0.10); }
-    .chip[data-mode="heat"]     { --mc: #d3660f; --mc-soft: rgba(211,102,15,0.10); }
-    .chip[data-mode="fan_only"] { --mc: #0e9488; --mc-soft: rgba(14,148,136,0.10); }
-    .chip[data-mode="dry"]      { --mc: #a8861d; --mc-soft: rgba(168,134,29,0.10); }
-    .chip[data-mode="auto"]     { --mc: #2c9e57; --mc-soft: rgba(44,158,87,0.10); }
-    .badge { background: rgba(154,107,0,0.12); }
-    .badge.offline { background: rgba(198,47,42,0.10); }
-    .btn.primary { background: #1b6fd0; border-color: #1b6fd0; color: #fff; }
-    .btn.primary:active { background: #3c8ade; }
-    .check input { accent-color: #1b6fd0; }
-    #toast { background: #fdecec; border-color: rgba(198,47,42,0.4); color: #8c1d19; }
-    .dot.on { box-shadow: 0 0 6px rgba(30,142,78,0.5); }
-    :focus-visible { outline-color: #1b6fd0; }
-  }
 </style>
 </head>
 <body>
 <header class="top"><h1>Casatron</h1><time id="clock"></time></header>
-<main><div id="units"></div><div id="light-groups"></div></main>
+<main class="home" id="home">
+  <svg id="house" aria-label="House"></svg>
+  <div id="note" role="status" hidden>Can't reach Casatron. Showing the last known state.</div>
+  <div id="rows"></div>
+</main>
+<div class="scrim" id="scrim"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Room controls">
+  <div class="grab"></div>
+  <div class="switcher" id="switcher" hidden></div>
+  <div class="sheet-cards"><div id="units"></div><div id="light-groups"></div></div>
+</div>
 <div id="toast" role="status"></div>
 
 <template id="unit-card-template">
 <section class="unit" data-unit>
   <div class="unit-head">
-    <input class="name" data-field="name" spellcheck="false" aria-label="Room name">
+    <h3 class="name" data-field="name"></h3>
     <div class="status"><span class="dot" data-field="dot"></span><span data-field="status-text">—</span></div>
   </div>
 
@@ -621,7 +587,7 @@
 <section class="unit lights" data-light>
   <div class="lt-glow" data-field="glow"></div>
   <div class="unit-head">
-    <input class="name" data-field="name" spellcheck="false" aria-label="Light group name">
+    <h3 class="name" data-field="name"></h3>
     <div class="status"><span class="dot" data-field="dot"></span><span data-field="status-text">—</span></div>
   </div>
 
@@ -701,6 +667,7 @@
 </section>
 </template>
 
+<script src="/static/house.js"></script>
 <script>
 "use strict";
 
@@ -713,18 +680,9 @@ const MIN_F = 61, MAX_F = 86;   /* 16–30 °C */
 /* Halo/swatch colors per theme: the glow that reads on near-black washes
    out on white, so light mode gets deeper hues at lower alpha. */
 const MODE_COLOR = {
-  dark: {
-    off: "154,164,177", cool: "82,169,255", heat: "255,153,80",
-    fan_only: "71,207,194", dry: "229,193,95", auto: "127,214,146",
-  },
-  light: {
-    off: "92,102,117", cool: "27,111,208", heat: "211,102,15",
-    fan_only: "14,148,136", dry: "168,134,29", auto: "44,158,87",
-  },
+  off: "154,164,177", cool: "82,169,255", heat: "255,153,80",
+  fan_only: "71,207,194", dry: "229,193,95", auto: "127,214,146",
 };
-const lightMq = matchMedia("(prefers-color-scheme: light)");
-const theme = () => (lightMq.matches ? "light" : "dark");
-lightMq.addEventListener("change", () => refresh());
 const MODE_VERB = {
   off: "Off", cool: "Cooling", heat: "Heating",
   fan_only: "Fan only", dry: "Drying", auto: "Auto",
@@ -812,10 +770,6 @@ function buildCard(unit) {
   const entry = { root, targetF: null, sendTimer: null };
   cards.set(unit.id, entry);
   const uid = unit.id;
-
-  $(root, "name").addEventListener("change", (e) => {
-    if (e.target.value.trim()) post(`/api/units/${uid}/name`, { name: e.target.value });
-  });
 
   root.querySelectorAll(".chip").forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -928,11 +882,11 @@ function updateCard(entry, unit, nowIso) {
   const st = unit.state || {};
   const pending = pendingFields(unit);
   const displayMode = pending.includes("mode") ? unit.last_commanded.mode : (st.mode || "off");
-  const colors = MODE_COLOR[theme()];
+  const colors = MODE_COLOR;
   const rgb = colors[displayMode] || colors.off;
-  const haloAlpha = theme() === "light" ? 0.18 : 0.32;
+  const haloAlpha = 0.32;
 
-  if (!editing($(root, "name"))) $(root, "name").value = unit.name;
+  $(root, "name").textContent = unit.name;
 
   const dot = $(root, "dot");
   dot.className = "dot " + (unit.available ? "on" : "off");
@@ -1396,9 +1350,6 @@ function buildLightCard(g) {
   const gid = g.id, base = `/api/lights/${gid}`;
   const tl = $(root, "tl"), sched = $(root, "sched");
 
-  $(root, "name").addEventListener("change", (e) => {
-    if (e.target.value.trim()) post(`${base}/name`, { name: e.target.value });
-  });
   root.querySelector('[data-action="power"]').addEventListener("click", () => {
     lightPost(`${base}/command`, { state: entry.g.on ? "off" : "on" });
   });
@@ -1532,7 +1483,7 @@ function renderLight(entry, anim) {
   const paused = !!g.suspend_until;
   const lv = (pct, k) => `<span class="lv">${Math.round(pct)}% · ${k10(k)} K</span>`;
 
-  if (!editing($(root, "name"))) $(root, "name").value = g.name;
+  $(root, "name").textContent = g.name;
 
   /* header */
   const n = g.devices.length, down = g.devices.filter((d) => d.online === false).length;
@@ -1592,11 +1543,10 @@ function renderLight(entry, anim) {
   $(root, "sub").innerHTML = sub;
 
   /* the card glow: tinted to the light, scaled by brightness, gone when off */
-  const light = theme() === "light";
   const [r0, r1] = edit ? entry.editRange : rangeOf(ev);
   const gx = Math.round(Math.max(10, Math.min(90, 100 * (now - r0) / (r1 - r0))));
   $(root, "glow").style.background = lit
-    ? `radial-gradient(ellipse 70% 55% at ${gx}% 62%, ${rgba(kColor(act.k), (light ? 0.16 : 0.13) * (0.35 + 0.65 * act.pct / 100))}, transparent 70%)`
+    ? `radial-gradient(ellipse 70% 55% at ${gx}% 62%, ${rgba(kColor(act.k), 0.13 * (0.35 + 0.65 * act.pct / 100))}, transparent 70%)`
     : "none";
 
   /* the evening window: skip the DOM write when nothing moved, so the
@@ -1695,8 +1645,218 @@ function renderLight(entry, anim) {
 
 addEventListener("resize", () => lightCards.forEach((e) => renderLight(e)));
 
+/* ---- the dollhouse home: house drawing, rows, bottom sheet ------------- */
+
+const homeEl = document.getElementById("home");
+const houseSvg = document.getElementById("house");
+const rowsEl = document.getElementById("rows");
+const sheetEl = document.getElementById("sheet");
+const switcherEl = document.getElementById("switcher");
+let layout = { floors: [], devices: [], planned: [] };
+let lastState = null, houseView = null, openRoom = null;
+const roomOf = new Map();          /* device id -> room id ("dev:<id>" when unplaced) */
+const devicesIn = new Map();       /* room id -> [{kind, id}] in /api/state order */
+const chosenDevice = new Map();    /* room id -> device id shown when a room has two */
+const closeHooks = [];
+const onSheetClose = (fn) => closeHooks.push(fn);
+const clockOf = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const modeRgb = (m) => CasatronHouse.MODE_RGB[m] || CasatronHouse.MODE_RGB.cool;
+
+/* One device's line for its label and row, plus what the house draws. */
+function unitSummary(u) {
+  const mode = (u.state && u.state.mode) || "off";
+  const t = u.has_temp_sensor && u.temp ? `${cToF(u.temp.value_c).toFixed(1)}°` : null;
+  const stale = !!(u.temp && u.temp.stale);
+  if (!u.available) {
+    return { text: u.last_seen ? `offline · last seen ${clockOf(u.last_seen)}` : "offline · never seen",
+             rgb: null, offline: true, ac: { state: "offline", rgb: modeRgb(mode) }, on: false };
+  }
+  const parts = t ? [t] : [];
+  const on = mode !== "off";
+  if (on) {
+    const tgt = u.state.target_c != null && (mode === "cool" || mode === "heat")
+      ? ` to ${Math.round(cToF(u.state.target_c))}°` : "";
+    parts.push(MODE_VERB[mode].toLowerCase() + tgt);
+  } else if (u.schedule.enabled && !u.suspend_until) {
+    parts.push(`off until ${fmt12(u.schedule.on_time)}`);
+  } else {
+    parts.push("off");
+  }
+  return { text: parts.join(" · "), rgb: on && !stale ? modeRgb(mode) : null, offline: false,
+           ac: { state: on ? "on" : "off", rgb: modeRgb(mode) }, on };
+}
+
+function lightSummary(g, nowIso) {
+  const devs = g.devices || [];
+  const down = devs.filter((d) => d.online === false).length;
+  const fixtures = {};
+  const on = g.on === true;
+  for (const d of devs) fixtures[d.name] = d.online === false ? "offline" : on ? "on" : "off";
+  const lights = { on, kelvin: g.kelvin, brightness_pct: g.brightness_pct, fixtures };
+  if (devs.length && down === devs.length) return { text: "offline", rgb: null, offline: true, lights, on: false };
+  let text;
+  if (on) text = `${Math.round(g.brightness_pct || 0)}% · ${g.kelvin ? k10(g.kelvin) : "?"} K`;
+  else if (g.schedule.enabled && !g.suspend_until && Date.parse(g.tonight.on_at) > Date.parse(nowIso)) {
+    text = `off · on at ${clockOf(g.tonight.on_at)}`;
+  } else text = "off";
+  if (down) text += ` · ${down} offline`;
+  return { text, rgb: on ? kColor(g.kelvin || 2700) : null, offline: false, lights, on };
+}
+
+function placementOf(id) { return layout.devices.find((d) => d.ref === id); }
+const roomName = (rid) => {
+  for (const f of layout.floors) for (const r of f.rooms) if (r.id === rid) return r.name;
+  return null;
+};
+
+function indexDevices(state) {
+  roomOf.clear(); devicesIn.clear();
+  const add = (kind, id) => {
+    const p = placementOf(id), rid = p ? p.room : "dev:" + id;
+    roomOf.set(id, rid);
+    if (!devicesIn.has(rid)) devicesIn.set(rid, []);
+    devicesIn.get(rid).push({ kind, id });
+  };
+  for (const u of state.units) add("unit", u.id);
+  for (const g of state.light_groups || []) add("lights", g.id);
+}
+
+function summaries(state) {
+  const out = new Map();
+  for (const u of state.units) out.set(u.id, { kind: "unit", name: u.name, paused: !!u.suspend_until, ...unitSummary(u) });
+  for (const g of state.light_groups || []) out.set(g.id, { kind: "lights", name: g.name, paused: !!g.suspend_until, ...lightSummary(g, state.now) });
+  return out;
+}
+
+/* /api/state -> { roomId: RoomStatus } for CasatronHouse.render */
+function roomStatuses(state, sums) {
+  const rooms = {};
+  for (const [rid, devs] of devicesIn) {
+    if (rid.startsWith("dev:")) continue;
+    const ss = devs.map((d) => sums.get(d.id));
+    const ac = ss.find((s) => s.kind === "unit"), li = ss.find((s) => s.kind === "lights");
+    rooms[rid] = {
+      title: roomName(rid) || ss[0].name,
+      lines: ss.map((s) => ({ text: s.text, rgb: s.rgb })),
+      paused: ss.some((s) => s.paused),
+      offline: ss.every((s) => s.offline),
+      ac: ac ? ac.ac : null,
+      lights: li ? li.lights : null,
+    };
+  }
+  return rooms;
+}
+
+function renderRows(state, sums) {
+  const ids = [...state.units.map((u) => u.id), ...(state.light_groups || []).map((g) => g.id)];
+  rowsEl.replaceChildren(...ids.map((id) => {
+    const s = sums.get(id), row = document.createElement("button");
+    row.className = "row"; row.type = "button";
+    const dot = document.createElement("span"); dot.className = "dotc";
+    if (s.rgb) { dot.style.background = rgba(s.rgb); dot.style.boxShadow = `0 0 6px ${rgba(s.rgb)}`; }
+    const b = document.createElement("b"); b.textContent = s.name;
+    const t = document.createElement("span"); t.textContent = (s.paused ? "⏸ " : "") + s.text;
+    row.append(dot, b, t);
+    row.addEventListener("click", () => { chosenDevice.set(roomOf.get(id), id); openSheet(roomOf.get(id)); });
+    return row;
+  }));
+}
+
+function renderHome() {
+  if (!lastState) return;
+  indexDevices(lastState);
+  const sums = summaries(lastState);
+  houseView = CasatronHouse.render(houseSvg, layout, roomStatuses(lastState, sums), (rid) => openSheet(rid));
+  renderRows(lastState, sums);
+  if (openRoom) { showSheetCards(); fitSheet(false); }
+}
+
+function cardRoot(dev) {
+  const e = dev.kind === "unit" ? cards.get(dev.id) : lightCards.get(dev.id);
+  return e ? e.root : null;
+}
+
+function showSheetCards() {
+  const devs = devicesIn.get(openRoom) || [];
+  if (!devs.length) { closeSheet(); return; }
+  let pick = chosenDevice.get(openRoom);
+  if (!devs.some((d) => d.id === pick)) pick = devs[0].id;
+  chosenDevice.set(openRoom, pick);
+  switcherEl.hidden = devs.length < 2;
+  if (devs.length > 1 && switcherEl.dataset.room !== openRoom + devs.map((d) => d.id).join()) {
+    switcherEl.dataset.room = openRoom + devs.map((d) => d.id).join();
+    switcherEl.replaceChildren(...devs.map((d) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.dataset.dev = d.id; b.textContent = d.kind === "unit" ? "AC" : "Lights";
+      b.addEventListener("click", () => { closeDetails(); chosenDevice.set(openRoom, d.id); showSheetCards(); fitSheet(true); });
+      return b;
+    }));
+  }
+  switcherEl.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.dev === pick));
+  document.querySelectorAll(".sheet-cards .unit").forEach((el) => el.classList.remove("shown"));
+  const root = cardRoot(devs.find((d) => d.id === pick));
+  if (root) root.classList.add("shown");
+}
+
+/* Slide the house so the open room's label sits above the sheet. */
+function fitSheet(animate) {
+  if (!houseView || !openRoom) return;
+  const prev = houseSvg.style.transform;
+  houseSvg.style.transition = "none";
+  houseSvg.style.transform = "";
+  const a = houseView.anchor(openRoom);
+  let dy = 0;
+  if (a) {
+    const headerBottom = document.querySelector(".top").getBoundingClientRect().bottom;
+    const sheetTop = window.innerHeight - sheetEl.getBoundingClientRect().height;
+    dy = Math.min(0, sheetTop - 14 - a.dot.bottom);
+    dy = Math.max(dy, headerBottom + 8 - a.box.top);
+  }
+  const next = dy ? `translateY(${dy.toFixed(1)}px)` : "";
+  if (animate) {
+    houseSvg.style.transform = prev;
+    void houseSvg.getBoundingClientRect();
+    houseSvg.style.transition = "";
+  }
+  houseSvg.style.transform = next;
+  if (!animate) { void houseSvg.getBoundingClientRect(); houseSvg.style.transition = ""; }
+}
+
+function closeDetails() {
+  sheetEl.querySelectorAll("details[open]").forEach((d) => { d.open = false; });
+}
+
+function openSheet(roomId) {
+  if (openRoom && openRoom !== roomId) closeDetails();
+  openRoom = roomId;
+  showSheetCards();
+  document.body.classList.add("sheet-open");
+  sheetEl.scrollTop = 0;
+  requestAnimationFrame(() => fitSheet(true));
+}
+
+function closeSheet() {
+  if (!openRoom) return;
+  closeDetails();
+  for (const fn of closeHooks) fn();
+  openRoom = null;
+  document.body.classList.remove("sheet-open");
+  houseSvg.style.transform = "";
+}
+document.getElementById("scrim").addEventListener("click", closeSheet);
+addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet(); });
+/* opening/closing More or a panel changes the sheet's height */
+sheetEl.addEventListener("toggle", () => requestAnimationFrame(() => fitSheet(true)), true);
+
+async function loadLayout() {
+  const j = await fetch("/api/house").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (j) { layout = j; window.casatronLayout = j; }
+}
+
 async function refresh() {
   const data = await api("/api/state");
+  homeEl.classList.toggle("stale", !data);
+  document.getElementById("note").hidden = !!data;
   if (!data) return;
   document.getElementById("clock").textContent =
     new Date(data.now).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -1708,9 +1868,11 @@ async function refresh() {
     const entry = lightCards.get(g.id) || buildLightCard(g);
     updateLightCard(entry, g, data.now);
   }
+  lastState = data;
+  renderHome();
 }
 
-refresh();
+loadLayout().then(refresh);
 setInterval(refresh, 3000);
 </script>
 </body>
