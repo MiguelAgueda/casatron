@@ -40,7 +40,7 @@ light_groups:
   - id: living-room
     name: "Living Room"
     z2m_group: living_room                        # Z2M group friendly name
-    lights: [play_left, play_right, floor_lamp]   # Z2M friendly names (status only)
+    lights: [play_left, play_right, floor_lamp]   # Z2M friendly names; Casatron commands each one
     remote: living_room_dimmer                    # Z2M friendly name
     ladder:
       steps: 10

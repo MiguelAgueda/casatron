@@ -3,15 +3,17 @@
 
 Runs as a plain script (no casatron package import), like fake_casita.py.
 
-- Subscribes to zigbee2mqtt/<group>/set. After 0.2 s it publishes the merged
-  group state (retained) to zigbee2mqtt/<group> and to each light.
+- Subscribes to zigbee2mqtt/<group>/set and to each light's /set (Casatron
+  commands the lights one by one). After 0.2 s it publishes the merged state
+  (retained) to zigbee2mqtt/<group> and to each light; the three lights are
+  simulated as always matching.
 - Rejects and logs loudly any set payload with keys outside
   {state, brightness, color_temp, transition} (Casatron must never send colour keys).
 - Publishes retained "online" availability for each light and the remote.
-- Reads stdin lines: on, off, up, down, hue, power. Each publishes the matching
-  remote "action" message, retained like the real config (device_options.retain);
-  on/off/power also flip the group state, simulating the Hue Dimmer's direct
-  Zigbee binding.
+- Reads stdin lines: power, up, down, hue. Each publishes the matching Hue
+  Dimmer gen 2 (RWL022) "action" message, retained like the real config
+  (device_options.retain); power also flips the group state, simulating the
+  remote's direct genOnOff binding to the group.
 - Answers {"state": ""} on zigbee2mqtt/<group>/get with the current group state.
 
 Usage:
@@ -33,12 +35,10 @@ BASE = "zigbee2mqtt"
 ALLOWED_KEYS = {"state", "brightness", "color_temp", "transition"}
 # stdin word -> Z2M Hue Dimmer action (mirrors casatron.mqtt.REMOTE_ACTIONS inputs).
 STDIN_ACTIONS = {
-    "on": "on_press",
-    "off": "off_press",
-    "power": "on_off_press",
+    "power": "on_press",
     "up": "up_press",
     "down": "down_press",
-    "hue": "hue_press",
+    "hue": "off_press",     # RWL022 reports its Hue button as off_press
 }
 
 
@@ -65,7 +65,7 @@ class FakeZ2M:
         self.state: dict[str, Any] = {"state": "OFF", "brightness": 254, "color_temp": 370}
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
-        self.set_topic = f"{BASE}/{args.group}/set"
+        self.set_topics = [f"{BASE}/{name}/set" for name in [args.group, *self.lights]]
         self.get_topic = f"{BASE}/{args.group}/get"
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="fake-z2m")
         if args.username:
@@ -75,7 +75,8 @@ class FakeZ2M:
 
     def on_connect(self, client: mqtt.Client, userdata: Any, flags: Any, reason_code: Any, properties: Any = None) -> None:
         log(f"connected to {self.args.host}:{self.args.port}")
-        client.subscribe(self.set_topic, qos=1)
+        for topic in self.set_topics:
+            client.subscribe(topic, qos=1)
         client.subscribe(self.get_topic, qos=1)
         for name in [*self.lights, self.args.remote]:
             client.publish(f"{BASE}/{name}/availability", json.dumps({"state": "online"}), qos=1, retain=True)
@@ -97,7 +98,7 @@ class FakeZ2M:
         if bad:
             log(f"!!! REJECTED set payload with disallowed keys {sorted(bad)}: {fields}")
             return
-        log(f"received set: {fields}")
+        log(f"received set on {msg.topic}: {fields}")
         with self.lock:
             self.state.update({k: v for k, v in fields.items() if k != "transition"})
         self.publish_state_later()
@@ -122,12 +123,9 @@ class FakeZ2M:
         if action is None:
             log(f"unknown command {word!r}; use one of {sorted(STDIN_ACTIONS)}")
             return
-        if word in ("on", "off", "power"):
+        if word == "power":
             with self.lock:
-                if word == "power":
-                    on = self.state["state"] != "ON"
-                else:
-                    on = word == "on"
+                on = self.state["state"] != "ON"
                 self.state["state"] = "ON" if on else "OFF"
             self.publish_state_later()
         # Retained, like the real Z2M with device_options.retain: true. Casatron
@@ -138,7 +136,7 @@ class FakeZ2M:
     def run(self) -> None:
         self.client.connect(self.args.host, self.args.port, keepalive=30)
         self.client.loop_start()
-        log("type: on, off, power, up, down, hue (Ctrl-C quits)")
+        log("type: power, up, down, hue (Ctrl-C quits)")
         threading.Thread(target=self.read_stdin, daemon=True).start()
         try:
             self.stop_event.wait()

@@ -13,6 +13,7 @@ from casatron.mqtt import (
     REMOTE_ACTIONS,
     MqttClient,
     bind_light_groups,
+    publish_light_command,
     request_light_group_states,
     z2m_availability_topic,
     z2m_get_topic,
@@ -164,7 +165,7 @@ def night_rig(tmp_path):
     return client, registry.get("living-room"), ctrl
 
 
-@pytest.mark.parametrize("action", ["hue_press", "up_press", "on_press"])
+@pytest.mark.parametrize("action", ["off_press", "up_press", "on_press"])
 def test_retained_remote_press_is_never_acted_on(night_rig, action):
     """Z2M retains device state (device_options.retain), so the broker replays
     the remote's last press on every (re)connect. At 03:00 that must not turn
@@ -177,7 +178,7 @@ def test_retained_remote_press_is_never_acted_on(night_rig, action):
 
 def test_live_remote_press_still_routes_at_night(night_rig):
     client, g, ctrl = night_rig
-    client.dispatch(REMOTE_TOPIC, json.dumps({"action": "hue_press", "battery": 64}), retain=False)
+    client.dispatch(REMOTE_TOPIC, json.dumps({"action": "off_press", "battery": 64}), retain=False)
     assert ctrl.calls == [("remote", "living-room", "resume", NIGHT)]
 
 
@@ -239,3 +240,52 @@ def test_startup_requests_each_group_state(tmp_path, monkeypatch):
 def test_every_mapped_remote_action_is_one_the_controller_knows():
     from casatron import light_controller
     assert set(REMOTE_ACTIONS.values()) <= light_controller.SEMANTIC_ACTIONS
+
+
+def test_remote_actions_match_the_real_rwl022():
+    """Names read off the paired Hue Dimmer gen 2 on 2026-11-06: the Hue button
+    arrives as off_press and must resume the schedule, never act as power."""
+    assert REMOTE_ACTIONS == {
+        "on_press": "power",
+        "up_press": "up",
+        "up_hold": "up",
+        "down_press": "down",
+        "down_hold": "down",
+        "off_press": "resume",
+    }
+
+
+def test_light_commands_go_to_each_light_not_the_group(tmp_path, monkeypatch):
+    """A Z2M group command is a Zigbee broadcast, and the coordinator only lets
+    about 15 through per ~9 s. Fast remote presses then failed with BUSY on
+    the real lights (2026-11-06) and could even land brightness from one step
+    with warmth from another. Per-light (unicast) sends are acked and are not
+    rate-limited that way, so every light gets the same payload directly."""
+    p = tmp_path / "c.yaml"
+    p.write_text(TWO_GROUPS_YAML)
+    cfg = load_config(p)
+    client = MqttClient(cfg.mqtt)
+    recorder = _RecordingPaho()
+    monkeypatch.setattr(client, "_client", recorder)
+    payload = {"state": "ON", "brightness": 64, "color_temp": 455, "transition": 0.4}
+    publish_light_command(client, cfg.light_groups[0], payload)
+    body = json.dumps(payload)
+    assert recorder.published == [
+        ("zigbee2mqtt/play_left/set", body, 1, False),
+        ("zigbee2mqtt/play_right/set", body, 1, False),
+        ("zigbee2mqtt/floor_lamp/set", body, 1, False),
+    ]
+
+
+def test_group_without_listed_lights_is_commanded_as_a_group(tmp_path, monkeypatch):
+    p = tmp_path / "c.yaml"
+    p.write_text(LIGHTS_YAML.replace("    lights: [play_left, play_right, floor_lamp]\n", ""))
+    cfg = load_config(p)
+    assert cfg.light_groups[0].lights == ()
+    client = MqttClient(cfg.mqtt)
+    recorder = _RecordingPaho()
+    monkeypatch.setattr(client, "_client", recorder)
+    publish_light_command(client, cfg.light_groups[0], {"state": "OFF"})
+    assert recorder.published == [
+        ("zigbee2mqtt/living_room/set", json.dumps({"state": "OFF"}), 1, False),
+    ]

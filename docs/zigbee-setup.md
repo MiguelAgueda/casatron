@@ -114,8 +114,10 @@ Casatron silently sees no state.
 ## 5. Create the group, and set retain on it
 
 1. Frontend, Groups tab: create group `living_room` and add all three lights.
-2. Casatron commands the group with one publish, so all three change in one
-   radio broadcast.
+2. Casatron reads the group's state, and the remote's on/off is bound to the
+   group. Casatron's own commands go to each light directly (the `lights` list
+   in `config.yaml`), because group commands are Zigbee broadcasts and the
+   coordinator rate-limits those, which made fast +/- presses fail with BUSY.
 3. **Enable retain on the group as well as the devices.** `device_options.retain:
    true` in the template covers devices only. At startup Casatron also asks Z2M
    for each group's state (`zigbee2mqtt/living_room/get`), so a restart learns
@@ -149,9 +151,12 @@ Casatron silently sees no state.
    device's **Exposes/Dev console** or the log, press every button and **write down
    the `action` names** Z2M reports for your model (RWL020/021 have separate On
    and Off buttons, RWL022 combines them). Casatron's map in
-   `orchestrator/src/casatron/mqtt.py` (`REMOTE_ACTIONS`) is provisional; if the
-   names differ, report them so the map can be corrected. Unknown actions are
-   ignored, so a wrong name makes a button dead rather than harmful.
+   `orchestrator/src/casatron/mqtt.py` (`REMOTE_ACTIONS`) was checked against an
+   RWL022 (Hue dimmer switch gen 2) on 2026-11-06: power = `on_press` on every
+   press, + / - = `up_press` / `down_press` then `up_hold` / `down_hold`, and the
+   **Hue button = `off_press`**. A different model may name them differently;
+   unknown actions are ignored, so a wrong name makes a button dead rather than
+   harmful.
 2. Frontend, remote's **Bind** tab. The remote's existing binding to the
    **coordinator** must stay (Casatron receives every `action` through it). Add a
    binding to the group `living_room` for **only the on/off cluster
