@@ -332,7 +332,7 @@ def test_pattern_start_stop(client, stub):
     assert stub.calls == []
 
 
-def test_unknown_group_404(client):
+def test_unknown_group_404_set_and_pattern(client):
     assert client.post("/api/lights/nope/set", json={"state": "on"}).status_code == 404
     assert client.post("/api/lights/nope/pattern", json={"id": "aurora"}).status_code == 404
     assert client.delete("/api/lights/nope/pattern").status_code == 404
