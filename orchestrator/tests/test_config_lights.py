@@ -155,3 +155,30 @@ def test_scheduler_with_no_units_ticks(tmp_path, store, clock):
     sched = Scheduler(Registry(cfg, store), _NullVerifier(), store, clock, cfg.timezone)
     sched.startup()
     sched.tick(clock.now())
+
+
+def test_remote_power_defaults_to_binding(tmp_path):
+    assert load(tmp_path, LIGHTS_YAML).light_groups[0].remote_power == "binding"
+
+
+def test_remote_power_pi_accepted(tmp_path):
+    text = LIGHTS_YAML + "    remote_power: pi\n"
+    assert load(tmp_path, text).light_groups[0].remote_power == "pi"
+
+
+def test_remote_power_rejects_other(tmp_path):
+    with pytest.raises(ConfigError, match="remote_power"):
+        load(tmp_path, LIGHTS_YAML + "    remote_power: hub\n")
+
+
+def test_light_names_and_display_name(tmp_path):
+    text = LIGHTS_YAML + "    light_names: {play_left: Play left}\n"
+    g = load(tmp_path, text).light_groups[0]
+    assert g.display_name("play_left") == "Play left"
+    assert g.display_name("floor_lamp") == "Floor lamp"
+    hash(g)
+
+
+def test_light_names_unknown_light_rejected(tmp_path):
+    with pytest.raises(ConfigError, match="desk"):
+        load(tmp_path, LIGHTS_YAML + "    light_names: {desk: Desk}\n")

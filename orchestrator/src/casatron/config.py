@@ -128,6 +128,14 @@ class LightGroupConfig:
     remote: str | None
     ladder: LadderConfig
     schedule: LightScheduleConfig
+    remote_power: str = "binding"
+    light_names: dict[str, str] = field(default_factory=dict, hash=False)
+
+    def display_name(self, light: str) -> str:
+        if light in self.light_names:
+            return self.light_names[light]
+        text = light.replace("_", " ")
+        return text[:1].upper() + text[1:]
 
 
 @dataclass(frozen=True)
@@ -276,14 +284,27 @@ def _light_groups(raw_groups: list, unit_ids: set[str]) -> list[LightGroupConfig
         z2m = g.get("z2m_group")
         if not z2m:
             raise ConfigError(f"{ctx}: missing z2m_group")
+        remote_power = g.get("remote_power", "binding")
+        if remote_power not in ("binding", "pi"):
+            raise ConfigError(f"{ctx}: remote_power must be 'binding' or 'pi', "
+                              f"got {remote_power!r}")
+        lights = tuple(g.get("lights") or ())
+        light_names = g.get("light_names") or {}
+        if not isinstance(light_names, dict):
+            raise ConfigError(f"{ctx}: light_names must be a map of light -> name")
+        for key in light_names:
+            if key not in lights:
+                raise ConfigError(f"{ctx}: light_names has unknown light {key!r}")
         groups.append(LightGroupConfig(
             id=gid,
             name=g.get("name", gid),
             z2m_group=z2m,
-            lights=tuple(g.get("lights") or ()),
+            lights=lights,
             remote=g.get("remote"),
             ladder=validate_ladder(g.get("ladder") or {}, f"{ctx}.ladder"),
             schedule=validate_light_schedule(g.get("schedule") or {}, f"{ctx}.schedule"),
+            remote_power=remote_power,
+            light_names={str(k): str(v) for k, v in light_names.items()},
         ))
     return groups
 
