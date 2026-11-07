@@ -926,3 +926,120 @@ def test_schedule_payloads_unchanged_with_manual_detours(rig):
     rig.tick_range(m(110), ev.end_at + timedelta(minutes=30), step_s=10)
     assert _fingerprint(rig.calls) == SCHEDULE_MIXED_GOLDEN
     assert all(lights is None for _, lights, _ in rig.sent)
+
+
+# -- fix round 1: manual source around patterns; bad pattern code ----------
+
+
+def test_per_light_off_during_pattern_keeps_source_pattern(rig, probe):
+    t = _evening_pattern(rig)
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("play_left",), state="off")
+    assert rig.g.pattern == "probe" and rig.g.manual_source == "pattern"
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("play_left",), state="on")
+    assert rig.g.pattern == "probe" and rig.g.manual_source == "pattern"
+
+
+def test_last_light_off_during_pattern_falls_to_ui(rig, probe):
+    t = _evening_pattern(rig)
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), state="off")
+    assert rig.g.pattern is None and rig.g.manual_source == "ui"
+
+
+def test_color_pick_during_pattern_is_ui(rig, probe):
+    t = _evening_pattern(rig)
+    rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("play_left",), color=MAGENTA)
+    assert rig.g.pattern is None and rig.g.manual_source == "ui"
+
+
+def test_stop_pattern_source_is_ui(rig, probe):
+    t = _evening_pattern(rig)
+    rig.ctl.stop_pattern(GID, t + timedelta(seconds=1))
+    assert rig.g.pattern is None and rig.g.mode == "manual" and rig.g.manual_source == "ui"
+
+
+def test_all_lights_reported_off_mid_pattern_source_is_external(rig, probe):
+    t = _evening_pattern(rig)
+    for n in LIGHTS:
+        rig.ctl.on_light_state(GID, n, False, t + timedelta(seconds=1))
+    rig.tick_at(t + timedelta(seconds=2))
+    assert rig.g.pattern is None and rig.g.mode == "manual"
+    assert rig.g.manual_source == "external"
+
+
+def test_restart_clear_source_is_external(rig, probe):
+    t = _evening_pattern(rig)
+    rig.ctl = rig.new_controller()
+    rig.tick_at(t + timedelta(seconds=10))
+    assert rig.g.pattern is None and rig.g.mode == "manual"
+    assert rig.g.manual_source == "external"
+
+
+def test_unknown_persisted_pattern_source_is_ui(rig):
+    rig.g.set_runtime(mode="manual", manual_source="pattern", pattern="gone",
+                      pattern_started_at=local(2026, 11, 5, 15, 0))
+    rig.ctl.on_light_state(GID, "floor_lamp", True, local(2026, 11, 5, 15, 0))
+    rig.tick_at(local(2026, 11, 5, 15, 1))
+    assert rig.g.pattern is None and rig.g.manual_source == "ui"
+
+
+TWO_GROUPS_YAML = LIGHTS_YAML + """
+  - id: office
+    name: "Office"
+    z2m_group: office
+    lights: [desk]
+"""
+
+
+@pytest.mark.parametrize("bad", [
+    lambda t, i, n: "not a frame",
+    lambda t, i, n: patterns.Frame("#ff0000", 50),
+    lambda t, i, n: 1 / 0,
+    lambda t, i, n: patterns.Frame(Color(rgb=(1, 1, 1)), float("nan")),
+])
+def test_bad_pattern_code_never_escapes_tick(tmp_path, store, clock, monkeypatch, bad):
+    p = tmp_path / "config.yaml"
+    p.write_text(TWO_GROUPS_YAML)
+    cfg = load_config(p)
+    monkeypatch.setitem(patterns._REGISTRY, "bad",
+                        patterns.Pattern("bad", "Bad", "", "", ("#000000",), 2.0, bad))
+    sent = []
+    clock.set(local(2026, 11, 5, 12, 0))
+    reg = LightRegistry(cfg, store)
+    ctl = LightController(reg, lambda g, pl, lights=None: sent.append((g.id, lights, pl)),
+                          clock, LA, cfg.location)
+    lr, office = reg.get(GID), reg.get("office")
+    ev = evening_for(clock.now(), cfg.location, office.effective_schedule(), LA)
+    # The bad pattern is persisted on the living room and a light is on there.
+    lr.set_runtime(mode="manual", manual_source="pattern", pattern="bad",
+                   manual_since=ev.on_at + timedelta(minutes=1),
+                   pattern_started_at=ev.on_at + timedelta(minutes=1))
+    lr.set_runtime(last_turn_on_day=ev.day)
+    ctl.on_light_state(GID, "floor_lamp", True, ev.on_at)
+    ctl.tick(ev.on_at + timedelta(minutes=2))  # must not raise
+    assert lr.pattern is None and lr.mode == "manual" and lr.manual_source == "ui"
+    assert [s for s in sent if s[0] == GID] == []
+    # The office group, ticked after the living room, still turned on.
+    assert sent == [("office", None, on_payload(office.effective_ladder(), target_at(
+        ev, ev.on_at + timedelta(minutes=2)).position, RESUME_TRANSITION_S))]
+
+
+def test_start_with_bad_pattern_clears_and_publishes_no_frame(rig, monkeypatch):
+    monkeypatch.setitem(patterns._REGISTRY, "bad", patterns.Pattern(
+        "bad", "Bad", "", "", ("#000000",), 2.0, lambda t, i, n: "nope"))
+    rig.turn_on()
+    rig.sent.clear()
+    rig.ctl.start_pattern(GID, "bad", rig.ev.on_at + timedelta(minutes=1))
+    assert rig.sent == [] and rig.g.pattern is None and rig.g.manual_source == "ui"
+
+
+@pytest.mark.parametrize("pct,expected", [(250, 254), (0, 3), (-20, 3), (50, 127)])
+def test_frame_brightness_clamped(rig, monkeypatch, pct, expected):
+    monkeypatch.setitem(patterns._REGISTRY, "loud", patterns.Pattern(
+        "loud", "Loud", "", "", ("#000000",), 2.0,
+        lambda t, i, n: patterns.Frame(Color(rgb=(255, 0, 0)), pct)))
+    _evening_pattern(rig, "loud")
+    assert [p["brightness"] for _, _, p in rig.sent] == [expected] * 3
+
+
+def test_test_patterns_do_not_leak():
+    assert {"probe", "bad", "loud", "fast", "clock"}.isdisjoint(patterns._REGISTRY)

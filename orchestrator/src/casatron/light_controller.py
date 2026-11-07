@@ -37,6 +37,7 @@ ladder state every GLIDE_INTERVAL_S with an equal Zigbee transition.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Protocol
@@ -75,6 +76,16 @@ class ClockLike(Protocol):
 
 # (group, payload, lights): lights None means every light in the group.
 Publish = Callable[[LightGroup, dict, tuple[str, ...] | None], None]
+
+
+def _checked_frame(f: object) -> tuple[Color, float]:
+    """(color, brightness clamped to 1..100) of a pattern's frame; raises if bad."""
+    if not isinstance(f, patterns.Frame) or not isinstance(f.color, Color):
+        raise TypeError(f"pattern frame must be a Frame with a Color, got {f!r}")
+    pct = float(f.brightness_pct)
+    if not math.isfinite(pct):
+        raise ValueError(f"pattern brightness must be finite, got {pct!r}")
+    return f.color, min(100.0, max(1.0, pct))
 
 
 class LightController(threading.Thread):
@@ -217,14 +228,16 @@ class LightController(threading.Thread):
                 if color is not None:
                     for n in targets:
                         g.color_names[n] = color_name
-            elif state == "off":
-                self._enter_manual_locked(g, "ui", now, keep_pattern=True)
-                self._publish_lights_locked(g, dict(OFF_PAYLOAD), lights, now)
-                if not any(self._lights_on_locked(g).values()):
-                    self._clear_pattern_locked(g, "every light off")
             else:
-                self._enter_manual_locked(g, "ui", now, keep_pattern=True)
-                self._publish_lights_locked(g, {"state": "ON"}, lights, now)
+                # Spec 5.2: the source stays "pattern" while one still plays.
+                source = "pattern" if g.pattern is not None else "ui"
+                self._enter_manual_locked(g, source, now, keep_pattern=True)
+                if state == "off":
+                    self._publish_lights_locked(g, dict(OFF_PAYLOAD), lights, now)
+                    if not any(self._lights_on_locked(g).values()):
+                        self._clear_pattern_locked(g, "every light off", "ui")
+                else:
+                    self._publish_lights_locked(g, {"state": "ON"}, lights, now)
 
     def start_pattern(self, group_id: str, pattern_id: str, now: datetime) -> None:
         """Start (or replace) a pattern. KeyError for an unknown id."""
@@ -244,7 +257,8 @@ class LightController(threading.Thread):
     def stop_pattern(self, group_id: str, now: datetime) -> None:
         """Stop in the app: the lights hold the last frame; mode stays manual."""
         with self._lock:
-            self._clear_pattern_locked(self.registry.get(group_id), "stopped from the app")
+            self._clear_pattern_locked(self.registry.get(group_id), "stopped from the app",
+                                       "ui")
 
     def command(self, group_id: str, now: datetime, *, step: int | None = None,
                 delta: int | None = None, state: str | None = None) -> None:
@@ -369,12 +383,12 @@ class LightController(threading.Thread):
             # Spec 5.4: after a restart, resume only if some light is on.
             self._pattern_checked.add(g.id)
             if not any(self._lights_on_locked(g).values()):
-                self._clear_pattern_locked(g, "restart with every light off")
+                self._clear_pattern_locked(g, "restart with every light off", "external")
                 return
         try:
             pattern = patterns.get(g.pattern)
         except KeyError:
-            self._clear_pattern_locked(g, "unknown pattern")
+            self._clear_pattern_locked(g, "unknown pattern", "ui")
             return
         last = self._last_frame.get(g.id)
         if last is not None and 0 <= (now - last).total_seconds() < pattern.interval:
@@ -386,21 +400,26 @@ class LightController(threading.Thread):
         """One frame to each light that is on, re-indexed in config order."""
         on = [n for n, is_on in self._lights_on_locked(g).items() if is_on]
         if not on:
-            self._clear_pattern_locked(g, "every light off")
+            # Our own commands clear the pattern themselves (set_lights), so
+            # every light being off here was done outside Casatron.
+            self._clear_pattern_locked(g, "every light off", "external")
             return
         self._last_frame[g.id] = now
         started = g.pattern_started_at or now
         t = (now - started).total_seconds()
         interval = pattern.interval
+        # Patterns are owner-written code: build every payload before sending
+        # any, and never let an error escape tick() (it would stop every
+        # group's schedule).
         try:
-            frames = [pattern.frame(t, i, len(on)) for i in range(len(on))]
+            payloads = [color_payload(*_checked_frame(pattern.frame(t, i, len(on))), interval)
+                        for i in range(len(on))]
         except Exception:
             logger.exception("%s: pattern %s frame failed", g.id, pattern.id)
-            self._clear_pattern_locked(g, "frame error")
+            self._clear_pattern_locked(g, "frame error", "ui")
             return
-        for light, f in zip(on, frames):
-            self._publish_lights_locked(
-                g, color_payload(f.color, f.brightness_pct, interval), (light,), now)
+        for light, payload in zip(on, payloads):
+            self._publish_lights_locked(g, payload, (light,), now)
             g.color_names[light] = None
 
     def _step_locked(self, g: LightGroup, direction: int, source: str,
@@ -444,10 +463,15 @@ class LightController(threading.Thread):
         logger.info("%s: pattern %s stopped (%s)", g.id, g.pattern, why)
         return {"pattern": None, "pattern_started_at": None}
 
-    def _clear_pattern_locked(self, g: LightGroup, why: str) -> None:
+    def _clear_pattern_locked(self, g: LightGroup, why: str,
+                              source: str | None = None) -> None:
+        """Stop a playing pattern; in manual, `source` replaces "pattern"."""
         fields = self._stop_pattern_fields(g, why)
-        if fields:
-            g.set_runtime(**fields)
+        if not fields:
+            return
+        if source is not None and g.mode == "manual":
+            fields["manual_source"] = source
+        g.set_runtime(**fields)
 
     def _lights_on_locked(self, g: LightGroup) -> dict[str, bool]:
         seen = self._light_on.get(g.id, {})
