@@ -99,7 +99,12 @@
   .more .timeline { margin-top: 0.6rem; }
   .sheet .hero { padding: 0.6rem 0 0.5rem; }
   .sheet .hero-temp { font-size: 3rem; }
-  .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0.9rem 0 0.4rem; }
+  .acts { display: grid; grid-template-columns: 1fr; gap: 8px; margin: 0.9rem 0 0.4rem; }
+  .peek { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin: 0.2rem 0 0;
+    padding: 0.6rem 0 0.2rem; border: 0; background: none; color: var(--faint); font: inherit; font-size: 0.78rem;
+    cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .peek[hidden] { display: none; }
+  .peek .ico { width: 13px; height: 13px; }
   .act { height: 42px; border-radius: 12px; border: 1px solid var(--line); background: var(--inset); color: var(--text);
     font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
   .act { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
@@ -532,7 +537,6 @@
 
   <div class="acts">
     <button class="act" data-action="pause-toggle" data-field="pause-btn"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1.2"/><rect x="9.5" y="2.5" width="3" height="11" rx="1.2"/></svg>Pause schedule</button>
-    <button class="act" data-action="more-toggle" data-field="more-btn">More ⌄</button>
   </div>
 
   <details class="pz" data-field="pause-d"><summary></summary>
@@ -548,6 +552,8 @@
     <p class="pz-back" data-field="pause-back"></p>
     <div class="preset-row"><button class="btn" data-action="pause-cancel">Cancel</button><button class="btn primary" data-action="pause">Pause</button></div>
   </details>
+
+  <button class="peek" data-action="more-toggle" data-field="more-btn" aria-label="Show more: Fan, swing, off timer, schedule"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Fan, swing, off timer, schedule</span></button>
 
   <details class="more" data-field="more-d"><summary></summary>
     <div class="kv"><span>Fan</span><div class="seg" data-field="fan">
@@ -616,7 +622,6 @@
 
   <div class="acts">
     <button class="act" data-action="pause-toggle" data-field="pause-btn"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1.2"/><rect x="9.5" y="2.5" width="3" height="11" rx="1.2"/></svg>Pause schedule</button>
-    <button class="act" data-action="more-toggle" data-field="more-btn">More ⌄</button>
   </div>
 
   <details class="pz" data-field="pause-d"><summary></summary>
@@ -632,6 +637,8 @@
     <p class="pz-back" data-field="pause-back"></p>
     <div class="preset-row"><button class="btn" data-action="pause-cancel">Cancel</button><button class="btn warm" data-action="pause">Pause</button></div>
   </details>
+
+  <button class="peek" data-action="more-toggle" data-field="more-btn" aria-label="Show more: Tonight's timeline, schedule, devices"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Tonight's timeline, schedule, devices</span></button>
 
   <details class="more" data-field="more-d"><summary></summary>
     <div class="timeline" data-field="tl"></div>
@@ -1062,11 +1069,12 @@ function wirePauseAndMore(root, base, current) {
       .then((r) => { if (r) pauseD.open = false; });
   });
 
+  /* the peek line opens More; closing is a swipe down or a tap on the grabber */
   root.querySelector('[data-action="more-toggle"]').addEventListener("click", () => {
     pauseD.open = false;
-    moreD.open = !moreD.open;
+    moreD.open = true;
   });
-  moreD.addEventListener("toggle", () => { $(root, "more-btn").textContent = moreD.open ? "Less ⌃" : "More ⌄"; });
+  moreD.addEventListener("toggle", () => { $(root, "more-btn").hidden = moreD.open; });
 }
 
 /* ===================================================================== */
