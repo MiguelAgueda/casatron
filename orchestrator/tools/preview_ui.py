@@ -9,11 +9,13 @@ watching stdout.
     python tools/preview_ui.py --scenario evening      # 127.0.0.1:8099
     python tools/preview_ui.py --scenario off --host 0.0.0.0   # phone on LAN
 
-Scenarios: evening, off, offline, paused, nohouse.
+Scenarios: evening, off, offline, paused, nohouse, colors (by hand: floor lamp
+magenta, play right off), pattern (Aurora playing).
 """
 from __future__ import annotations
 
 import argparse
+import colorsys
 import dataclasses
 import threading
 from datetime import datetime, timedelta, timezone
@@ -34,7 +36,7 @@ from casatron.web import create_app
 
 HERE = Path(__file__).parent
 LA = ZoneInfo("America/New_York")
-SCENARIOS = ("evening", "off", "offline", "paused", "nohouse")
+SCENARIOS = ("evening", "off", "offline", "paused", "nohouse", "colors", "pattern")
 
 
 class FixedClock:
@@ -83,11 +85,31 @@ class PretendScheduler:
         self._registry.get(unit_id).set_off_timer(self._clock.now() + timedelta(minutes=minutes))
 
 
+def hex_color(hex_: str) -> dict:
+    """A Z2M-style reported color for #rrggbb (hue/saturation, as Hue reports)."""
+    r, g, b = (int(hex_[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    h, s, _ = colorsys.rgb_to_hsv(r, g, b)
+    return {"hue": round(h * 360), "saturation": round(s * 100)}
+
+
 def light_publisher(lreg: LightRegistry):
     """Stands in for Zigbee2MQTT: what is "sent" is immediately "reported"."""
     def publish(group, payload: dict, lights=None) -> None:
         g = lreg.get(group.id)
-        g.reported_on = payload.get("state") == "ON"
+        on = payload.get("state") == "ON"
+        for n in (lights if lights is not None else g.cfg.lights):
+            st = g.light_state.setdefault(n, {})
+            st["state"] = "ON" if on else "OFF"
+            if "brightness" in payload:
+                st["brightness"] = payload["brightness"]
+            if "color_temp" in payload:
+                st.update(color_mode="color_temp", color_temp=payload["color_temp"])
+            if "color" in payload:
+                st.update(color_mode="hs", color=hex_color(payload["color"]["hex"]))
+        if g.cfg.lights:
+            g.reported_on = any(g.light_state[n].get("state") == "ON" for n in g.cfg.lights)
+        else:
+            g.reported_on = on
         if "brightness" in payload:
             g.reported_brightness = payload["brightness"]
         if "color_temp" in payload:
@@ -109,6 +131,20 @@ def build(scenario: str):
     lights = LightController(lreg, light_publisher(lreg), clock, cfg.timezone, cfg.location)
 
     on = scenario != "off"
+
+    def report(g, name: str, state: str, brightness: int | None = None,
+               color_temp: int | None = None, hex_: str | None = None) -> None:
+        """Seed one light's Z2M report, and tell the controller it is on/off."""
+        st: dict = {"state": state}
+        if brightness is not None:
+            st["brightness"] = brightness
+        if color_temp is not None:
+            st.update(color_mode="color_temp", color_temp=color_temp)
+        if hex_ is not None:
+            st.update(color_mode="hs", color=hex_color(hex_))
+        g.light_state[name] = st
+        lights.on_light_state(g.id, name, state == "ON", now)
+
     for u in registry.units:
         u.available = scenario != "offline"
         u.last_seen = datetime(2026, 11, 6, 19, 31, tzinfo=LA).astimezone(timezone.utc)
@@ -126,9 +162,28 @@ def build(scenario: str):
             p = on_payload(ladder, pos, 0)
             g.reported_on, g.reported_brightness, g.reported_color_temp = True, p["brightness"], p["color_temp"]
             g.set_runtime(mode="schedule", last_on=True, last_position=pos)
+            for n in g.cfg.lights:
+                report(g, n, "ON", p["brightness"], color_temp=p["color_temp"])
         else:
             g.reported_on = False
             g.set_runtime(mode="schedule", last_on=False)
+            for n in g.cfg.lights:
+                report(g, n, "OFF")
+        since = now - timedelta(minutes=12)
+        if scenario == "colors" and g.cfg.lights:
+            # by hand from the app: floor lamp magenta, play right switched off
+            if "floor_lamp" in g.cfg.lights:
+                report(g, "floor_lamp", "ON", 170, hex_="#e040fb")
+                g.color_names["floor_lamp"] = "Magenta"
+            if "play_right" in g.cfg.lights:
+                report(g, "play_right", "OFF")
+            g.set_runtime(mode="manual", manual_since=since, manual_source="ui")
+        if scenario == "pattern" and g.cfg.lights:
+            # Aurora playing (frames are not sent here: nothing ticks the controller)
+            for n, hex_, bri in zip(g.cfg.lights, ("#1ee0a0", "#6a5cf0", "#a040d8"), (190, 150, 170)):
+                report(g, n, "ON", bri, hex_=hex_)
+            g.set_runtime(mode="manual", manual_since=since, manual_source="pattern",
+                          pattern="aurora", pattern_started_at=since)
     if scenario == "paused":
         for u in registry.units:
             u.suspend_until(now + timedelta(hours=24))
