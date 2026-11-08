@@ -373,18 +373,23 @@
   .off-timer .preset-row { flex: none; }
   /* Sized to their labels, not stretched: the row must stay on one line. */
   .off-timer .btn { flex: none; white-space: nowrap; padding: 0.5rem 0.6rem; font-size: 0.85rem; }
+  .off-timer .btn.on { color: var(--text); border-color: var(--faint); background: #222a35; }
 
   /* -- wake plan ("on at 4:00, off at 8:00" on the AC's own timers) ------ */
   .wake { margin: 0 0 0.9rem; display: grid; gap: 0.5rem; }
   .wake .off-timer { margin: 0; }
-  .wake-edit { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.6rem; align-items: end; }
+  .wake-edit { display: grid; gap: 0.6rem; }
   .wake-edit[hidden] { display: none; }
   .wake-edit .btn { padding: 0.5rem 0.9rem; font-size: 0.85rem; }
+  /* "Turn on, then off in" a custom duration (the presets cover 30 min, 1 h) */
+  .off-custom { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.6rem; align-items: end; margin: -0.4rem 0 0.9rem; }
+  .off-custom[hidden] { display: none; }
+  .off-custom .btn { padding: 0.5rem 0.9rem; font-size: 0.85rem; }
   .wake-note { margin: 0; font-size: 0.78rem; color: var(--muted); }
   .wake-note:empty { display: none; }
 
   .offline-lock .modes, .offline-lock .target-row, .offline-lock .seg,
-  .offline-lock .off-timer, .offline-lock .wake { opacity: 0.35; pointer-events: none; }
+  .offline-lock .off-timer, .offline-lock .off-custom, .offline-lock .wake { opacity: 0.35; pointer-events: none; }
   .offline-lock .hero-temp, .offline-lock .action-line { opacity: 0.55; }
 
   #toast {
@@ -662,9 +667,14 @@
       <div class="preset-row" data-field="off-timer-presets">
         <button class="btn quiet" data-off-min="30">30 min</button>
         <button class="btn quiet" data-off-min="60">1 h</button>
-        <button class="btn quiet" data-off-min="120">2 h</button>
+        <button class="btn quiet" data-action="off-custom-toggle" aria-expanded="false">Custom</button>
       </div>
       <button class="btn quiet" data-action="cancel-off-timer" hidden>Cancel</button>
+    </div>
+    <div class="off-custom" data-field="off-custom" hidden>
+      <label class="field">Hours<input type="number" data-field="off-custom-h" min="0" max="24" step="1" value="2" inputmode="numeric"></label>
+      <label class="field">Minutes<input type="number" data-field="off-custom-m" min="0" max="50" step="10" value="0" inputmode="numeric"></label>
+      <button class="btn" data-action="off-custom-set">Set</button>
     </div>
     <div class="wake" data-field="wake">
       <div class="off-timer">
@@ -672,8 +682,15 @@
         <button class="btn quiet" data-action="cancel-wake" hidden>Cancel</button>
       </div>
       <div class="wake-edit" data-field="wake-edit">
-        <label class="field">On at<input type="time" data-field="wake-on"></label>
-        <label class="field">Off at<input type="time" data-field="wake-off"></label>
+        <div class="grid-2">
+          <label class="field">On at<input type="time" data-field="wake-on"></label>
+          <label class="field">Off at<input type="time" data-field="wake-off"></label>
+        </div>
+        <div class="grid-3">
+          <label class="field">Mode<select data-field="wake-mode"><option value="cool">Cool</option><option value="heat">Heat</option></select></label>
+          <label class="field">Target °F<input type="number" data-field="wake-setpoint" min="61" max="86" step="1" inputmode="numeric"></label>
+          <label class="field">Fan<select data-field="wake-fan"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+        </div>
         <button class="btn" data-action="arm-wake">Arm</button>
       </div>
       <p class="wake-note" data-field="wake-note"></p>
@@ -973,6 +990,24 @@ function buildCard(unit) {
       post(`/api/units/${uid}/off_timer`, { minutes: Number(btn.dataset.offMin) });
     });
   });
+  /* Custom duration: the third preset opens an hours/minutes row. */
+  root.querySelector('[data-action="off-custom-toggle"]').addEventListener("click", (ev) => {
+    const e = cards.get(uid);
+    e.offCustomOpen = !e.offCustomOpen;
+    $(root, "off-custom").hidden = !e.offCustomOpen;
+    ev.currentTarget.setAttribute("aria-expanded", String(e.offCustomOpen));
+    ev.currentTarget.classList.toggle("on", e.offCustomOpen);
+  });
+  root.querySelector('[data-action="off-custom-set"]').addEventListener("click", () => {
+    const h = Number($(root, "off-custom-h").value || 0);
+    const m = Number($(root, "off-custom-m").value || 0);
+    const minutes = Math.round(h * 60 + m);
+    if (!Number.isFinite(minutes) || minutes < 10 || minutes > 1440) {
+      toast("Pick between 10 minutes and 24 hours."); return;
+    }
+    cards.get(uid).offCustomOpen = false;
+    post(`/api/units/${uid}/off_timer`, { minutes });
+  });
   root.querySelector('[data-action="cancel-off-timer"]').addEventListener("click", () => {
     api(`/api/units/${uid}/off_timer`, { method: "DELETE" }).then((r) => { if (r) refresh(); });
   });
@@ -981,14 +1016,21 @@ function buildCard(unit) {
   root.querySelector('[data-action="arm-wake"]').addEventListener("click", () => {
     const on = $(root, "wake-on").value, off = $(root, "wake-off").value;
     if (!on || !off) { toast("Pick both an on time and an off time."); return; }
+    const sp = Number($(root, "wake-setpoint").value);
+    if (!$(root, "wake-setpoint").value || Number.isNaN(sp) || sp < MIN_F || sp > MAX_F) {
+      toast(`Target must be ${MIN_F}–${MAX_F} °F.`); return;
+    }
     /* The row's armed label is the confirmation (the toast is for errors). */
-    post(`/api/units/${uid}/wake_plan`, { on_time: on, off_time: off });
+    post(`/api/units/${uid}/wake_plan`, {
+      on_time: on, off_time: off, mode: $(root, "wake-mode").value,
+      target_c: fToC(sp), fan: $(root, "wake-fan").value,
+    });
   });
   root.querySelector('[data-action="cancel-wake"]').addEventListener("click", () => {
     api(`/api/units/${uid}/wake_plan`, { method: "DELETE" }).then((r) => { if (r) refresh(); });
   });
   /* Typing a time is a draft: refreshes must not overwrite it. */
-  ["wake-on", "wake-off"].forEach((f) => $(root, f).addEventListener("input", () => {
+  ["wake-on", "wake-off", "wake-mode", "wake-setpoint", "wake-fan"].forEach((f) => $(root, f).addEventListener("input", () => {
     cards.get(uid).wakeDirty = true;
   }));
 
@@ -1147,6 +1189,12 @@ function updateCard(entry, unit, nowIso) {
   offLabel.classList.toggle("armed", armed !== null);
   $(root, "off-timer-presets").hidden = armed !== null;
   offCancel.hidden = armed === null;
+  if (armed) entry.offCustomOpen = false;
+  $(root, "off-custom").hidden = !entry.offCustomOpen;
+  const customBtn = root.querySelector('[data-action="off-custom-toggle"]');
+  customBtn.classList.toggle("on", !!entry.offCustomOpen);
+  customBtn.setAttribute("aria-expanded", String(!!entry.offCustomOpen));
+  root.querySelector('[data-action="off-custom-set"]').textContent = displayMode === "off" ? "Turn on" : "Set";
 
   /* wake plan: the editor while nothing is armed; once the AC has started
      itself the plan reads as the ordinary "Off at …" row above. */
@@ -1158,16 +1206,18 @@ function updateCard(entry, unit, nowIso) {
   wakeLabel.classList.toggle("armed", !!plan);
   root.querySelector('[data-action="cancel-wake"]').hidden = !plan;
   $(root, "wake-edit").hidden = !!plan;
+  const ws = unit.wake_plan_settings;
   if (!entry.wakeDirty) {
-    $(root, "wake-on").value = unit.wake_plan_times.on_time;
-    $(root, "wake-off").value = unit.wake_plan_times.off_time;
+    $(root, "wake-on").value = ws.on_time;
+    $(root, "wake-off").value = ws.off_time;
+    $(root, "wake-mode").value = ws.mode;
+    $(root, "wake-setpoint").value = Math.round(cToF(ws.setpoint_c));
+    $(root, "wake-fan").value = ws.fan;
   }
-  if (!plan) entry.wakeDirty = false;
-  const ws = unit.schedule;
-  const startsIn = `Starts in ${ws.mode} at ${Math.round(cToF(ws.setpoint_c))}°, fan ${ws.fan}`;
+  if (plan) entry.wakeDirty = false;
   $(root, "wake-note").textContent = plan
-    ? `${startsIn}. Nothing is sent overnight; Cancel sends one frame.`
-    : `${startsIn} (the schedule's settings). One frame now${displayMode === "off" ? "" : ", which turns the AC off"}; nothing at night.`;
+    ? `Starts in ${ws.mode} at ${Math.round(cToF(ws.setpoint_c))}°, fan ${ws.fan}. Nothing is sent overnight; Cancel sends one frame.`
+    : `One frame now${displayMode === "off" ? "" : ", which turns the AC off"}; nothing at night.`;
 
   /* drawers */
   const s = unit.schedule;

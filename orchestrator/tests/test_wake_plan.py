@@ -246,7 +246,35 @@ def test_arm_sends_one_off_frame_with_both_timers(web, registry, clock):
         "mode": "off", "target_c": 22.0, "fan": "auto", "wake_mode": "cool",
         "on_timer_min": 330, "off_timer_min": 570,
     })]
-    assert registry.get(UNIT_ID).wake_plan_times() == ("05:00", "09:00")
+    assert registry.get(UNIT_ID).wake_plan_settings() == {
+        "on_time": "05:00", "off_time": "09:00", "mode": "cool", "setpoint_c": 22.0, "fan": "auto",
+    }
+
+
+def test_arm_with_its_own_start_settings(web, registry):
+    client, verifier = web
+    registry.get(UNIT_ID).state = {"mode": "off"}
+    resp = client.post(f"/api/units/{UNIT_ID}/wake_plan", json={
+        "on_time": "05:00", "off_time": "09:00", "mode": "heat", "target_c": 25, "fan": "low",
+    })
+    assert resp.status_code == 200
+    frame = verifier.sent[0][1]
+    assert (frame["wake_mode"], frame["target_c"], frame["fan"]) == ("heat", 25.0, "low")
+    # The schedule is left alone; the row remembers what was armed.
+    sched = registry.get(UNIT_ID).effective_schedule()
+    assert (sched.mode, sched.setpoint_c, sched.fan) == ("cool", 22.0, "auto")
+    s = registry.get(UNIT_ID).wake_plan_settings()
+    assert (s["mode"], s["setpoint_c"], s["fan"]) == ("heat", 25.0, "low")
+
+
+def test_settings_left_out_keep_the_last_armed(web, registry):
+    client, verifier = web
+    client.post(f"/api/units/{UNIT_ID}/wake_plan", json={
+        "on_time": "05:00", "off_time": "09:00", "mode": "heat", "target_c": 25, "fan": "low",
+    })
+    client.post(f"/api/units/{UNIT_ID}/wake_plan", json={"on_time": "05:00", "off_time": "09:00"})
+    frame = verifier.sent[1][1]
+    assert (frame["wake_mode"], frame["target_c"], frame["fan"]) == ("heat", 25.0, "low")
 
 
 def test_arm_while_running_reports_turning_off(web, registry):
@@ -261,7 +289,8 @@ def test_arm_while_running_reports_turning_off(web, registry):
 def test_arm_normalizes_and_remembers_times(web, registry):
     client, _ = web
     client.post(f"/api/units/{UNIT_ID}/wake_plan", json={"on_time": "4:5", "off_time": "8:00"})
-    assert registry.get(UNIT_ID).wake_plan_times() == ("05:05", "09:00")
+    s = registry.get(UNIT_ID).wake_plan_settings()
+    assert (s["on_time"], s["off_time"]) == ("05:05", "09:00")
 
 
 @pytest.mark.parametrize("body", [
@@ -269,6 +298,11 @@ def test_arm_normalizes_and_remembers_times(web, registry):
     {"on_time": "25:00", "off_time": "09:00"},
     {"on_time": "05:00", "off_time": "05:00"},
     {"on_time": 4, "off_time": "09:00"},
+    {"on_time": "05:00", "off_time": "09:00", "mode": "dry"},
+    {"on_time": "05:00", "off_time": "09:00", "fan": "turbo"},
+    {"on_time": "05:00", "off_time": "09:00", "target_c": 40},
+    {"on_time": "05:00", "off_time": "09:00", "target_c": "22"},
+    {"on_time": "05:00", "off_time": "09:00", "target_c": True},
     [],
 ])
 def test_arm_rejects_bad_bodies(web, body):
@@ -299,7 +333,9 @@ def test_unit_json_before_and_after_the_start(registry, clock):
     assert after["wake_plan"] is None
     assert after["off_timer_at"] == off_at.isoformat()
 
-    assert after["wake_plan_times"] == {"on_time": "05:00", "off_time": "09:00"}
+    assert after["wake_plan_settings"] == {
+        "on_time": "05:00", "off_time": "09:00", "mode": "cool", "setpoint_c": 22.0, "fan": "auto",
+    }
 
 
 def test_cancel_before_start_sends_one_off(web, registry, clock):

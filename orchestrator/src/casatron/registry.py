@@ -143,15 +143,24 @@ class Unit:
     def clear_wake_plan(self) -> None:
         self._store.clear_wake_plan(self.id)
 
-    def wake_plan_times(self) -> tuple[str, str]:
-        """The on/off wall times last armed ("HH:MM"), to prefill the row."""
+    def wake_plan_settings(self) -> dict:
+        """What the wake plan row last armed, to prefill it: the on/off wall
+        times ("HH:MM") and the mode, setpoint and fan the AC starts in. The
+        start settings fall back to the schedule's until a plan is armed."""
         o = self._store.get_overrides(self.id)
-        return (o.get("wake_plan.on_time", DEFAULT_ON_TIME),
-                o.get("wake_plan.off_time", DEFAULT_OFF_TIME))
+        s = self.effective_schedule()
+        return {
+            "on_time": o.get("wake_plan.on_time", DEFAULT_ON_TIME),
+            "off_time": o.get("wake_plan.off_time", DEFAULT_OFF_TIME),
+            "mode": o.get("wake_plan.mode", s.mode),
+            "setpoint_c": float(o.get("wake_plan.setpoint_c", s.setpoint_c)),
+            "fan": o.get("wake_plan.fan", s.fan),
+        }
 
-    def set_wake_plan_times(self, on_time: str, off_time: str) -> None:
+    def set_wake_plan_settings(self, settings: dict) -> None:
+        """Remember an armed plan's settings (keys as wake_plan_settings)."""
         self._store.set_overrides(
-            self.id, {"wake_plan.on_time": on_time, "wake_plan.off_time": off_time}
+            self.id, {f"wake_plan.{k}": v for k, v in settings.items()}
         )
 
     def persist_last_mode(self, mode: str) -> None:
