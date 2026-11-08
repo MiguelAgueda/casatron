@@ -88,13 +88,49 @@ void SamsungAQVClimate::dump_config() {
   ESP_LOGCONFIG(TAG, "  Protocol: Samsung AQV (in-tree encoder, samsung_aqv_frame.h)");
 }
 
+/* The climate mode the AC will be in after starting in `m`. */
+static climate::ClimateMode climate_mode_of(samsung_aqv_mode_t m) {
+  switch (m) {
+    case SAMSUNG_AQV_MODE_HEAT:
+      return climate::CLIMATE_MODE_HEAT;
+    case SAMSUNG_AQV_MODE_DRY:
+      return climate::CLIMATE_MODE_DRY;
+    case SAMSUNG_AQV_MODE_FAN:
+      return climate::CLIMATE_MODE_FAN_ONLY;
+    case SAMSUNG_AQV_MODE_AUTO:
+      return climate::CLIMATE_MODE_HEAT_COOL;
+    default:
+      return climate::CLIMATE_MODE_COOL;
+  }
+}
+
+static uint16_t timer_floor(uint16_t minutes) {
+  if (minutes > SAMSUNG_AQV_MAX_TIMER_MIN) minutes = SAMSUNG_AQV_MAX_TIMER_MIN;
+  return (uint16_t) ((minutes / 10) * 10);  // the AC floors to 10-minute steps
+}
+
+void SamsungAQVClimate::arm_off_mirror_(uint16_t minutes) {
+  this->off_timer_active_ = true;
+  ESP_LOGI(TAG, "off timer armed for %u min: dead-man's switch suppressed until it elapses", (unsigned) minutes);
+  this->set_timeout("off_timer", (uint32_t) minutes * 60000UL, [this]() {
+    ESP_LOGI(TAG, "off timer elapsed: marking climate OFF (no IR sent)");
+    this->off_timer_active_ = false;
+    this->mode = climate::CLIMATE_MODE_OFF;
+    this->publish_state();
+  });
+}
+
 void SamsungAQVClimate::transmit_state() {
   samsung_aqv_state_t st{};
   st.power = this->mode != climate::CLIMATE_MODE_OFF;
   samsung_aqv_mode_t requested;
   if (st.power && mode_code(this->mode, &requested)) {
     this->last_active_mode_ = requested;
+  } else if (!st.power && this->wake_mode_pending_ && mode_code(this->wake_mode_, &requested)) {
+    // An OFF frame's mode byte is the mode the AC starts in on its on timer.
+    this->last_active_mode_ = requested;
   }
+  this->wake_mode_pending_ = false;
   st.mode = this->last_active_mode_;
 
   float target = this->target_temperature;
@@ -132,24 +168,33 @@ void SamsungAQVClimate::transmit_state() {
   this->send_frame_(frame, len);
   this->publish_ir_("tx", frame, len, nullptr);
 
-  // Mirror the AC's own countdown locally so the climate entity (and every
+  // Mirror the AC's own countdowns locally so the climate entity (and every
   // state topic, the orchestrator's last-mode record, and the dead-man's
-  // switch) flips to OFF when the AC shuts itself down. IR is one-way; this
-  // is the only way the rest of the system learns the unit went off.
+  // switch) follows the AC when it starts or stops itself. IR is one-way;
+  // this is the only way the rest of the system learns what the unit did.
+  // Every frame is either extended (it replaces the AC's timers) or a short
+  // power-on (the unit is running, so no on timer is left to fire), so any
+  // frame ends a pending on-timer mirror before a new one is armed.
+  this->cancel_timeout("on_timer");
+  this->on_timer_active_ = false;
   if (extended && this->off_timer_pending_) {
     this->cancel_timeout("off_timer");
     this->off_timer_active_ = false;
-    uint16_t armed = this->off_timer_min_;
-    if (armed > SAMSUNG_AQV_MAX_TIMER_MIN) armed = SAMSUNG_AQV_MAX_TIMER_MIN;
-    armed = (uint16_t) ((armed / 10) * 10);  // the AC floors to 10-minute steps
-    if (armed > 0 && st.power) {
-      this->off_timer_active_ = true;
-      ESP_LOGI(TAG, "off timer armed for %u min: dead-man's switch suppressed until it elapses", (unsigned) armed);
-      this->set_timeout("off_timer", (uint32_t) armed * 60000UL, [this]() {
-        ESP_LOGI(TAG, "off timer elapsed: marking climate OFF (no IR sent)");
-        this->off_timer_active_ = false;
-        this->mode = climate::CLIMATE_MODE_OFF;
+    uint16_t off = timer_floor(this->off_timer_min_);
+    uint16_t on = timer_floor(this->on_timer_min_);
+    if (st.power && off > 0) {
+      this->arm_off_mirror_(off);
+    } else if (!st.power && on > 0) {
+      climate::ClimateMode start = climate_mode_of(st.mode);
+      uint16_t off_after = off > on ? (uint16_t) (off - on) : 0;
+      this->on_timer_active_ = true;
+      ESP_LOGI(TAG, "on timer armed for %u min, then off %u min later", (unsigned) on, (unsigned) off_after);
+      this->set_timeout("on_timer", (uint32_t) on * 60000UL, [this, start, off_after]() {
+        ESP_LOGI(TAG, "on timer elapsed: marking climate on (no IR sent)");
+        this->on_timer_active_ = false;
+        this->mode = start;
         this->publish_state();
+        if (off_after > 0) this->arm_off_mirror_(off_after);
       });
     }
   } else if (!st.power) {

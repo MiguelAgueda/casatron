@@ -14,6 +14,10 @@ transmitted at off_time: an OFF frame to an already-off Samsung unit still
 beeps, which can wake whoever is asleep in the room. There is no
 30s resend any more for the same reason.
 
+While a wake plan is armed (see casatron.wake) the scheduler sends nothing to
+that unit: no on-job, no follow-up timer, no startup missed-off. The AC is
+running its own timers precisely so that nothing is transmitted overnight.
+
 On startup, a missed "off" is back-fired (one OFF frame) if the service was
 down when it should have fired and the unit's last known mode was not off; a
 missed "on" is never back-fired (spec: don't blast the AC on just because the
@@ -77,6 +81,12 @@ def evaluate_on(unit: Unit, now: datetime) -> Decision:
     sched = unit.effective_schedule()
     if not sched.enabled:
         return Decision("skipped", "schedule disabled")
+
+    plan = unit.wake_plan(now)
+    if plan is not None:
+        # The AC is running its own on/off timers so that nothing is sent
+        # overnight; an ON frame now would chime and replace them.
+        return Decision("skipped", f"wake plan armed until {plan.off_at.isoformat()}")
 
     gate = sched.temp_gate
     if gate.enabled:
@@ -279,6 +289,15 @@ class Scheduler(threading.Thread):
                 "startup unit=%s -> SKIPPED (last mode was %s)", unit.id, last_mode
             )
             return
+        plan = unit.wake_plan(now)
+        if plan is not None:
+            # Running (or about to run) on its own wake-plan timers; an OFF
+            # here would chime, most likely while the owner is asleep.
+            logger.info(
+                "startup unit=%s -> SKIPPED (wake plan armed until %s)",
+                unit.id, plan.off_at.isoformat(),
+            )
+            return
         armed = unit.off_timer(now)
         if armed is not None:
             # The AC is already counting down on a manual timer; an OFF frame
@@ -309,6 +328,13 @@ class Scheduler(threading.Thread):
         """
         sched = unit.effective_schedule()
         if minutes is None:
+            plan = unit.wake_plan(now)
+            if plan is not None:
+                logger.info(
+                    "off-timer unit=%s -> SKIPPED (wake plan armed until %s)",
+                    unit.id, plan.off_at.isoformat(),
+                )
+                return
             minutes = off_timer_minutes(sched, now, self.tz)
         logger.info(
             "off-timer unit=%s -> ARMED %d min (unit will shut itself down at %s)",

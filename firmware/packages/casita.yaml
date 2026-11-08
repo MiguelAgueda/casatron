@@ -98,6 +98,16 @@ mqtt:
                 if (m > 24 * 60) m = 24 * 60;
                 id(ac_unit).set_on_timer_minutes((uint16_t) m);
               }
+              // The mode an OFF frame carries: what the AC starts in when an
+              // on timer on the same frame fires ("wake plan").
+              if (root["wake_mode"].is<const char*>()) {
+                std::string w = root["wake_mode"].as<const char*>();
+                if (w == "cool") id(ac_unit).set_wake_mode(CLIMATE_MODE_COOL);
+                else if (w == "heat") id(ac_unit).set_wake_mode(CLIMATE_MODE_HEAT);
+                else if (w == "fan_only") id(ac_unit).set_wake_mode(CLIMATE_MODE_FAN_ONLY);
+                else if (w == "dry") id(ac_unit).set_wake_mode(CLIMATE_MODE_DRY);
+                else if (w == "auto") id(ac_unit).set_wake_mode(CLIMATE_MODE_HEAT_COOL);
+              }
               call.perform();
               return true;
             });

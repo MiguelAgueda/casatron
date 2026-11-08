@@ -374,8 +374,17 @@
   /* Sized to their labels, not stretched: the row must stay on one line. */
   .off-timer .btn { flex: none; white-space: nowrap; padding: 0.5rem 0.6rem; font-size: 0.85rem; }
 
+  /* -- wake plan ("on at 4:00, off at 8:00" on the AC's own timers) ------ */
+  .wake { margin: 0 0 0.9rem; display: grid; gap: 0.5rem; }
+  .wake .off-timer { margin: 0; }
+  .wake-edit { display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.6rem; align-items: end; }
+  .wake-edit[hidden] { display: none; }
+  .wake-edit .btn { padding: 0.5rem 0.9rem; font-size: 0.85rem; }
+  .wake-note { margin: 0; font-size: 0.78rem; color: var(--muted); }
+  .wake-note:empty { display: none; }
+
   .offline-lock .modes, .offline-lock .target-row, .offline-lock .seg,
-  .offline-lock .off-timer { opacity: 0.35; pointer-events: none; }
+  .offline-lock .off-timer, .offline-lock .wake { opacity: 0.35; pointer-events: none; }
   .offline-lock .hero-temp, .offline-lock .action-line { opacity: 0.55; }
 
   #toast {
@@ -641,7 +650,7 @@
     <div class="preset-row"><button class="btn" data-action="pause-cancel">Cancel</button><button class="btn primary" data-action="pause">Pause</button></div>
   </details>
 
-  <button class="peek" data-action="more-toggle" data-field="more-btn" aria-label="Show more: Fan, swing, off timer, schedule"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Fan, swing, off timer, schedule</span></button>
+  <button class="peek" data-action="more-toggle" data-field="more-btn" aria-label="Show more: Fan, swing, timers, schedule"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Fan, swing, timers, schedule</span></button>
 
   <details class="more" data-field="more-d"><summary></summary>
     <div class="kv"><span>Fan</span><div class="seg" data-field="fan">
@@ -656,6 +665,18 @@
         <button class="btn quiet" data-off-min="120">2 h</button>
       </div>
       <button class="btn quiet" data-action="cancel-off-timer" hidden>Cancel</button>
+    </div>
+    <div class="wake" data-field="wake">
+      <div class="off-timer">
+        <span class="off-timer-label" data-field="wake-label">Wake plan</span>
+        <button class="btn quiet" data-action="cancel-wake" hidden>Cancel</button>
+      </div>
+      <div class="wake-edit" data-field="wake-edit">
+        <label class="field">On at<input type="time" data-field="wake-on"></label>
+        <label class="field">Off at<input type="time" data-field="wake-off"></label>
+        <button class="btn" data-action="arm-wake">Arm</button>
+      </div>
+      <p class="wake-note" data-field="wake-note"></p>
     </div>
     <details class="panel" data-field="sched-d">
       <summary><span class="nav-closed"><b>Schedule</b><small data-field="sched-summary"></small><em>›</em></span><span class="nav-open">‹ Back</span></summary>
@@ -885,7 +906,7 @@ function toLocalInput(d) {
 /* Fields the node acts on but never reports back on a state topic; mirrors
    verify.UNVERIFIABLE_FIELDS. Without this they stay "pending" forever, so
    the halo pulses and the action line sticks on "sending…" all night. */
-const UNVERIFIABLE_FIELDS = new Set(["off_timer_min", "on_timer_min"]);
+const UNVERIFIABLE_FIELDS = new Set(["off_timer_min", "on_timer_min", "wake_mode"]);
 
 /* Which commanded fields the node has not echoed yet — the same comparison
    the server's verifier makes, and only meaningful while the verifier is
@@ -955,6 +976,21 @@ function buildCard(unit) {
   root.querySelector('[data-action="cancel-off-timer"]').addEventListener("click", () => {
     api(`/api/units/${uid}/off_timer`, { method: "DELETE" }).then((r) => { if (r) refresh(); });
   });
+
+  /* wake plan: one frame now, the AC's own on+off timers do the rest */
+  root.querySelector('[data-action="arm-wake"]').addEventListener("click", () => {
+    const on = $(root, "wake-on").value, off = $(root, "wake-off").value;
+    if (!on || !off) { toast("Pick both an on time and an off time."); return; }
+    /* The row's armed label is the confirmation (the toast is for errors). */
+    post(`/api/units/${uid}/wake_plan`, { on_time: on, off_time: off });
+  });
+  root.querySelector('[data-action="cancel-wake"]').addEventListener("click", () => {
+    api(`/api/units/${uid}/wake_plan`, { method: "DELETE" }).then((r) => { if (r) refresh(); });
+  });
+  /* Typing a time is a draft: refreshes must not overwrite it. */
+  ["wake-on", "wake-off"].forEach((f) => $(root, f).addEventListener("input", () => {
+    cards.get(uid).wakeDirty = true;
+  }));
 
   root.querySelector('[data-action="save-schedule"]').addEventListener("click", () => {
     const sp = Number($(root, "sched-setpoint").value);
@@ -1063,6 +1099,7 @@ function updateCard(entry, unit, nowIso) {
   if ((displayMode === "cool" || displayMode === "heat" || displayMode === "auto") && tgtF !== null) {
     action += ` to ${entry.targetF ?? tgtF}°`;
   }
+  if (unit.wake_plan && displayMode === "off") action += ` · on at ${clockOf(unit.wake_plan.on_at)}`;
   $(root, "action").textContent = inFlight ? `${action} — sending…` : action;
   $(root, "unconfirmed-badge").hidden = !unit.unconfirmed;
 
@@ -1110,6 +1147,27 @@ function updateCard(entry, unit, nowIso) {
   offLabel.classList.toggle("armed", armed !== null);
   $(root, "off-timer-presets").hidden = armed !== null;
   offCancel.hidden = armed === null;
+
+  /* wake plan: the editor while nothing is armed; once the AC has started
+     itself the plan reads as the ordinary "Off at …" row above. */
+  const plan = unit.wake_plan;
+  const wakeLabel = $(root, "wake-label");
+  wakeLabel.textContent = plan
+    ? `On at ${clockOf(plan.on_at)} · off at ${clockOf(plan.off_at)}`
+    : "Wake plan";
+  wakeLabel.classList.toggle("armed", !!plan);
+  root.querySelector('[data-action="cancel-wake"]').hidden = !plan;
+  $(root, "wake-edit").hidden = !!plan;
+  if (!entry.wakeDirty) {
+    $(root, "wake-on").value = unit.wake_plan_times.on_time;
+    $(root, "wake-off").value = unit.wake_plan_times.off_time;
+  }
+  if (!plan) entry.wakeDirty = false;
+  const ws = unit.schedule;
+  const startsIn = `Starts in ${ws.mode} at ${Math.round(cToF(ws.setpoint_c))}°, fan ${ws.fan}`;
+  $(root, "wake-note").textContent = plan
+    ? `${startsIn}. Nothing is sent overnight; Cancel sends one frame.`
+    : `${startsIn} (the schedule's settings). One frame now${displayMode === "off" ? "" : ", which turns the AC off"}; nothing at night.`;
 
   /* drawers */
   const s = unit.schedule;
@@ -2215,6 +2273,8 @@ function unitSummary(u) {
     const tgt = u.state.target_c != null && (mode === "cool" || mode === "heat")
       ? ` to ${Math.round(cToF(u.state.target_c))}°` : "";
     parts.push((MODE_VERB[mode] || mode).toLowerCase() + tgt);
+  } else if (u.wake_plan) {
+    parts.push(`off until ${clockOf(u.wake_plan.on_at)}`);   /* the AC starts itself */
   } else if (u.schedule.enabled && !u.suspend_until) {
     parts.push(`off until ${fmt12(u.schedule.on_time)}`);
   } else {

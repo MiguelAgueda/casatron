@@ -289,6 +289,12 @@ def bind_units(client: MqttClient, registry: Registry, verifier, clock, ir_check
                             # AC's own off timer elapses -- the only positive
                             # evidence the unit actually stopped.
                             unit.clear_off_timer()
+                            # Same for a wake plan, but only once the AC has
+                            # started on it: before then "off" is just the
+                            # echo of the frame that armed it.
+                            plan = unit.wake_plan(clock.now())
+                            if plan is not None and plan.started(clock.now()):
+                                unit.clear_wake_plan()
                 # Always feed the verifier the raw string, parseable or not.
                 verifier.on_state(unit.id, field, payload)
 

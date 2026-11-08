@@ -45,6 +45,12 @@ Home Assistant — no discovery, no dashboards, no continuous control loops.
    while off); the armed instant is persisted, so the card reads "Off at …"
    whichever path armed it, and a restart mid-timer neither re-transmits it
    nor fires the missed-off rule.
+   The **wake plan** (e.g. "on at 05:30, off at 08:00") uses the AC's on timer and
+   off timer together: one OFF frame at bedtime, sent when you tap Arm,
+   carries both durations and the mode to start in, and the unit starts and
+   stops itself with nothing transmitted overnight. While a plan is armed the
+   scheduler sends nothing to that unit (no on-job, no follow-up, no startup
+   missed-off). Design: `docs/superpowers/specs/2026-11-08-wake-plan-design.md`.
    The lights' glide (see Lights) is the one deliberate exception: it
    republishes every two minutes during the evening, because a fade needs a
    target that moves.
@@ -192,6 +198,11 @@ timer frame is silently rejected), and it floors the value to 10 minutes. The
 field is one-shot and has no state topic; the verifier publishes it but never
 waits on it. The node mirrors the countdown locally and flips its climate
 entity to `off` when it elapses, so the state topics agree with the AC.
+`"on_timer_min": N` and `"wake_mode": "cool"` ride on an OFF frame (sent only
+by `POST /api/units/{id}/wake_plan`): the AC starts itself in that mode N
+minutes from now, and `off_timer_min`, also counted from now, stops it. The
+node mirrors both countdowns, so its climate entity reads the mode at the
+start and `off` at the end.
 
 **IR self-check.** The verifier's confirmation only proves the node
 transmitted; IR is one-way and the AC never answers. Since 2026-09-07 the node
