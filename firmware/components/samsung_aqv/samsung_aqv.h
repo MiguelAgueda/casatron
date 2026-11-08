@@ -19,6 +19,8 @@ namespace esphome::samsung_aqv {
  *    change what the next frame looks like.
  *  - set_off_timer_minutes() arms a one-shot off timer that rides on the
  *    next transmitted frame. 0 explicitly clears any timer the AC holds.
+ *  - set_on_timer_minutes() + set_wake_mode() on an OFF frame arm the AC's
+ *    on timer, so it starts itself later with no IR (the "wake plan").
  */
 class SamsungAQVClimate : public climate_ir::ClimateIR {
  public:
@@ -38,16 +40,27 @@ class SamsungAQVClimate : public climate_ir::ClimateIR {
     this->off_timer_min_ = minutes;
     this->off_timer_pending_ = true;
   }
-  /* Same, for the AC's on timer (turn on N minutes from now). */
+  /* Same, for the AC's on timer (turn on N minutes from now). Only an OFF
+   * frame can carry it: the AC holds an on timer only while it is off. Sent
+   * together with an off timer, both count from now (a "wake plan"). */
   void set_on_timer_minutes(uint16_t minutes) {
     this->on_timer_min_ = minutes;
     this->off_timer_pending_ = true;  // shares the "send extended, one-shot" flag
+  }
+  /* The mode an OFF frame carries, i.e. the mode the AC starts in when its
+   * on timer fires. One-shot like the timers; ignored on a power-on frame,
+   * whose own mode is the one that counts. */
+  void set_wake_mode(climate::ClimateMode mode) {
+    this->wake_mode_ = mode;
+    this->wake_mode_pending_ = true;
   }
 
   /* True while the AC is counting down an off timer that this node armed.
    * The AC will shut itself down when it elapses, so the dead-man's switch
    * must not transmit a redundant OFF (and chime) in the meantime. */
   bool off_timer_active() const { return this->off_timer_active_; }
+  /* True while the AC is waiting on an on timer this node armed. */
+  bool on_timer_active() const { return this->on_timer_active_; }
 
   /* IR self-check, receiver side. Every burst the node's receiver captures
    * (its own LED reflected off the AC, or the OEM remote) is decoded and
@@ -61,10 +74,15 @@ class SamsungAQVClimate : public climate_ir::ClimateIR {
   void send_frame_(const uint8_t *frame, size_t len);
   /* Publish {"bytes":..,"len":..[,extra]} on <device>/ir/<kind>. No-op without MQTT. */
   void publish_ir_(const char *kind, const uint8_t *frame, size_t len, const char *extra);
+  /* Mirror an off timer the AC is now counting down: flip to OFF when it ends. */
+  void arm_off_mirror_(uint16_t minutes);
 
   samsung_aqv_mode_t last_active_mode_{SAMSUNG_AQV_MODE_COOL};
   bool off_timer_pending_{false};
   bool off_timer_active_{false};
+  bool on_timer_active_{false};
+  bool wake_mode_pending_{false};
+  climate::ClimateMode wake_mode_{climate::CLIMATE_MODE_COOL};
   uint16_t off_timer_min_{0};
   uint16_t on_timer_min_{0};
 };

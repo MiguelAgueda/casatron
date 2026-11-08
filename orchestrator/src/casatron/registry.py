@@ -22,6 +22,7 @@ from casatron.config import (
     validate_setpoint,
 )
 from casatron.store import Store
+from casatron.wake import DEFAULT_OFF_TIME, DEFAULT_ON_TIME, WakePlan
 
 _TIME_KEYS = {"schedule.on_time", "schedule.off_time"}
 SCHEDULE_KEYS = {
@@ -128,6 +129,30 @@ class Unit:
 
     def clear_off_timer(self) -> None:
         self._store.clear_off_timer(self.id)
+
+    def wake_plan(self, now: datetime) -> WakePlan | None:
+        """The armed on+off timer pair, until its off time passes."""
+        row = self._store.get_wake_plan(self.id)
+        if row is None or row[1] <= now:
+            return None
+        return WakePlan(on_at=row[0], off_at=row[1])
+
+    def set_wake_plan(self, on_at: datetime, off_at: datetime) -> None:
+        self._store.set_wake_plan(self.id, on_at, off_at)
+
+    def clear_wake_plan(self) -> None:
+        self._store.clear_wake_plan(self.id)
+
+    def wake_plan_times(self) -> tuple[str, str]:
+        """The on/off wall times last armed ("HH:MM"), to prefill the row."""
+        o = self._store.get_overrides(self.id)
+        return (o.get("wake_plan.on_time", DEFAULT_ON_TIME),
+                o.get("wake_plan.off_time", DEFAULT_OFF_TIME))
+
+    def set_wake_plan_times(self, on_time: str, off_time: str) -> None:
+        self._store.set_overrides(
+            self.id, {"wake_plan.on_time": on_time, "wake_plan.off_time": off_time}
+        )
 
     def persist_last_mode(self, mode: str) -> None:
         self._store.set_last_mode(self.id, mode)

@@ -12,6 +12,9 @@ production, stub objects in tests):
 - scheduler.reset_unit(unit_id: str) -> None
 - scheduler.arm_off_timer(unit_id: str, minutes: int, delay_s: float) -> None
 
+A wake plan (POST /api/units/{id}/wake_plan) needs no scheduler call: it is
+one frame, and the scheduler reads the plan from the store to stand aside.
+
 This module must not import casatron.verify or casatron.scheduler.
 """
 from __future__ import annotations
@@ -42,7 +45,9 @@ from casatron.config import (
     VALID_COMMAND_MODES,
     VALID_FAN_MODES,
     VALID_SWING_MODES,
+    parse_hhmm,
 )
+from casatron.wake import plan_minutes
 from casatron.evening import evening_for, target_at
 from casatron.ladder import brightness_pct_of, kelvin_of
 from casatron import patterns as patterns_mod
@@ -74,6 +79,12 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
     sched = unit.effective_schedule()
     suspend_until = unit.suspension(now)
     off_timer_at = unit.off_timer(now)
+    plan = unit.wake_plan(now)
+    if plan is not None and plan.started(now) and off_timer_at is None:
+        # Once the AC has started itself it is simply running on an off
+        # timer, and the card's existing "Off at ..." row says so.
+        off_timer_at = plan.off_at
+    wake_on, wake_off = unit.wake_plan_times()
     return {
         "id": unit.id,
         "name": unit.name,
@@ -91,6 +102,13 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
         # When the AC will shut itself down on its own off timer, whether the
         # schedule armed it or the UI did. None once it has elapsed.
         "off_timer_at": off_timer_at.isoformat() if off_timer_at else None,
+        # An armed on+off timer pair the AC has not started on yet; after the
+        # start it shows up as off_timer_at instead.
+        "wake_plan": (
+            {"on_at": plan.on_at.isoformat(), "off_at": plan.off_at.isoformat()}
+            if plan is not None and not plan.started(now) else None
+        ),
+        "wake_plan_times": {"on_time": wake_on, "off_time": wake_off},
         "schedule": {
             "enabled": sched.enabled,
             "on_time": sched.on_time.strftime("%H:%M"),
@@ -329,6 +347,8 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             # One body, one payload, one send: the off-unit case needs two
             # frames five seconds apart, so it gets its own endpoint.
             return _error(422, "use POST /api/units/{id}/off_timer")
+        if "on_timer_min" in body or "wake_mode" in body:
+            return _error(422, "use POST /api/units/{id}/wake_plan")
 
         payload: dict[str, Any] = {}
 
@@ -431,6 +451,63 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             # An off unit holds no timer to cancel; a frame would only beep.
             logger.info("off-timer unit=%s -> CANCELLED (unit off, nothing sent)", unit_id)
             unit.clear_off_timer()
+        return {"ok": True}
+
+    @app.post("/api/units/{unit_id}/wake_plan")
+    async def api_wake_plan(unit_id: str, request: Request) -> dict:
+        """Arm the AC's own on and off timers together: "on at X, off at Y".
+
+        One frame, sent now while the owner is awake, with the unit off: the
+        AC then starts and stops itself and nothing is transmitted overnight.
+        A running unit is turned off by the same frame -- the AC only holds
+        an on timer while it is off.
+        """
+        unit = _unit_or_404(unit_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _error(422, "wake plan body must be an object")
+        try:
+            on_t = parse_hhmm(body.get("on_time"), "on_time")
+            off_t = parse_hhmm(body.get("off_time"), "off_time")
+            now = clock.now()
+            on_min, off_min = plan_minutes(on_t, off_t, now, cfg.timezone)
+        except (ConfigError, ValueError) as exc:
+            return _error(422, str(exc))
+
+        sched = unit.effective_schedule()
+        turned_off = unit.state.get("mode") not in (None, "off")
+        on_at = now + timedelta(minutes=on_min)
+        off_at = now + timedelta(minutes=off_min)
+        logger.info(
+            "wake-plan unit=%s -> ARMING on in %d min (%s), off in %d min (%s), %s %s°C%s",
+            unit_id, on_min, on_at.isoformat(), off_min, off_at.isoformat(),
+            sched.mode, sched.setpoint_c, ", turning off now" if turned_off else "",
+        )
+        verifier.send(unit, {
+            "mode": "off", "target_c": sched.setpoint_c, "fan": sched.fan,
+            "wake_mode": sched.mode, "on_timer_min": on_min, "off_timer_min": off_min,
+        })
+        unit.set_wake_plan_times(on_t.strftime("%H:%M"), off_t.strftime("%H:%M"))
+        return {"ok": True, "on_at": on_at.isoformat(), "off_at": off_at.isoformat(),
+                "turned_off": turned_off}
+
+    @app.delete("/api/units/{unit_id}/wake_plan")
+    async def api_cancel_wake_plan(unit_id: str) -> dict:
+        unit = _unit_or_404(unit_id)
+        now = clock.now()
+        plan = unit.wake_plan(now)
+        if plan is None:
+            unit.clear_wake_plan()
+            return {"ok": True}
+        if not plan.started(now):
+            # An OFF goes out as the extended frame with zero timers, which is
+            # the AC's own cancel. One chime, and the owner just tapped.
+            logger.info("wake-plan unit=%s -> CANCELLED before start", unit_id)
+            verifier.send(unit, {"mode": "off"})
+        else:
+            # Already running on it: keep it running, drop the off timer.
+            logger.info("wake-plan unit=%s -> CANCELLED while running", unit_id)
+            verifier.send(unit, {"mode": unit.state.get("mode") or "off", "off_timer_min": 0})
         return {"ok": True}
 
     @app.post("/api/units/{unit_id}/suspend")

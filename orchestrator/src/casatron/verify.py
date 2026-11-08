@@ -28,7 +28,7 @@ TARGET_C_TOLERANCE = 0.25
 # Payload fields the node acts on but never reports on a state topic. They
 # are published as-is and never awaited: awaiting one would time out and the
 # retry would re-transmit (another IR blast, another beep) for nothing.
-UNVERIFIABLE_FIELDS = {"off_timer_min", "on_timer_min"}
+UNVERIFIABLE_FIELDS = {"off_timer_min", "on_timer_min", "wake_mode"}
 
 # The climate state every published command carries in full, in this order.
 # Casatron owns it (persisted per unit); the node never fills in a field from
@@ -88,6 +88,9 @@ class Verifier:
         unit's persisted desired state so the published command always
         carries every DESIRED_FIELDS entry, plus any unverifiable extras.
         """
+        # Read before anything below touches the unit: whether this frame
+        # changes the AC's power decides what happens to an armed wake plan.
+        was_off = unit.state.get("mode") in (None, "off")
         payload = self._full_state(unit, payload)
         if payload.get("target_c") is not None:
             payload["target_c"] = whole_c(payload["target_c"])
@@ -95,7 +98,7 @@ class Verifier:
         unit.last_commanded = dict(payload)
         if "mode" in payload:
             unit.persist_last_mode(payload["mode"])
-        self._record_off_timer(unit, payload)
+        self._record_timers(unit, payload, was_off)
 
         awaiting: dict[str, str] = {}
         for name, expected in payload.items():
@@ -162,19 +165,37 @@ class Verifier:
                 full[name] = value
         return full
 
-    def _record_off_timer(self, unit: Unit, payload: dict) -> None:
-        """Mirror the AC's off timer into persistent state, like last_mode.
+    def _record_timers(self, unit: Unit, payload: dict, was_off: bool) -> None:
+        """Mirror the AC's timers into persistent state, like last_mode.
 
-        The AC never reports its timer back, so the record is whatever we last
-        commanded. Both arming paths (the nightly schedule and a manual "off in
-        N minutes" from the UI) funnel through send(), so both produce a row.
-        A short frame (fan, target) carries no timer field and leaves the
-        record alone: the AC keeps counting down.
+        The AC never reports its timers back, so the record is whatever we
+        last commanded. Every arming path (the nightly schedule, a manual "off
+        in N minutes", a wake plan) funnels through send(), so each produces a
+        row. A short frame (fan, target) carries no timer field and leaves the
+        records alone: the AC keeps counting down.
+
+        A wake plan (on_timer_min on an OFF frame) is its own record; the
+        off_timers row stays for "running, off at ...". Any other frame that
+        carries timer fields, or changes power, replaces the AC's timers, so
+        it ends the plan: an OFF goes out as the extended frame with zero
+        timers (the AC's cancel shape), and an ON before the start time means
+        the owner took over.
         """
+        now = self._clock.now()
+        on_min = payload.get("on_timer_min")
+        if on_min:
+            off_min = payload.get("off_timer_min") or on_min
+            unit.set_wake_plan(now + timedelta(minutes=on_min), now + timedelta(minutes=off_min))
+            unit.clear_off_timer()
+            return
+
+        mode = payload.get("mode")
+        if mode == "off" or "off_timer_min" in payload or (mode is not None and was_off):
+            unit.clear_wake_plan()
         minutes = payload.get("off_timer_min")
         if minutes:
-            unit.set_off_timer(self._clock.now() + timedelta(minutes=minutes))
-        elif minutes == 0 or payload.get("mode") == "off":
+            unit.set_off_timer(now + timedelta(minutes=minutes))
+        elif minutes == 0 or mode == "off":
             unit.clear_off_timer()
 
     def is_awaiting(self, unit_id: str) -> bool:

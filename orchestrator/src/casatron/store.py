@@ -1,4 +1,4 @@
-"""SQLite persistence: UI overrides, suspensions, last known mode, off timers.
+"""SQLite persistence: UI overrides, suspensions, last known mode, AC timers.
 
 Everything here must survive restarts (spec invariant 5). All writes commit
 immediately; safe to call from any thread.
@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS light_runtime (
 );
 CREATE TABLE IF NOT EXISTS off_timers (
   unit_id TEXT PRIMARY KEY, off_at_utc TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wake_plans (
+  unit_id TEXT PRIMARY KEY, on_at_utc TEXT NOT NULL, off_at_utc TEXT NOT NULL
 );
 """
 
@@ -158,6 +161,29 @@ class Store:
     def clear_off_timer(self, unit_id: str) -> None:
         with self._lock, self._db:
             self._db.execute("DELETE FROM off_timers WHERE unit_id = ?", (unit_id,))
+
+    def get_wake_plan(self, unit_id: str) -> tuple[datetime, datetime] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT on_at_utc, off_at_utc FROM wake_plans WHERE unit_id = ?", (unit_id,)
+            ).fetchone()
+        return (datetime.fromisoformat(row[0]), datetime.fromisoformat(row[1])) if row else None
+
+    def set_wake_plan(self, unit_id: str, on_at: datetime, off_at: datetime) -> None:
+        if on_at.tzinfo is None or off_at.tzinfo is None:
+            raise ValueError("wake plan datetimes must be timezone-aware")
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO wake_plans (unit_id, on_at_utc, off_at_utc) VALUES (?, ?, ?) "
+                "ON CONFLICT (unit_id) DO UPDATE SET on_at_utc = excluded.on_at_utc, "
+                "off_at_utc = excluded.off_at_utc",
+                (unit_id, on_at.astimezone(timezone.utc).isoformat(),
+                 off_at.astimezone(timezone.utc).isoformat()),
+            )
+
+    def clear_wake_plan(self, unit_id: str) -> None:
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM wake_plans WHERE unit_id = ?", (unit_id,))
 
     def close(self) -> None:
         self._db.close()

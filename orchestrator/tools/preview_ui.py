@@ -53,11 +53,20 @@ class FixedClock:
 class PretendVerifier:
     """Applies a sent command to the unit's confirmed state 300 ms later."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock) -> None:
         self._awaiting: set[str] = set()
+        self._clock = clock
 
     def send(self, unit, payload: dict) -> None:
         self._awaiting.add(unit.id)
+        # Record the AC's timers the way Verifier.send does, so the timer
+        # rows render their armed states.
+        now = self._clock.now()
+        if payload.get("on_timer_min"):
+            unit.set_wake_plan(now + timedelta(minutes=payload["on_timer_min"]),
+                               now + timedelta(minutes=payload["off_timer_min"]))
+        elif payload.get("mode") == "off" or "off_timer_min" in payload:
+            unit.clear_wake_plan()
 
         def confirm() -> None:
             # ESPHome reports the "auto" command back as "heat_cool"; echo it
@@ -190,7 +199,7 @@ def build(scenario: str):
         for g in lreg.groups:
             g.suspend_until(now + timedelta(hours=24))
 
-    app = create_app(cfg, registry, PretendVerifier(), PretendScheduler(registry, clock), clock,
+    app = create_app(cfg, registry, PretendVerifier(clock), PretendScheduler(registry, clock), clock,
                      light_registry=lreg, lights=lights)
 
     @app.middleware("http")

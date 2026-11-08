@@ -385,3 +385,19 @@ def test_bind_units_without_self_check_ignores_ir_topics(bound_client):
     from casatron.mqtt import ir_tx_topic
 
     bound_client.dispatch(ir_tx_topic(DEVICE), '{"bytes":"02","len":1}')  # must not raise
+
+
+def test_incoming_mode_off_ends_a_started_wake_plan(bound_client, registry, clock):
+    """Before the start, "off" is the echo of the arming frame and the plan
+    stays; after it, "off" means the AC's own off timer elapsed."""
+    unit = registry.get("casita-1")
+    unit.set_wake_plan(clock.now() + timedelta(hours=5), clock.now() + timedelta(hours=9))
+
+    bound_client.dispatch("casita-1/climate/ac/mode/state", "off")
+    assert unit.wake_plan(clock.now()) is not None
+
+    clock.advance(5 * 3600)
+    bound_client.dispatch("casita-1/climate/ac/mode/state", "cool")
+    assert unit.wake_plan(clock.now()) is not None
+    bound_client.dispatch("casita-1/climate/ac/mode/state", "off")
+    assert unit.wake_plan(clock.now()) is None
