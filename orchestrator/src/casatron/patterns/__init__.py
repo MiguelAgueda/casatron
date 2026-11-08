@@ -70,6 +70,11 @@ class Pattern:
 FALLBACK_BRIGHTNESS_PCT = 60
 
 
+def dimmed(brightness_pct: float, dimmer_pct: int) -> float:
+    """A pattern brightness under the group's pattern dimmer (1..100); never below 1."""
+    return max(1.0, brightness_pct * dimmer_pct / 100)
+
+
 def effect_pattern(id: str, name: str, description: str, effect: str,
                    palette: tuple[str, ...], fallback: str) -> Pattern:
     return Pattern(id, name, description, "Hue effect", palette, EFFECT_INTERVAL_S, None,
