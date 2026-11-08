@@ -157,6 +157,7 @@ def light_group_json(group: LightGroup, now: datetime, tz: ZoneInfo,
         "lights": light_rows,
         "pattern": active,
         "patterns": patterns_json(group),
+        "pattern_brightness_pct": group.pattern_brightness_pct,
         "remote_power": group.cfg.remote_power,
         "id": group.id,
         "name": group.name,
@@ -578,6 +579,17 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             lights.start_pattern(group_id, pid, clock.now())
         except (ValueError, KeyError) as exc:
             return _error(422, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/lights/{group_id}/pattern/brightness")
+    async def api_light_pattern_brightness(group_id: str, request: Request) -> dict:
+        _group_or_404(group_id)
+        body = await request.json()
+        pct = body.get("brightness_pct") if isinstance(body, dict) else None
+        if not _is_int(pct) or not 1 <= pct <= 100:
+            return _error(422, "brightness_pct must be an integer from 1 to 100")
+        logger.info("light pattern brightness group=%s pct=%s", group_id, pct)
+        lights.set_pattern_brightness(group_id, pct, clock.now())
         return {"ok": True}
 
     @app.delete("/api/lights/{group_id}/pattern")

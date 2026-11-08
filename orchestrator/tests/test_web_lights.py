@@ -35,7 +35,7 @@ GID = "living-room"
 GROUP_KEYS = {"id", "name", "on", "brightness_pct", "kelvin", "position", "mode",
               "manual_since", "manual_source", "target", "tonight", "ladder", "schedule",
               "suspend_until", "devices", "remote", "lights", "pattern", "patterns",
-              "remote_power"}
+              "pattern_brightness_pct", "remote_power"}
 
 
 class StubVerifier:
@@ -66,6 +66,9 @@ class StubLights:
 
     def stop_pattern(self, group_id, now):
         self.calls.append(("stop_pattern", group_id))
+
+    def set_pattern_brightness(self, group_id, pct, now):
+        self.calls.append(("set_pattern_brightness", group_id, pct))
 
 
 @pytest.fixture
@@ -346,6 +349,22 @@ def test_pattern_start_stop(client, stub):
     for body in ({"id": "nope"}, {}, {"id": 3}):
         assert client.post(f"/api/lights/{GID}/pattern", json=body).status_code == 422
     assert stub.calls == []
+
+
+def test_pattern_brightness(client, stub, lreg):
+    assert client.get("/api/state").json()["light_groups"][0]["pattern_brightness_pct"] == 100
+    lreg.get(GID).set_runtime(pattern_brightness_pct=35)
+    assert client.get("/api/state").json()["light_groups"][0]["pattern_brightness_pct"] == 35
+    r = client.post(f"/api/lights/{GID}/pattern/brightness", json={"brightness_pct": 40})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert stub.calls == [("set_pattern_brightness", GID, 40)]
+    stub.calls.clear()
+    for body in ({}, {"brightness_pct": 0}, {"brightness_pct": 101}, {"brightness_pct": 50.5},
+                 {"brightness_pct": True}, {"brightness_pct": "40"}, [40]):
+        assert client.post(f"/api/lights/{GID}/pattern/brightness", json=body).status_code == 422
+    assert stub.calls == []
+    assert client.post("/api/lights/nope/pattern/brightness",
+                       json={"brightness_pct": 40}).status_code == 404
 
 
 def test_pattern_rejected_for_group_without_lights(tmp_path, store, stub, lclock):

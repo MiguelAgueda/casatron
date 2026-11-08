@@ -22,7 +22,10 @@ pattern.interval seconds to the lights that are on, one unicast each.
 Gradient lights get the frame's gradient, the others its color. An effect
 pattern (Hue effects spec 3.3) sends each light that is on its Hue effect
 once (or the fallback color, if config says the light cannot run it), and
-{"effect": "stop_hue_effect"} when it stops. Back to
+{"effect": "stop_hue_effect"} when it stops. The group's pattern dimmer
+(set_pattern_brightness, 1..100, kept across patterns) scales every frame's
+brightness and sets the brightness an effect runs at; changing it never
+stops the pattern. Back to
 schedule, the Hue button, the evening turn-on, ladder presses, UI on/off and
 turning every light off all stop it. It runs while the schedule is paused or
 disabled. After a restart it resumes only if some light is known to be on.
@@ -92,6 +95,11 @@ class ClockLike(Protocol):
 Publish = Callable[[LightGroup, dict, tuple[str, ...] | None], None]
 
 STOP_EFFECT_PAYLOAD = {"effect": "stop_hue_effect"}
+
+
+def _effect_brightness(dim: int) -> int:
+    """Z2M brightness (1..254) for a Hue effect under the pattern dimmer."""
+    return color_payload(None, dim, 0)["brightness"]
 
 
 def _checked_frame(f: object) -> tuple[Color, float, tuple[Color, ...]]:
@@ -296,6 +304,30 @@ class LightController(threading.Thread):
             self._clear_pattern_locked(self.registry.get(group_id), "stopped from the app",
                                        "ui")
 
+    def set_pattern_brightness(self, group_id: str, pct: int, now: datetime) -> None:
+        """Set the pattern dimmer (1..100). It scales every frame's brightness
+        and sets the brightness a Hue effect runs at; it is kept for later
+        patterns. It never stops a pattern or changes the mode; with no
+        pattern playing it is only stored."""
+        if isinstance(pct, bool) or not isinstance(pct, int) or not 1 <= pct <= 100:
+            raise ValueError(f"pattern brightness must be an integer 1..100, got {pct!r}")
+        now = now.astimezone(timezone.utc)
+        with self._lock:
+            g = self.registry.get(group_id)
+            g.set_runtime(pattern_brightness_pct=pct)
+            logger.info("%s: pattern dimmer %d%%", g.id, pct)
+            if g.pattern is None or g.mode != "manual":
+                return
+            try:
+                pattern = patterns.get(g.pattern)
+            except KeyError:
+                return
+            if pattern.effect is None:
+                # Show it now, not at the next frame (up to 8 s away).
+                self._pattern_frame_locked(g, pattern, now, transition_s=STEP_TRANSITION_S)
+            else:
+                self._dim_effect_locked(g, pattern, now)
+
     def command(self, group_id: str, now: datetime, *, position: float | None = None,
                 delta: int | None = None, state: str | None = None) -> None:
         """UI light command (source "ui"). Exactly one of position/delta/state.
@@ -436,7 +468,7 @@ class LightController(threading.Thread):
         self._pattern_frame_locked(g, pattern, now)
 
     def _pattern_frame_locked(self, g: LightGroup, pattern: patterns.Pattern,
-                              now: datetime) -> None:
+                              now: datetime, transition_s: float | None = None) -> None:
         """One frame to each light that is on, re-indexed in config order."""
         on = [n for n, is_on in self._lights_on_locked(g).items() if is_on]
         if not on:
@@ -450,11 +482,13 @@ class LightController(threading.Thread):
             return
         started = g.pattern_started_at or now
         t = (now - started).total_seconds()
-        interval = pattern.interval
+        interval = pattern.interval if transition_s is None else transition_s
         gradient_lights = set(g.cfg.gradient_lights)
+        dim = g.pattern_brightness_pct
 
         def payload_for(light: str, i: int) -> dict:
             color, pct, grad = _checked_frame(pattern.frame(t, i, len(on)))
+            pct = patterns.dimmed(pct, dim)
             if grad and light in gradient_lights:
                 return gradient_payload(grad, pct, interval)
             return color_payload(color, pct, interval)
@@ -477,17 +511,43 @@ class LightController(threading.Thread):
         """Start the effect on lights that are on and have not had it yet."""
         sent = self._effect_sent.setdefault(g.id, set())
         sent &= set(on)  # a light that went off gets it again when back on
+        dim = g.pattern_brightness_pct
         for light in on:
             if light in sent:
                 continue
             if g.cfg.runs_effect(light, pattern.effect):
                 payload = {"state": "ON", "effect": pattern.effect}
+                if dim < 100:
+                    # Brightness before the effect key: Z2M handles keys in order.
+                    payload = {"state": "ON", "brightness": _effect_brightness(dim),
+                               "effect": pattern.effect}
             else:
-                payload = color_payload(pattern.fallback, patterns.FALLBACK_BRIGHTNESS_PCT,
+                payload = color_payload(pattern.fallback,
+                                        patterns.dimmed(patterns.FALLBACK_BRIGHTNESS_PCT, dim),
                                         RESUME_TRANSITION_S)
             self._publish_lights_locked(g, payload, (light,), now)
             g.color_names[light] = None
             sent.add(light)
+
+    def _dim_effect_locked(self, g: LightGroup, pattern: patterns.Pattern,
+                           now: datetime) -> None:
+        """New dimmer under an effect: brightness alone to lights running it
+        (sent raw, no on/off, so the effect keeps going), the dimmed fallback
+        color to the others. Lights that are off get it when they come back."""
+        dim = g.pattern_brightness_pct
+        on = self._lights_on_locked(g)
+        sent = self._effect_sent.get(g.id, set())
+        for light in g.cfg.lights:
+            if not on.get(light) or light not in sent:
+                continue
+            if g.cfg.runs_effect(light, pattern.effect):
+                self._publish_fn(g, {"brightness": _effect_brightness(dim),
+                                     "transition": STEP_TRANSITION_S}, (light,))
+            else:
+                self._publish_lights_locked(
+                    g, color_payload(pattern.fallback,
+                                     patterns.dimmed(patterns.FALLBACK_BRIGHTNESS_PCT, dim),
+                                     STEP_TRANSITION_S), (light,), now)
 
     def _stop_effect_locked(self, g: LightGroup) -> None:
         """If an effect pattern plays, tell the lights running it to stop.

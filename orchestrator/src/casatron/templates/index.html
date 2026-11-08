@@ -543,6 +543,7 @@
   .bri input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; border-radius: 50%;
     background: #fff; border: 0; box-shadow: 0 1px 6px rgba(0,0,0,.5); }
   .bri input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: #fff; border: 0; }
+  .pbri { margin: 0 0 10px; }
   .prow { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 0; border: 0;
     border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
     -webkit-tap-highlight-color: transparent; }
@@ -794,6 +795,7 @@
   </div>
 
   <div class="lt-pane" data-pane="pat" hidden>
+    <div class="bri pbri"><span>Brightness</span><input type="range" min="1" max="100" step="1" data-pbri aria-label="Pattern brightness"><output></output></div>
     <div data-field="prows"></div>
   </div>
 </section>
@@ -1683,7 +1685,9 @@ function renderLightsPane(entry) {
   });
   const range = pk.querySelector("[data-bri]");
   if (!editing(range) && !entry.briHeld) {
-    const pct = avg(targets.filter(lightLit).map((l) => l.brightness_pct).filter((v) => v != null));
+    /* while a pattern plays, All's slider is the pattern dimmer */
+    const pct = pk.dataset.pk === "all" && g.pattern ? g.pattern_brightness_pct
+      : avg(targets.filter(lightLit).map((l) => l.brightness_pct).filter((v) => v != null));
     range.value = String(Math.round(pct ?? g.brightness_pct ?? 100));
     range.nextElementSibling.textContent = `${range.value}%`;
   }
@@ -1708,6 +1712,12 @@ function renderPatternsPane(entry) {
       rows.push(h, ...these.map(patternRow));
     }
     box.replaceChildren(...rows);
+  }
+  /* the pattern dimmer: kept for the next pattern when none plays */
+  const pr = root.querySelector("[data-pbri]");
+  if (!editing(pr) && !entry.pbriHeld) {
+    pr.value = String(g.pattern_brightness_pct ?? 100);
+    pr.nextElementSibling.textContent = `${pr.value}%`;
   }
   const playing = g.pattern ? g.pattern.id : null;
   box.querySelectorAll("[data-pt]").forEach((b) => {
@@ -1782,8 +1792,17 @@ function wireLightTabs(entry, base) {
   });
   lrows.addEventListener("change", (e) => {
     if (!e.target.matches("[data-bri]")) return;
-    lightPost(`${base}/set`, { ...target(keyAt(e.target)), brightness_pct: Number(e.target.value) });
+    const k = keyAt(e.target), pct = Number(e.target.value);
+    /* All, while a pattern plays: dim the pattern instead of stopping it */
+    if (k === "all" && entry.g.pattern) lightPost(`${base}/pattern/brightness`, { brightness_pct: pct });
+    else lightPost(`${base}/set`, { ...target(k), brightness_pct: pct });
   });
+
+  const pbri = root.querySelector("[data-pbri]");
+  pbri.addEventListener("pointerdown", () => { entry.pbriHeld = true; });
+  for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { entry.pbriHeld = false; }, true);
+  pbri.addEventListener("input", () => { pbri.nextElementSibling.textContent = `${pbri.value}%`; });
+  pbri.addEventListener("change", () => lightPost(`${base}/pattern/brightness`, { brightness_pct: Number(pbri.value) }));
 
   $(root, "prows").addEventListener("click", (e) => {
     const b = e.target.closest("[data-pt]");

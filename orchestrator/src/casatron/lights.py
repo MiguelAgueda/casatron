@@ -31,7 +31,8 @@ SCHEDULE_KEYS = {"schedule.enabled", "schedule.on_offset_min", "schedule.end_tim
                  "schedule.curve", "schedule.min_glide_min"}
 
 _RUNTIME_FIELDS = {"mode", "manual_since", "manual_source", "last_turn_on_day",
-                   "last_on", "last_position", "pattern", "pattern_started_at"}
+                   "last_on", "last_position", "pattern", "pattern_started_at",
+                   "pattern_brightness_pct"}
 
 
 def _flatten(d: dict, prefix: str) -> dict:
@@ -192,6 +193,11 @@ class LightGroup:
     def pattern_started_at(self) -> datetime | None:
         v = self._rt().get("pattern_started_at")
         return datetime.fromisoformat(v) if v else None
+
+    @property
+    def pattern_brightness_pct(self) -> int:
+        """The pattern dimmer: scales every pattern's brightness (100 = as written)."""
+        return int(self._rt().get("pattern_brightness_pct", 100))
 
     def set_runtime(self, **fields) -> None:
         unknown = set(fields) - _RUNTIME_FIELDS
