@@ -175,9 +175,18 @@ default. With `remote_power: pi`, Casatron handles the power button itself; see
 
 ### Switching to `remote_power: pi`
 
+Why: with the binding, the RWL022's power button does
+not send a Zigbee toggle. It alternates On and Off from its own memory of what
+it last sent. When Casatron turned the lights on at sunset, the remote still
+"thought" they were off, so the next press sent a no-op On and only the second
+press sent Off. With `pi`, Casatron
+decides from the lights' real state, so one press always works.
+
 1. Deploy with `remote_power: binding` (the default) first.
 2. In the Z2M frontend's **Bind** tab for `living_room_dimmer`, unbind genOnOff
-   from group `living_room`. Keep the coordinator binding.
+   from group `living_room`. Keep the coordinator binding. The remote is a
+   sleepy device: press one of its buttons right before clicking Unbind, or the
+   request times out ("Failed to unbind").
 3. Set `remote_power: pi` on the light group in `/etc/casatron/config.yaml`.
 4. Restart Casatron.
 5. Press power twice, about a second apart, and check the log. Each accepted
