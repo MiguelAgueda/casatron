@@ -44,8 +44,10 @@ from casatron.config import (
     SETPOINT_MIN_C,
     VALID_COMMAND_MODES,
     VALID_FAN_MODES,
+    VALID_SCHEDULE_MODES,
     VALID_SWING_MODES,
     parse_hhmm,
+    validate_setpoint,
 )
 from casatron.wake import plan_minutes
 from casatron.evening import evening_for, target_at
@@ -84,7 +86,7 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
         # Once the AC has started itself it is simply running on an off
         # timer, and the card's existing "Off at ..." row says so.
         off_timer_at = plan.off_at
-    wake_on, wake_off = unit.wake_plan_times()
+    wake = unit.wake_plan_settings()
     return {
         "id": unit.id,
         "name": unit.name,
@@ -108,7 +110,8 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
             {"on_at": plan.on_at.isoformat(), "off_at": plan.off_at.isoformat()}
             if plan is not None and not plan.started(now) else None
         ),
-        "wake_plan_times": {"on_time": wake_on, "off_time": wake_off},
+        # The row's last-armed times and start settings, to prefill it.
+        "wake_plan_settings": wake,
         "schedule": {
             "enabled": sched.enabled,
             "on_time": sched.on_time.strftime("%H:%M"),
@@ -466,28 +469,43 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         body = await request.json()
         if not isinstance(body, dict):
             return _error(422, "wake plan body must be an object")
+        # Start settings are the row's own; any left out keep what was last
+        # armed (the schedule's settings before the first arm).
+        last = unit.wake_plan_settings()
+        mode = body.get("mode", last["mode"])
+        fan = body.get("fan", last["fan"])
         try:
             on_t = parse_hhmm(body.get("on_time"), "on_time")
             off_t = parse_hhmm(body.get("off_time"), "off_time")
+            if mode not in VALID_SCHEDULE_MODES:
+                raise ValueError(f"mode must be one of {sorted(VALID_SCHEDULE_MODES)}")
+            if fan not in VALID_FAN_MODES:
+                raise ValueError(f"fan must be one of {sorted(VALID_FAN_MODES)}")
+            raw_target = body.get("target_c", last["setpoint_c"])
+            if isinstance(raw_target, bool) or not isinstance(raw_target, (int, float)):
+                raise ValueError("target_c must be a number")
+            target_c = validate_setpoint(raw_target, "target_c")
             now = clock.now()
             on_min, off_min = plan_minutes(on_t, off_t, now, cfg.timezone)
         except (ConfigError, ValueError) as exc:
             return _error(422, str(exc))
 
-        sched = unit.effective_schedule()
         turned_off = unit.state.get("mode") not in (None, "off")
         on_at = now + timedelta(minutes=on_min)
         off_at = now + timedelta(minutes=off_min)
         logger.info(
-            "wake-plan unit=%s -> ARMING on in %d min (%s), off in %d min (%s), %s %s°C%s",
+            "wake-plan unit=%s -> ARMING on in %d min (%s), off in %d min (%s), %s %s°C fan %s%s",
             unit_id, on_min, on_at.isoformat(), off_min, off_at.isoformat(),
-            sched.mode, sched.setpoint_c, ", turning off now" if turned_off else "",
+            mode, target_c, fan, ", turning off now" if turned_off else "",
         )
         verifier.send(unit, {
-            "mode": "off", "target_c": sched.setpoint_c, "fan": sched.fan,
-            "wake_mode": sched.mode, "on_timer_min": on_min, "off_timer_min": off_min,
+            "mode": "off", "target_c": target_c, "fan": fan,
+            "wake_mode": mode, "on_timer_min": on_min, "off_timer_min": off_min,
         })
-        unit.set_wake_plan_times(on_t.strftime("%H:%M"), off_t.strftime("%H:%M"))
+        unit.set_wake_plan_settings({
+            "on_time": on_t.strftime("%H:%M"), "off_time": off_t.strftime("%H:%M"),
+            "mode": mode, "setpoint_c": target_c, "fan": fan,
+        })
         return {"ok": True, "on_at": on_at.isoformat(), "off_at": off_at.isoformat(),
                 "turned_off": turned_off}
 
