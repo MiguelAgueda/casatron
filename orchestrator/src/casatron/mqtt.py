@@ -117,6 +117,9 @@ def publish_light_command(client: MqttClient, group: LightGroupConfig, payload: 
         client.publish_json(z2m_set_topic(name), payload)
 
 
+Z2M_BRIDGE_EVENT_TOPIC = f"{Z2M_BASE}/bridge/event"   # device_joined/announce/interview...
+
+
 def z2m_get_topic(name: str) -> str:
     """Ask Z2M for current state; it answers (not retained) on z2m_state_topic."""
     return f"{Z2M_BASE}/{name}/get"
@@ -461,9 +464,31 @@ def bind_motion_lights(client: MqttClient, configs: list[MotionLightConfig], con
             def on_light_avail(topic: str, payload: str, mid=cfg.id, light=light) -> None:
                 online = _parse_availability(f"light {light}", payload)
                 if online is not None:
-                    controller.on_strip_availability(mid, online, light)
+                    controller.on_strip_availability(mid, online, light, clock.now())
 
             client.subscribe(z2m_availability_topic(light), on_light_avail)
+
+    owners: dict[str, list[str]] = {}
+    for cfg in configs:
+        for light in cfg.lights:
+            owners.setdefault(light, []).append(cfg.id)
+    if not owners:
+        return
+
+    def on_bridge_event(topic: str, payload: str, retain: bool) -> None:
+        # A light announces itself when it powers up (plugged back in). Only
+        # live events count; Z2M does not retain these, but be safe.
+        if retain:
+            return
+        data = _parse_z2m_json("bridge event", payload)
+        if data is None or data.get("type") != "device_announce":
+            return
+        dev = data.get("data")
+        name = dev.get("friendly_name") if isinstance(dev, dict) else None
+        for mid in owners.get(name, ()):
+            controller.on_light_rejoined(mid, name, clock.now())
+
+    client.subscribe(Z2M_BRIDGE_EVENT_TOPIC, on_bridge_event, with_retain=True)
 
 def bind_sensors(client: MqttClient, sensors: SensorRegistry, clock) -> None:
     """Subscribe every tracked Zigbee sensor's state (with its retain flag:

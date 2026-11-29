@@ -124,7 +124,7 @@
       id: fl.id, index: i, w: fl.size[0], h: fl.size[1],
       dx: (fl.offset || [0, 0])[0], dy: (fl.offset || [0, 0])[1], z: fl.lift || 0,
       rooms: fl.rooms.map((r) => ({ id: r.id, name: r.name, x: r.rect[0], y: r.rect[1], w: r.rect[2], h: r.rect[3], label_at: r.label_at })),
-      stairs: (fl.stairs || []).map((s) => ({ x: s.rect[0], y: s.rect[1], w: s.rect[2], h: s.rect[3], rises: s.rises, from: s.visible_from || 0 })),
+      stairs: (fl.stairs || []).map((s) => ({ x: s.rect[0], y: s.rect[1], w: s.rect[2], h: s.rect[3], rises: s.rises, from: s.visible_from || 0, room: s.room || null })),
       open: (fl.openings || []).map((o) => [o.along, o.at, o.from, o.to]),
       decor: fl.decor || [],
     }));
@@ -393,6 +393,10 @@
     for (const r of f.rooms) {
       const hgt = r.x === 0 || r.y === 0 ? WALL_BACK : WALL_IN;
       hits.push({ id: r.id, live: !!st(r.id), floor: quad(f, r, z), box: hull(quad(f, r, z).concat(quad(f, r, z + hgt))) });
+    }
+    /* a stair that names a room (the upstairs half of a stairwell) opens it */
+    for (const s of f.stairs) {
+      if (s.room) hits.push({ id: s.room, live: !!st(s.room), floor: quad(f, s, z), box: quad(f, s, z) });
     }
   }
 

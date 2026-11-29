@@ -113,8 +113,10 @@ regardless, across restarts. Motion and lock-on each have their own look:
 white (brightness and colour temperature), a colour, or a Hue effect. Casatron
 decides, not a Zigbee binding; every turn-on sends brightness together with
 the colour or effect, and a plain look after an effect sends
-`stop_hue_effect` first. Retained sensor state never turns the strip on. Each
-change logs `motion <id>: ...`. Page edits: `POST /api/motion/{id}/settings`.
+`stop_hue_effect` first. Retained sensor state never turns the strip on. When the strip is plugged
+back in (Z2M `device_announce`, or availability offline -> online), Casatron
+re-sends what it should be showing two seconds later. Each change logs
+`motion <id>: ...`. Page edits: `POST /api/motion/{id}/settings`.
 
 Zigbee sensors (`sensors:` in config, `casatron/sensors.py`): Casatron keeps
 each sensor's temperature, light level, motion and battery (`/api/state`

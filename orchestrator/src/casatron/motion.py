@@ -50,6 +50,11 @@ SETTING_KEYS = ("mode", "off_after_s", "dark_only", "dark_below_lux", "motion_lo
 PublishFn = Callable[[MotionLightConfig, dict], None]
 
 
+# After the strip rejoins (plugged back in), wait this long before re-sending
+# its state, so the command does not land while it is still booting.
+REJOIN_DELAY_S = 2.0
+
+
 def _brightness(pct: int) -> int:
     return max(1, int(pct * 254 / 100 + 0.5))
 
@@ -98,6 +103,7 @@ class _Light:
         # Sensors whose motion dark-only refused (still occupied), with their lux.
         self.refused: dict[str, float] = {}
         self.strip_online: dict[str, bool | None] = {n: None for n in cfg.lights}
+        self.reassert_at: datetime | None = None   # re-send the state (strip rejoined)
 
 
 class MotionController(threading.Thread):
@@ -206,19 +212,39 @@ class MotionController(threading.Thread):
                     m.off_at = now + timedelta(seconds=delay)
                     logger.info("motion %s: all clear; off in %ss", mid, delay)
 
-    def on_strip_availability(self, mid: str, online: bool, light: str | None = None) -> None:
-        """Z2M availability of one of the motion light's lights (all, if None)."""
+    def on_strip_availability(self, mid: str, online: bool, light: str | None = None,
+                              now: datetime | None = None) -> None:
+        """Z2M availability of one of the motion light's lights (all, if None).
+        Offline -> online means it lost power and came back: re-send its state."""
         with self._lock:
             m = self._lights.get(mid)
             if m is None:
                 return
             for name in m.strip_online if light is None else [light]:
                 if name in m.strip_online:
+                    if online and m.strip_online[name] is False and now is not None:
+                        logger.info("motion %s: %s back online; re-sending its state",
+                                    mid, name)
+                        m.reassert_at = now + timedelta(seconds=REJOIN_DELAY_S)
                     m.strip_online[name] = online
+
+    def on_light_rejoined(self, mid: str, light: str, now: datetime) -> None:
+        """Z2M saw one of the lights announce itself on the network, which a
+        light does when it powers up (plugged back in): re-send its state,
+        since it came up in its own power-on state, not Casatron's."""
+        with self._lock:
+            m = self._lights.get(mid)
+            if m is None or light not in m.cfg.lights:
+                return
+            logger.info("motion %s: %s rejoined; re-sending its state", mid, light)
+            m.reassert_at = now + timedelta(seconds=REJOIN_DELAY_S)
 
     def tick(self, now: datetime) -> None:
         with self._lock:
             for m in self._lights.values():
+                if m.reassert_at is not None and now >= m.reassert_at:
+                    m.reassert_at = None
+                    self._reassert(m)
                 if m.off_at is not None and now >= m.off_at:
                     logger.info("motion %s: no motion for %ss; off", m.cfg.id,
                                 m.settings["off_after_s"])
@@ -363,6 +389,21 @@ class MotionController(threading.Thread):
     def _show(self, m: _Light, look: Look) -> None:
         running = m.shown is not None and m.shown.kind == "effect"
         for payload in look_payloads(look, effect_running=running):
+            self._publish(m.cfg, payload)
+        m.lit = True
+        m.shown = look
+
+    def _reassert(self, m: _Light) -> None:
+        """Send what the strip should be showing now, without changing any
+        state (a running off countdown keeps its time). A plain look is
+        preceded by stop_hue_effect: whatever the strip powered up into, it
+        may be running an effect."""
+        key = self._showing_key(m)
+        if key is None:
+            self._publish(m.cfg, off_payload())
+            return
+        look = m.settings[key]
+        for payload in look_payloads(look, effect_running=True):
             self._publish(m.cfg, payload)
         m.lit = True
         m.shown = look

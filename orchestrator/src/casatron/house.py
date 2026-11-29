@@ -38,6 +38,9 @@ class Stair:
     rect: Rect
     rises: str
     visible_from: float
+    # A room (on any floor) that tapping this stair opens: the upstairs half
+    # of a stairwell drawn as a room downstairs.
+    room: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,7 +95,8 @@ class House:
                 "rooms": [{"id": r.id, "name": r.name, "rect": list(r.rect),
                            "label_at": list(r.label_at) if r.label_at else None} for r in f.rooms],
                 "stairs": [{"rect": list(s.rect), "rises": s.rises,
-                            "visible_from": s.visible_from} for s in f.stairs],
+                            "visible_from": s.visible_from, "room": s.room}
+                           for s in f.stairs],
                 "openings": [{"along": o.along, "at": o.at, "from": o.start, "to": o.end}
                              for o in f.openings],
                 "decor": [{"kind": d.kind, "room": d.room, "wall": d.wall,
@@ -201,7 +205,10 @@ def _floor(raw: object, ctx: str, rooms_seen: dict[str, Room]) -> Floor:
         vf = _num(s.get("visible_from", 0), f"{sctx}.visible_from")
         if not 0 <= vf < 1:
             raise ConfigError(f"{sctx}: visible_from must be in [0, 1)")
-        stairs.append(Stair(rect=rect, rises=rises, visible_from=vf))
+        room = s.get("room")
+        if room is not None and not isinstance(room, str):
+            raise ConfigError(f"{sctx}: room must be a room id, got {room!r}")
+        stairs.append(Stair(rect=rect, rises=rises, visible_from=vf, room=room))
     openings = []
     for i, o in enumerate(_list(raw, "openings", ctx)):
         octx = f"{ctx}.openings[{i}]"
@@ -290,6 +297,10 @@ def parse_house(raw: object, unit_ids: set[str], groups: dict[str, tuple[str, ..
             raise ConfigError(f"house.floors[{i}]: duplicate floor id {floor.id!r}")
         floor_ids.add(floor.id)
         floors.append(floor)
+    for i, floor in enumerate(floors):
+        for j, s in enumerate(floor.stairs):
+            if s.room is not None and s.room not in rooms:
+                raise ConfigError(f"house.floors[{i}].stairs[{j}]: unknown room {s.room!r}")
     devices, placed = [], set()
     for i, d in enumerate(_list(raw, "devices", "house")):
         p = _placement(d, f"house.devices[{i}]", rooms, unit_ids, groups, planned=False,

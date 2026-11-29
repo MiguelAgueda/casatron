@@ -744,8 +744,11 @@ class StubMotion:
     def on_sensor(self, mid, sensor, occupied, lux, now, retained):
         self.calls.append((mid, sensor, occupied, lux, retained))
 
-    def on_strip_availability(self, mid, online, light=None):
+    def on_strip_availability(self, mid, online, light=None, now=None):
         self.avail.append((mid, online, light))
+
+    def on_light_rejoined(self, mid, light, now):
+        self.calls.append(("rejoined", mid, light))
 
 
 def test_binding_routes_occupancy_and_lux(tmp_path):
@@ -778,3 +781,94 @@ def test_binding_routes_strip_availability(tmp_path):
     client.dispatch(z2m_availability_topic("stairs_strip"), "online")
     client.dispatch(z2m_availability_topic("stairs_strip"), "garbage")
     assert stub.avail == [("stairs", False, "stairs_strip"), ("stairs", True, "stairs_strip")]
+
+
+# -- strip plugged back in ------------------------------------------------
+
+STOP = {"effect": "stop_hue_effect"}
+
+
+def test_rejoin_reasserts_lock_look_after_a_short_wait():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, s(0))
+    rec.payloads.clear()
+    c.on_light_rejoined("stairs", "strip", s(10))
+    c.tick(s(11))
+    assert rec.payloads == []
+    c.tick(s(12))
+    assert rec.payloads == [STOP, LOCK_WHITE]
+    c.tick(s(20))
+    assert rec.payloads == [STOP, LOCK_WHITE]          # once
+
+
+def test_rejoin_in_auto_while_dark_sends_off():
+    c, rec = make()
+    c.startup(s(0))
+    rec.payloads.clear()
+    c.on_light_rejoined("stairs", "strip", s(10))
+    c.tick(s(12))
+    assert rec.payloads == [OFF]
+
+
+def test_rejoin_in_auto_while_lit_sends_motion_look_and_keeps_countdown():
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, s(0), retained=False)
+    c.on_sensor("stairs", "bottom", False, None, s(5), retained=False)   # off at 35
+    rec.payloads.clear()
+    c.on_light_rejoined("stairs", "strip", s(10))
+    c.tick(s(12))
+    assert rec.payloads == [STOP, WHITE_10]
+    c.tick(s(35))
+    assert rec.payloads == [STOP, WHITE_10, OFF]
+
+
+def test_rejoin_locked_off_sends_off():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "off"}, s(0))
+    rec.payloads.clear()
+    c.on_light_rejoined("stairs", "strip", s(10))
+    c.tick(s(12))
+    assert rec.payloads == [OFF]
+
+
+def test_rejoin_of_unknown_light_is_ignored():
+    c, rec = make()
+    c.startup(s(0))
+    rec.payloads.clear()
+    c.on_light_rejoined("stairs", "other", s(10))
+    c.on_light_rejoined("nope", "strip", s(10))
+    c.tick(s(20))
+    assert rec.payloads == []
+
+
+def test_back_online_after_offline_reasserts():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, s(0))
+    c.on_strip_availability("stairs", True, "strip", s(0))     # first report: nothing
+    c.on_strip_availability("stairs", False, "strip", s(5))
+    rec.payloads.clear()
+    c.on_strip_availability("stairs", True, "strip", s(600))
+    c.tick(s(602))
+    assert rec.payloads == [STOP, LOCK_WHITE]
+    c.on_strip_availability("stairs", True, "strip", s(700))   # still online: nothing
+    c.tick(s(710))
+    assert rec.payloads == [STOP, LOCK_WHITE]
+
+
+def test_binding_routes_device_announce(tmp_path):
+    cfg = load(tmp_path, STAIRS)
+    client = MqttClient(cfg.mqtt)
+    stub = StubMotion()
+    bind_motion_lights(client, cfg.motion_lights, stub, StubClock())
+    ev = "zigbee2mqtt/bridge/event"
+    client.dispatch(ev, json.dumps({"type": "device_announce",
+                                    "data": {"friendly_name": "stairs_strip",
+                                             "ieee_address": "0x0017880100000001"}}))
+    client.dispatch(ev, json.dumps({"type": "device_announce",
+                                    "data": {"friendly_name": "play_left"}}))
+    client.dispatch(ev, json.dumps({"type": "device_joined",
+                                    "data": {"friendly_name": "stairs_strip"}}))
+    client.dispatch(ev, json.dumps({"type": "device_announce",
+                                    "data": {"friendly_name": "stairs_strip"}}), retain=True)
+    client.dispatch(ev, "garbage")
+    assert [c for c in stub.calls if c[0] == "rejoined"] == [("rejoined", "stairs", "stairs_strip")]
