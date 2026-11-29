@@ -124,7 +124,7 @@
       id: fl.id, index: i, w: fl.size[0], h: fl.size[1],
       dx: (fl.offset || [0, 0])[0], dy: (fl.offset || [0, 0])[1], z: fl.lift || 0,
       rooms: fl.rooms.map((r) => ({ id: r.id, name: r.name, x: r.rect[0], y: r.rect[1], w: r.rect[2], h: r.rect[3], label_at: r.label_at })),
-      stairs: (fl.stairs || []).map((s) => ({ x: s.rect[0], y: s.rect[1], w: s.rect[2], h: s.rect[3], rises: s.rises, from: s.visible_from || 0, room: s.room || null })),
+      stairs: (fl.stairs || []).map((s) => ({ x: s.rect[0], y: s.rect[1], w: s.rect[2], h: s.rect[3], rises: s.rises, from: s.visible_from || 0, room: s.room || null, climb: s.climb || 0 })),
       open: (fl.openings || []).map((o) => [o.along, o.at, o.from, o.to]),
       decor: fl.decor || [],
     }));
@@ -163,20 +163,46 @@
     return segs;
   }
 
+  /* a stair's steps, bottom first: each step's footprint */
+  function steps(s) {
+    const alongX = s.rises === "+x" || s.rises === "-x";
+    const n = Math.max(4, Math.round((alongX ? s.w : s.h) / 0.55)), out = [];
+    for (let i = 0; i < n; i++) {
+      const t0 = i / n, t1 = (i + 1) / n;
+      if (s.rises === "+x") out.push({ x: s.x + s.w * t0, y: s.y, w: s.w / n, h: s.h });
+      else if (s.rises === "-x") out.push({ x: s.x + s.w * (1 - t1), y: s.y, w: s.w / n, h: s.h });
+      else if (s.rises === "+y") out.push({ x: s.x, y: s.y + s.h * t0, w: s.w, h: s.h / n });
+      else out.push({ x: s.x, y: s.y + s.h * (1 - t1), w: s.w, h: s.h / n });
+    }
+    return out;
+  }
+
+  /* flat stairs: painted on the floor, darkening down into the stairwell */
   function drawStairs(g, f, z) {
     const LO = [11, 14, 18], HI = [34, 41, 51];
     for (const s of f.stairs) {
-      const alongX = s.rises === "+x" || s.rises === "-x";
-      const n = Math.max(4, Math.round((alongX ? s.w : s.h) / 0.55));
-      for (let i = 0; i < n; i++) {   /* i = 0 is the bottom step */
-        const t0 = i / n, t1 = (i + 1) / n, col = mix(LO, HI, s.from + (1 - s.from) * (i + 0.5) / n);
-        let r;
-        if (s.rises === "+x") r = { x: s.x + s.w * t0, y: s.y, w: s.w / n, h: s.h };
-        else if (s.rises === "-x") r = { x: s.x + s.w * (1 - t1), y: s.y, w: s.w / n, h: s.h };
-        else if (s.rises === "+y") r = { x: s.x, y: s.y + s.h * t0, w: s.w, h: s.h / n };
-        else r = { x: s.x, y: s.y + s.h * (1 - t1), w: s.w, h: s.h / n };
+      if (s.climb > 0) continue;
+      const st = steps(s), n = st.length;
+      st.forEach((r, i) => {
+        const col = mix(LO, HI, s.from + (1 - s.from) * (i + 0.5) / n);
         el("polygon", { points: pts(quad(f, r, z)), fill: `rgb(${col})`, stroke: "rgba(255,255,255,.05)", "stroke-width": 1 }, g);
-      }
+      });
+    }
+  }
+
+  /* a climbing flight: solid steps, each a block from the floor to its tread.
+     The camera sees the +x and +y sides, so those and the treads are drawn,
+     nearest step last. */
+  function drawFlight(g, f, z, s) {
+    const TREAD_LO = [46, 54, 65], TREAD_HI = [74, 85, 99];
+    const st = steps(s), n = st.length;
+    const order = st.map((r, i) => ({ r, h: s.climb * (i + 1) / n, t: (i + 0.5) / n }))
+      .sort((a, b) => ((a.r.x + a.r.w / 2) * SA + (a.r.y + a.r.h / 2) * CA) - ((b.r.x + b.r.w / 2) * SA + (b.r.y + b.r.h / 2) * CA));
+    for (const { r, h, t } of order) {
+      const x1 = r.x + r.w, y1 = r.y + r.h, top = z + h;
+      el("polygon", { points: pts([W(f, r.x, y1, z), W(f, x1, y1, z), W(f, x1, y1, top), W(f, r.x, y1, top)]), fill: "#1e252e" }, g);
+      el("polygon", { points: pts([W(f, x1, r.y, z), W(f, x1, y1, z), W(f, x1, y1, top), W(f, x1, r.y, top)]), fill: "#252c36" }, g);
+      el("polygon", { points: pts(quad(f, r, top)), fill: `rgb(${mix(TREAD_LO, TREAD_HI, t)})`, stroke: "rgba(255,255,255,.07)", "stroke-width": 1 }, g);
     }
   }
 
@@ -343,11 +369,14 @@
         "stroke-width": 1.8, "stroke-linejoin": "round", class: "selected", "data-room": sel.id, "pointer-events": "none" }, g);
     }
 
+    /* walls and climbing flights, back to front */
     const segs = walls(f).map((s) => {
       const mx = s.dir === "x" ? (s.a + s.b) / 2 : s.c, my = s.dir === "x" ? s.c : (s.a + s.b) / 2;
       return { ...s, d: mx * SA + my * CA };
-    }).sort((p, q) => p.d - q.d);
+    }).concat(f.stairs.filter((s) => s.climb > 0).map((s) => ({ flight: s, d: (s.x + s.w / 2) * SA + (s.y + s.h / 2) * CA })))
+      .sort((p, q) => p.d - q.d);
     for (const s of segs) {
+      if (s.flight) { drawFlight(g, f, z, s.flight); continue; }
       const back = s.c === 0, front = (s.dir === "x" && s.c === f.h) || (s.dir === "y" && s.c === f.w);
       const hgt = back ? WALL_BACK : front ? WALL_FRONT : WALL_IN;
       const a = s.dir === "x" ? [s.a, s.c] : [s.c, s.a];
