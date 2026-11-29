@@ -6,6 +6,7 @@ The config file defines defaults; runtime edits from the UI persist to SQLite
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import time as dtime
 from pathlib import Path
@@ -151,16 +152,51 @@ class LightGroupConfig:
         return text[:1].upper() + text[1:]
 
 
+LOOK_KINDS = ("white", "color", "effect")
+MOTION_MODES = ("auto", "on", "off")
+DARK_BELOW_LUX_MAX = 1000
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+@dataclass(frozen=True)
+class Look:
+    """What a motion light shows when on: a white (`kelvin`), a colour
+    (`color`, "#rrggbb") or a Hue built-in effect (`effect`), at a brightness.
+    Only the field of its kind is set."""
+    kind: str
+    brightness_pct: int
+    kelvin: int | None = None
+    color: str | None = None
+    effect: str | None = None
+
+    def to_json(self) -> dict:
+        field_name = {"white": "kelvin", "color": "color", "effect": "effect"}[self.kind]
+        return {"kind": self.kind, "brightness_pct": self.brightness_pct,
+                field_name: getattr(self, field_name)}
+
+
+def _all_hue_effects() -> tuple[str, ...]:
+    from casatron.patterns import HUE_EFFECTS  # late: patterns -> color -> ladder -> config
+    return HUE_EFFECTS
+
+
 @dataclass(frozen=True)
 class MotionLightConfig:
     """Lights that are on while any of their sensors sees motion, and off
-    `off_after_s` after every sensor has reported no motion."""
+    `off_after_s` after every sensor has reported no motion (mode "auto"), or
+    locked on at `lock_look` / locked off (modes "on" / "off")."""
     id: str
     name: str
     lights: tuple[str, ...]
     sensors: tuple[str, ...]
     off_after_s: int = 30
-    on: LadderEnd = LadderEnd(10, 2200)
+    motion_look: Look = Look("white", 10, kelvin=2200)
+    mode: str = "auto"
+    lock_look: Look = Look("white", 100, kelvin=2700)
+    dark_only: bool = False
+    dark_below_lux: int = 10
+    # The Hue effects the strip really runs (offered for both looks).
+    effects: tuple[str, ...] = field(default_factory=_all_hue_effects)
 
 
 @dataclass(frozen=True)
@@ -374,6 +410,65 @@ def _names(raw: object, ctx: str) -> tuple[str, ...]:
     return tuple(raw)
 
 
+def validate_look(raw: object, effects: tuple[str, ...], ctx: str) -> Look:
+    """A look as the page posts it ({"kind", "brightness_pct", and "kelvin" /
+    "color" / "effect" for its kind}); a field of another kind is ignored."""
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{ctx}: expected a mapping, got {raw!r}")
+    extra = set(raw) - {"kind", "brightness_pct", "kelvin", "color", "effect"}
+    if extra:
+        raise ConfigError(f"{ctx}: unknown fields {sorted(extra)}")
+    kind = raw.get("kind")
+    if kind not in LOOK_KINDS:
+        raise ConfigError(f"{ctx}.kind: {kind!r} not in {list(LOOK_KINDS)}")
+    pct = _int_in(raw.get("brightness_pct"), 1, 100, f"{ctx}.brightness_pct")
+    if kind == "white":
+        return Look(kind, pct, kelvin=_int_in(raw.get("kelvin"), KELVIN_MIN, KELVIN_MAX,
+                                              f"{ctx}.kelvin"))
+    if kind == "color":
+        color = raw.get("color")
+        if not isinstance(color, str) or not _HEX_COLOR_RE.match(color):
+            raise ConfigError(f"{ctx}.color: expected '#rrggbb', got {color!r}")
+        return Look(kind, pct, color=color.lower())
+    effect = raw.get("effect")
+    if effect not in effects:
+        raise ConfigError(f"{ctx}.effect: {effect!r} is not one of this light's effects "
+                          f"({', '.join(effects)})")
+    return Look(kind, pct, effect=effect)
+
+
+def validate_motion_setting(key: str, raw: object, effects: tuple[str, ...], ctx: str):
+    """One page-editable motion light setting (the store's flat override keys),
+    normalised. Raises ConfigError; an unknown key is a ValueError."""
+    if key == "mode":
+        if not isinstance(raw, str) or raw not in MOTION_MODES:
+            raise ConfigError(f"{ctx}: mode {raw!r} not in {list(MOTION_MODES)}")
+        return raw
+    if key == "off_after_s":
+        return _int_in(raw, 0, OFF_AFTER_MAX_S, f"{ctx}.off_after_s")
+    if key == "dark_only":
+        if not isinstance(raw, bool):
+            raise ConfigError(f"{ctx}.dark_only: expected true or false, got {raw!r}")
+        return raw
+    if key == "dark_below_lux":
+        return _int_in(raw, 0, DARK_BELOW_LUX_MAX, f"{ctx}.dark_below_lux")
+    if key in ("motion_look", "lock_look"):
+        return validate_look(raw, effects, f"{ctx}.{key}")
+    raise ValueError(f"unknown motion light setting {key!r}")
+
+
+def _motion_effects(raw: object, ctx: str) -> tuple[str, ...]:
+    if raw is None:
+        return _all_hue_effects()
+    if not isinstance(raw, list):
+        raise ConfigError(f"{ctx}.effects: must be a list of Hue effects")
+    known = _all_hue_effects()
+    for e in raw:
+        if e not in known:
+            raise ConfigError(f"{ctx}.effects: unknown effect {e!r} (known: {', '.join(known)})")
+    return tuple(raw)
+
+
 def _motion_lights(raw_list: object, taken: set[str]) -> list[MotionLightConfig]:
     if not isinstance(raw_list, list):
         raise ConfigError("motion_lights: expected a list")
@@ -391,16 +486,30 @@ def _motion_lights(raw_list: object, taken: set[str]) -> list[MotionLightConfig]
         if mid in taken:
             raise ConfigError(f"{ctx}: id {mid!r} collides with a unit or light group id")
         seen.add(mid)
+        mode = m.get("mode", "auto")
+        if isinstance(mode, bool):
+            # YAML 1.1 reads a bare `mode: on` / `mode: off` as true / false.
+            mode = "on" if mode else "off"
+        # Flat keys, not `on:` / `lock:` blocks: YAML 1.1 reads the key `on`
+        # as True. Config looks are whites; a colour or effect is page-only.
+        motion = _ladder_end({k: m[k] for k in ("brightness_pct", "kelvin") if k in m},
+                             LadderEnd(10, 2200), ctx)
+        lock = LadderEnd(
+            _int_in(m.get("lock_brightness_pct", 100), 1, 100, f"{ctx}.lock_brightness_pct"),
+            _int_in(m.get("lock_kelvin", 2700), KELVIN_MIN, KELVIN_MAX, f"{ctx}.lock_kelvin"))
         out.append(MotionLightConfig(
             id=mid,
             name=m.get("name", mid),
             lights=_names(m.get("lights"), f"{ctx}.lights"),
             sensors=_names(m.get("sensors"), f"{ctx}.sensors"),
-            off_after_s=_int_in(m.get("off_after_s", 30), 0, OFF_AFTER_MAX_S,
-                                f"{ctx}.off_after_s"),
-            # Flat keys, not an `on:` block: YAML 1.1 reads the key `on` as True.
-            on=_ladder_end({k: m[k] for k in ("brightness_pct", "kelvin") if k in m},
-                           LadderEnd(10, 2200), ctx),
+            off_after_s=validate_motion_setting("off_after_s", m.get("off_after_s", 30), (), ctx),
+            motion_look=Look("white", motion.brightness_pct, kelvin=motion.kelvin),
+            mode=validate_motion_setting("mode", mode, (), ctx),
+            lock_look=Look("white", lock.brightness_pct, kelvin=lock.kelvin),
+            dark_only=validate_motion_setting("dark_only", m.get("dark_only", False), (), ctx),
+            dark_below_lux=validate_motion_setting("dark_below_lux",
+                                                   m.get("dark_below_lux", 10), (), ctx),
+            effects=_motion_effects(m.get("effects"), ctx),
         ))
     return out
 
@@ -453,7 +562,8 @@ def load_config(path: str | Path) -> Config:
     house = None
     if raw.get("house") is not None:
         from casatron.house import parse_house  # house.py imports ConfigError from here
-        house = parse_house(raw["house"], set(seen), {g.id: g.lights for g in light_groups})
+        house = parse_house(raw["house"], set(seen), {g.id: g.lights for g in light_groups},
+                            {m.id for m in motion_lights})
     return Config(
         mqtt=MqttConfig(
             host=mq.get("host", "127.0.0.1"),
