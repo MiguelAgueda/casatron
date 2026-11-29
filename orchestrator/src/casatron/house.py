@@ -41,6 +41,8 @@ class Stair:
     # A room (on any floor) that tapping this stair opens: the upstairs half
     # of a stairwell drawn as a room downstairs.
     room: str | None = None
+    # How high the flight climbs, drawn as solid steps (0: flat on the floor).
+    climb: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -95,7 +97,8 @@ class House:
                 "rooms": [{"id": r.id, "name": r.name, "rect": list(r.rect),
                            "label_at": list(r.label_at) if r.label_at else None} for r in f.rooms],
                 "stairs": [{"rect": list(s.rect), "rises": s.rises,
-                            "visible_from": s.visible_from, "room": s.room}
+                            "visible_from": s.visible_from, "room": s.room,
+                            "climb": s.climb}
                            for s in f.stairs],
                 "openings": [{"along": o.along, "at": o.at, "from": o.start, "to": o.end}
                              for o in f.openings],
@@ -208,7 +211,10 @@ def _floor(raw: object, ctx: str, rooms_seen: dict[str, Room]) -> Floor:
         room = s.get("room")
         if room is not None and not isinstance(room, str):
             raise ConfigError(f"{sctx}: room must be a room id, got {room!r}")
-        stairs.append(Stair(rect=rect, rises=rises, visible_from=vf, room=room))
+        climb = _num(s.get("climb", 0), f"{sctx}.climb")
+        if climb < 0:
+            raise ConfigError(f"{sctx}: climb must be >= 0")
+        stairs.append(Stair(rect=rect, rises=rises, visible_from=vf, room=room, climb=climb))
     openings = []
     for i, o in enumerate(_list(raw, "openings", ctx)):
         octx = f"{ctx}.openings[{i}]"
