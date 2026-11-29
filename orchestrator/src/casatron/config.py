@@ -48,6 +48,10 @@ GLIDE_CURVES = ("linear", "even")
 MIN_GLIDE_MAX_MIN = 240
 OFF_AFTER_MAX_S = 3600
 
+# Unit temperature sources besides the tracked Zigbee sensors' names.
+TEMP_SOURCE_NODE = "node"
+TEMP_SOURCE_NONE = "none"
+
 
 class ConfigError(Exception):
     """Raised when config.yaml is missing, malformed, or invalid."""
@@ -95,6 +99,9 @@ class UnitConfig:
     # unaffected.
     temp_sensor_object_id: str | None
     schedule: ScheduleConfig
+    # "node" | "none" | a tracked sensor id; None = "node" if the unit has a
+    # node sensor, else "none" (see Unit.temp_source).
+    temp_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -147,8 +154,13 @@ class LightGroupConfig:
     def display_name(self, light: str) -> str:
         if light in self.light_names:
             return self.light_names[light]
-        text = light.replace("_", " ")
-        return text[:1].upper() + text[1:]
+        return pretty_name(light)
+
+
+def pretty_name(friendly: str) -> str:
+    """A Z2M friendly name as a display name: "stairs_motion_top" -> "Stairs motion top"."""
+    text = friendly.replace("_", " ")
+    return text[:1].upper() + text[1:]
 
 
 @dataclass(frozen=True)
@@ -175,6 +187,18 @@ class Config:
     light_groups: list[LightGroupConfig] = field(default_factory=list)
     house: House | None = None
     motion_lights: list[MotionLightConfig] = field(default_factory=list)
+    # Z2M friendly name -> display name, from the optional `sensors:` map.
+    sensor_names: dict[str, str] = field(default_factory=dict)
+
+
+def tracked_sensor_ids(sensor_names: dict[str, str],
+                       motion_lights: list[MotionLightConfig]) -> list[str]:
+    """Every Zigbee sensor Casatron records: the `sensors:` map in its order,
+    then each motion light's sensors not already listed."""
+    ids = list(sensor_names)
+    for m in motion_lights:
+        ids.extend(s for s in m.sensors if s not in ids)
+    return ids
 
 
 def parse_hhmm(raw: object, ctx: str) -> dtime:
@@ -405,6 +429,40 @@ def _motion_lights(raw_list: object, taken: set[str]) -> list[MotionLightConfig]
     return out
 
 
+def _sensor_names(raw: object) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError("sensors: expected a map of Z2M friendly name -> display name")
+    for key, name in raw.items():
+        if not isinstance(key, str) or not key:
+            raise ConfigError(f"sensors: invalid sensor name {key!r}")
+        if not isinstance(name, str) or not name:
+            raise ConfigError(f"sensors.{key}: display name must be a non-empty string, "
+                              f"got {name!r}")
+    return dict(raw)
+
+
+def _check_temp_source(u: UnitConfig, ctx: str, tracked: list[str]) -> None:
+    src = u.temp_source
+    if src is not None:
+        if src == TEMP_SOURCE_NODE and u.temp_sensor_object_id is None:
+            raise ConfigError(f"{ctx}.temp_source: 'node' needs a temp_sensor_object_id, "
+                              f"but unit {u.id!r} has none")
+        if src not in (TEMP_SOURCE_NODE, TEMP_SOURCE_NONE) and src not in tracked:
+            raise ConfigError(f"{ctx}.temp_source: {src!r} is not 'node', 'none' or a "
+                              f"tracked sensor ({', '.join(tracked) or 'none configured'})")
+    effective = src or (TEMP_SOURCE_NODE if u.temp_sensor_object_id is not None
+                        else TEMP_SOURCE_NONE)
+    if effective == TEMP_SOURCE_NONE and u.schedule.temp_gate.enabled:
+        raise ConfigError(
+            f"{ctx}: unit {u.id!r} has no temperature source but enables "
+            "schedule.temp_gate -- a gate with nothing to read can never pass, so the "
+            "on-time job would never fire. Disable the gate or give the unit a "
+            "temp_sensor_object_id or temp_source."
+        )
+
+
 def load_config(path: str | Path) -> Config:
     p = Path(path)
     if not p.exists():
@@ -433,23 +491,30 @@ def load_config(path: str | Path) -> Config:
         seen.add(uid)
         sensor_obj = u.get("temp_sensor_object_id", "room_temperature")
         schedule = _schedule(u.get("schedule") or {}, f"{ctx}.schedule")
-        if sensor_obj is None and schedule.temp_gate.enabled:
-            raise ConfigError(
-                f"{ctx}: unit {uid!r} has temp_sensor_object_id: null but enables "
-                "schedule.temp_gate -- a gate with no sensor can never pass, so the "
-                "on-time job would never fire. Disable the gate or give the unit a sensor."
-            )
+        temp_source = u.get("temp_source")
+        if temp_source is not None and not isinstance(temp_source, str):
+            raise ConfigError(f"{ctx}.temp_source: expected a string, got {temp_source!r}")
         units.append(UnitConfig(
             id=uid,
             name=u.get("name", uid),
             climate_object_id=u.get("climate_object_id", "ac"),
             temp_sensor_object_id=sensor_obj,
             schedule=schedule,
+            temp_source=temp_source,
         ))
     # Required once light groups exist; otherwise optional but validated if given.
     location = _location(raw.get("location")) if groups_raw or raw.get("location") else None
     light_groups = _light_groups(groups_raw, seen)
     motion_lights = _motion_lights(motion_raw, seen | {g.id for g in light_groups})
+    sensor_names = _sensor_names(raw.get("sensors"))
+    tracked = tracked_sensor_ids(sensor_names, motion_lights)
+    for name in (TEMP_SOURCE_NODE, TEMP_SOURCE_NONE):
+        if name in tracked:
+            raise ConfigError(f"sensors: {name!r} is reserved as a temp_source value; "
+                              "rename the sensor in Z2M")
+    for i, unit in enumerate(units):
+        # After motion_lights: a unit may read any tracked sensor.
+        _check_temp_source(unit, f"units[{i}]", tracked)
     house = None
     if raw.get("house") is not None:
         from casatron.house import parse_house  # house.py imports ConfigError from here
@@ -470,4 +535,5 @@ def load_config(path: str | Path) -> Config:
         light_groups=light_groups,
         house=house,
         motion_lights=motion_lights,
+        sensor_names=sensor_names,
     )

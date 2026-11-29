@@ -21,6 +21,7 @@ import paho.mqtt.client as paho
 from casatron.config import LightGroupConfig, MotionLightConfig, MqttConfig
 from casatron.lights import LightRegistry
 from casatron.registry import Registry, TempReading
+from casatron.sensors import SensorRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -447,3 +448,23 @@ def bind_motion_lights(client: MqttClient, configs: list[MotionLightConfig], con
                 controller.on_occupancy(mid, sensor, occupied, clock.now(), retain)
 
             client.subscribe(z2m_state_topic(sensor), on_sensor, with_retain=True)
+
+
+def bind_sensors(client: MqttClient, sensors: SensorRegistry, clock) -> None:
+    """Subscribe every tracked Zigbee sensor's state (with its retain flag:
+    a replay never counts as a live temperature) and availability, and route
+    them into the SensorRegistry. Malformed payloads are logged and ignored."""
+    for sensor_id in sensors.ids:
+
+        def on_state(topic: str, payload: str, retain: bool, sensor_id=sensor_id) -> None:
+            data = _parse_z2m_json(f"sensor {sensor_id}", payload)
+            if data is not None:
+                sensors.on_state(sensor_id, data, clock.now(), retain)
+
+        def on_avail(topic: str, payload: str, sensor_id=sensor_id) -> None:
+            online = _parse_availability(f"sensor {sensor_id}", payload)
+            if online is not None:
+                sensors.on_availability(sensor_id, online)
+
+        client.subscribe(z2m_state_topic(sensor_id), on_state, with_retain=True)
+        client.subscribe(z2m_availability_topic(sensor_id), on_avail)

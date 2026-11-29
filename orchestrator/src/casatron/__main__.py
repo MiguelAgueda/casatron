@@ -26,6 +26,7 @@ from casatron.mqtt import (
     MqttClient,
     bind_light_groups,
     bind_motion_lights,
+    bind_sensors,
     bind_units,
     climate_set_topic,
     publish_light_command,
@@ -34,6 +35,7 @@ from casatron.mqtt import (
 )
 from casatron.registry import Registry, Unit
 from casatron.scheduler import Scheduler
+from casatron.sensors import SensorRegistry
 from casatron.store import Store
 from casatron.verify import Verifier
 from casatron.web import create_app
@@ -68,8 +70,10 @@ def main() -> None:
 
     clock = SystemClock()
     store = Store(cfg.db_path)
-    registry = Registry(cfg, store)
+    sensors = SensorRegistry(cfg)
+    registry = Registry(cfg, store, sensors)
     client = MqttClient(cfg.mqtt)
+    bind_sensors(client, sensors, clock)
 
     def publish_set(unit: Unit, payload: dict) -> None:
         client.publish_json(climate_set_topic(unit.cfg.id, unit.cfg.climate_object_id), payload)
@@ -119,7 +123,7 @@ def main() -> None:
 
     app = create_app(
         cfg, registry, verifier, scheduler, clock,
-        light_registry=light_registry, lights=light_controller,
+        light_registry=light_registry, lights=light_controller, sensors=sensors,
     )
     uvicorn.run(app, host=cfg.web.bind, port=cfg.web.port, log_config=None)
 
