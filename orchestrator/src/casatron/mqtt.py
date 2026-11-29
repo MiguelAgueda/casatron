@@ -18,9 +18,10 @@ from typing import Callable
 
 import paho.mqtt.client as paho
 
-from casatron.config import LightGroupConfig, MqttConfig
+from casatron.config import LightGroupConfig, MotionLightConfig, MqttConfig
 from casatron.lights import LightRegistry
 from casatron.registry import Registry, TempReading
+from casatron.sensors import SensorRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,9 @@ def publish_light_command(client: MqttClient, group: LightGroupConfig, payload: 
     the send to a subset; None means every light."""
     for name in (lights if lights is not None else group.lights or (group.z2m_group,)):
         client.publish_json(z2m_set_topic(name), payload)
+
+
+Z2M_BRIDGE_EVENT_TOPIC = f"{Z2M_BASE}/bridge/event"   # device_joined/announce/interview...
 
 
 def z2m_get_topic(name: str) -> str:
@@ -425,3 +429,82 @@ def request_light_group_states(client: MqttClient, registry: LightRegistry) -> N
     """
     for group in registry.groups:
         client.publish_json(z2m_get_topic(group.cfg.z2m_group), {"state": ""})
+
+
+def bind_motion_lights(client: MqttClient, configs: list[MotionLightConfig], controller,
+                       clock) -> None:
+    """Subscribe each motion light's sensors (Z2M device state, retained) and
+    its lights' availability, and route them into the (duck-typed)
+    controller's `.on_sensor(motion_id, sensor, occupied, lux, now, retained)`
+    and `.on_strip_availability(motion_id, online, light)`. `occupied` is the
+    message's boolean `occupancy` and `lux` its numeric `illuminance`, each
+    None when absent or malformed; a message with neither is ignored."""
+    for cfg in configs:
+        for sensor in cfg.sensors:
+
+            def on_sensor(topic: str, payload: str, retain: bool, mid=cfg.id,
+                          sensor=sensor) -> None:
+                data = _parse_z2m_json(f"motion sensor {sensor}", payload)
+                if data is None:
+                    return
+                occupied = data.get("occupancy")
+                if not isinstance(occupied, bool):
+                    occupied = None
+                lux = data.get("illuminance")
+                if isinstance(lux, bool) or not isinstance(lux, (int, float)):
+                    lux = None
+                if occupied is None and lux is None:
+                    return
+                controller.on_sensor(mid, sensor, occupied, lux, clock.now(), retain)
+
+            client.subscribe(z2m_state_topic(sensor), on_sensor, with_retain=True)
+
+        for light in cfg.lights:
+
+            def on_light_avail(topic: str, payload: str, mid=cfg.id, light=light) -> None:
+                online = _parse_availability(f"light {light}", payload)
+                if online is not None:
+                    controller.on_strip_availability(mid, online, light, clock.now())
+
+            client.subscribe(z2m_availability_topic(light), on_light_avail)
+
+    owners: dict[str, list[str]] = {}
+    for cfg in configs:
+        for light in cfg.lights:
+            owners.setdefault(light, []).append(cfg.id)
+    if not owners:
+        return
+
+    def on_bridge_event(topic: str, payload: str, retain: bool) -> None:
+        # A light announces itself when it powers up (plugged back in). Only
+        # live events count; Z2M does not retain these, but be safe.
+        if retain:
+            return
+        data = _parse_z2m_json("bridge event", payload)
+        if data is None or data.get("type") != "device_announce":
+            return
+        dev = data.get("data")
+        name = dev.get("friendly_name") if isinstance(dev, dict) else None
+        for mid in owners.get(name, ()):
+            controller.on_light_rejoined(mid, name, clock.now())
+
+    client.subscribe(Z2M_BRIDGE_EVENT_TOPIC, on_bridge_event, with_retain=True)
+
+def bind_sensors(client: MqttClient, sensors: SensorRegistry, clock) -> None:
+    """Subscribe every tracked Zigbee sensor's state (with its retain flag:
+    a replay never counts as a live temperature) and availability, and route
+    them into the SensorRegistry. Malformed payloads are logged and ignored."""
+    for sensor_id in sensors.ids:
+
+        def on_state(topic: str, payload: str, retain: bool, sensor_id=sensor_id) -> None:
+            data = _parse_z2m_json(f"sensor {sensor_id}", payload)
+            if data is not None:
+                sensors.on_state(sensor_id, data, clock.now(), retain)
+
+        def on_avail(topic: str, payload: str, sensor_id=sensor_id) -> None:
+            online = _parse_availability(f"sensor {sensor_id}", payload)
+            if online is not None:
+                sensors.on_availability(sensor_id, online)
+
+        client.subscribe(z2m_state_topic(sensor_id), on_state, with_retain=True)
+        client.subscribe(z2m_availability_topic(sensor_id), on_avail)

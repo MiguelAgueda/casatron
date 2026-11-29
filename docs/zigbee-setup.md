@@ -247,3 +247,36 @@ Timeline card shows the group and each light's reachability.
 - Pull a light's power: it shows unreachable, and nothing retries per light.
 - Restart Casatron during the evening: it resumes the glide, and never turns
   lights on after `end_time`.
+
+## Motion lights and Zigbee sensors
+
+The example config has a light strip on its stairs with a Hue motion sensor at
+each end (`stairs_strip`, `stairs_motion_bottom`, `stairs_motion_top`); use
+your own names. Tested with Z2M 2.14.3.
+
+1. Pair the strip first, where it will live: it is mains-powered and routes,
+   so the battery sensors join through it when paired in place.
+2. Pair the sensors where they will live. To tell them apart, watch
+   `zigbee2mqtt/<ieee>` and wave at one: it reports `"occupancy": true`.
+3. **Temperature reporting.** Out of the box Z2M configures these sensors to
+   report temperature only on a 1.00 °C change (`reportable_change: 100`, in
+   hundredths) or hourly. Casatron's AC temperature gate can read them, so set
+   both to report any 0.1 °C change (min 60 s, max
+   3600 s unchanged). Re-apply this after any re-pair, battery swap or Z2M
+   re-configure, which restores the defaults:
+
+   ```
+   mosquitto_pub -u casatron -P '<password>' -t zigbee2mqtt/bridge/request/device/reporting/configure \
+     -m '{"id":"stairs_motion_top","endpoint":2,"cluster":"msTemperatureMeasurement","attribute":"measuredValue","minimum_report_interval":60,"maximum_report_interval":3600,"reportable_change":10}'
+   ```
+
+   (and the same for `stairs_motion_bottom`). Z2M answers on
+   `zigbee2mqtt/bridge/response/device/reporting/configure` with
+   `"status":"ok"`; `configured_reportings` in `zigbee2mqtt/bridge/devices`
+   shows the result. Casatron logs `sensor <name>: temperature unchanged for
+   <N> min` if a sensor's value sits still for 6 hours, the usual sign it
+   reverted. Light-level reporting is left at its defaults.
+4. No binding from sensor to strip. Casatron drives the strip from the
+   sensors' `occupancy` (`motion_lights:` in `config.yaml`).
+5. Check on the Pi: walk past a sensor and watch
+   `sudo journalctl -u casatron -f | grep motion`.

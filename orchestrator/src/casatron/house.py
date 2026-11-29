@@ -7,7 +7,8 @@ floor's origin and `lift` raises it.
 
 Placements tie configured devices to rooms. An AC sits on one of the room's
 walls, `at` units from the room's top/left corner along that wall. A light
-group lists its fixtures by Z2M light name, in floor coordinates. `planned`
+group lists its fixtures by Z2M light name, in floor coordinates. A motion
+light (`{ motion: stairs, room: stairs }`) only names its room. `planned`
 entries are drawings only: nothing here subscribes to, schedules or commands
 anything.
 """
@@ -37,6 +38,9 @@ class Stair:
     rect: Rect
     rises: str
     visible_from: float
+    # A room (on any floor) that tapping this stair opens: the upstairs half
+    # of a stairwell drawn as a room downstairs.
+    room: str | None = None
 
 
 @dataclass(frozen=True)
@@ -91,7 +95,8 @@ class House:
                 "rooms": [{"id": r.id, "name": r.name, "rect": list(r.rect),
                            "label_at": list(r.label_at) if r.label_at else None} for r in f.rooms],
                 "stairs": [{"rect": list(s.rect), "rises": s.rises,
-                            "visible_from": s.visible_from} for s in f.stairs],
+                            "visible_from": s.visible_from, "room": s.room}
+                           for s in f.stairs],
                 "openings": [{"along": o.along, "at": o.at, "from": o.start, "to": o.end}
                              for o in f.openings],
                 "decor": [{"kind": d.kind, "room": d.room, "wall": d.wall,
@@ -105,6 +110,8 @@ class House:
 def _placement_json(p: Placement) -> dict:
     if p.kind == "ac":
         return {"kind": "ac", "ref": p.ref, "room": p.room, "wall": p.wall, "at": p.at}
+    if p.kind == "motion":
+        return {"kind": "motion", "ref": p.ref, "room": p.room}
     return {"kind": "lights", "ref": p.ref, "room": p.room,
             "fixtures": {n: [x, y] for n, x, y in p.fixtures}}
 
@@ -198,7 +205,10 @@ def _floor(raw: object, ctx: str, rooms_seen: dict[str, Room]) -> Floor:
         vf = _num(s.get("visible_from", 0), f"{sctx}.visible_from")
         if not 0 <= vf < 1:
             raise ConfigError(f"{sctx}: visible_from must be in [0, 1)")
-        stairs.append(Stair(rect=rect, rises=rises, visible_from=vf))
+        room = s.get("room")
+        if room is not None and not isinstance(room, str):
+            raise ConfigError(f"{sctx}: room must be a room id, got {room!r}")
+        stairs.append(Stair(rect=rect, rises=rises, visible_from=vf, room=room))
     openings = []
     for i, o in enumerate(_list(raw, "openings", ctx)):
         octx = f"{ctx}.openings[{i}]"
@@ -229,19 +239,24 @@ def _floor(raw: object, ctx: str, rooms_seen: dict[str, Room]) -> Floor:
 
 
 def _placement(raw: object, ctx: str, rooms: dict[str, Room], unit_ids: set[str],
-               groups: dict[str, tuple[str, ...]], planned: bool) -> Placement:
+               groups: dict[str, tuple[str, ...]], planned: bool,
+               motion_ids: set[str] | frozenset[str] = frozenset()) -> Placement:
     raw = _dict(raw, ctx)
     if planned:
         kind, ref = raw.get("kind"), None
         if kind not in ("ac", "lights"):
             raise ConfigError(f"{ctx}: kind must be ac or lights, got {kind!r}")
     else:
-        if ("unit" in raw) == ("lights" in raw):
-            raise ConfigError(f"{ctx}: give exactly one of unit or lights")
+        if sum(k in raw for k in ("unit", "lights", "motion")) != 1:
+            raise ConfigError(f"{ctx}: give exactly one of unit, lights or motion")
         if "unit" in raw:
             kind, ref = "ac", raw["unit"]
             if ref not in unit_ids:
                 raise ConfigError(f"{ctx}: unknown unit {ref!r}")
+        elif "motion" in raw:
+            kind, ref = "motion", raw["motion"]
+            if ref not in motion_ids:
+                raise ConfigError(f"{ctx}: unknown motion light {ref!r}")
         else:
             kind, ref = "lights", raw["lights"]
             if ref not in groups:
@@ -253,7 +268,7 @@ def _placement(raw: object, ctx: str, rooms: dict[str, Room], unit_ids: set[str]
     fixtures: list[tuple[str, float, float]] = []
     if kind == "ac":
         wall, at = _wall(raw, room, ctx)
-    elif not planned:
+    elif kind == "lights" and not planned:
         fx = _dict(raw.get("fixtures") or {}, f"{ctx}.fixtures")
         x0, y0, w, h = room.rect
         for name, pos in fx.items():
@@ -267,7 +282,8 @@ def _placement(raw: object, ctx: str, rooms: dict[str, Room], unit_ids: set[str]
     return Placement(kind=kind, ref=ref, room=room.id, wall=wall, at=at, fixtures=tuple(fixtures))
 
 
-def parse_house(raw: object, unit_ids: set[str], groups: dict[str, tuple[str, ...]]) -> House:
+def parse_house(raw: object, unit_ids: set[str], groups: dict[str, tuple[str, ...]],
+                motion_ids: set[str] | frozenset[str] = frozenset()) -> House:
     """Validate the raw `house:` mapping. Raises ConfigError naming the bad path."""
     raw = _dict(raw, "house")
     floors_raw = _list(raw, "floors", "house")
@@ -281,9 +297,14 @@ def parse_house(raw: object, unit_ids: set[str], groups: dict[str, tuple[str, ..
             raise ConfigError(f"house.floors[{i}]: duplicate floor id {floor.id!r}")
         floor_ids.add(floor.id)
         floors.append(floor)
+    for i, floor in enumerate(floors):
+        for j, s in enumerate(floor.stairs):
+            if s.room is not None and s.room not in rooms:
+                raise ConfigError(f"house.floors[{i}].stairs[{j}]: unknown room {s.room!r}")
     devices, placed = [], set()
     for i, d in enumerate(_list(raw, "devices", "house")):
-        p = _placement(d, f"house.devices[{i}]", rooms, unit_ids, groups, planned=False)
+        p = _placement(d, f"house.devices[{i}]", rooms, unit_ids, groups, planned=False,
+                       motion_ids=motion_ids)
         if p.ref in placed:
             raise ConfigError(f"house.devices[{i}]: {p.ref!r} is placed twice")
         placed.add(p.ref)

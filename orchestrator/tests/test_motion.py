@@ -1,0 +1,932 @@
+"""Motion lights: config, the on/off logic, modes and looks, dark-only, the
+settings API, and the Z2M sensor binding.
+No broker: tests drive MotionController methods and client.dispatch()."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from casatron.config import ConfigError, Look, MotionLightConfig, load_config, validate_look
+from casatron.motion import (
+    OFF_TRANSITION_S,
+    ON_TRANSITION_S,
+    MotionController,
+    look_payloads,
+    off_payload,
+)
+from casatron.mqtt import (
+    MqttClient,
+    bind_motion_lights,
+    z2m_availability_topic,
+    z2m_state_topic,
+)
+from casatron.patterns import HUE_EFFECTS
+from casatron.registry import Registry
+from casatron.store import Store
+from casatron.web import create_app
+
+BASE = """
+mqtt: {host: 127.0.0.1, port: 1883, username: u, password: p}
+timezone: America/Los_Angeles
+web: {bind: 127.0.0.1, port: 8080}
+db_path: ":memory:"
+"""
+
+STAIRS = BASE + """
+motion_lights:
+  - id: stairs
+    name: Stairs
+    lights: [stairs_strip]
+    sensors: [stairs_motion_bottom, stairs_motion_top]
+    off_after_s: 30
+    brightness_pct: 10
+    kelvin: 2200
+"""
+
+T0 = datetime(2026, 11, 28, 21, 0, tzinfo=timezone.utc)
+
+
+def load(tmp_path, text):
+    p = tmp_path / "config.yaml"
+    p.write_text(text)
+    return load_config(p)
+
+
+# -- config ---------------------------------------------------------------
+
+def test_motion_only_config_loads_without_location(tmp_path):
+    cfg = load(tmp_path, STAIRS)
+    assert cfg.motion_lights == [MotionLightConfig(
+        id="stairs", name="Stairs", lights=("stairs_strip",),
+        sensors=("stairs_motion_bottom", "stairs_motion_top"),
+        off_after_s=30, motion_look=Look("white", 10, kelvin=2200),
+    )]
+    assert cfg.location is None
+
+
+def test_motion_defaults(tmp_path):
+    cfg = load(tmp_path, BASE + """
+motion_lights:
+  - id: stairs
+    lights: [stairs_strip]
+    sensors: [stairs_motion_bottom]
+""")
+    m = cfg.motion_lights[0]
+    assert m.name == "stairs"
+    assert m.off_after_s == 30
+    assert m.motion_look == Look("white", 10, kelvin=2200)
+    assert m.mode == "auto"
+    assert m.lock_look == Look("white", 100, kelvin=2700)
+    assert m.dark_only is False and m.dark_below_lux == 10
+    assert m.effects == HUE_EFFECTS
+
+
+@pytest.mark.parametrize("block, msg", [
+    ("  - {lights: [a], sensors: [s]}", "missing id"),
+    ("  - {id: x, sensors: [s]}", "lights"),
+    ("  - {id: x, lights: [a]}", "sensors"),
+    ("  - {id: x, lights: [a], sensors: [s], off_after_s: -1}", "off_after_s"),
+    ("  - {id: x, lights: [a], sensors: [s], off_after_s: 4000}", "off_after_s"),
+    ("  - {id: x, lights: [a], sensors: [s], kelvin: 9000}", "kelvin"),
+    ("  - {id: x, lights: [a], sensors: [s], lock_kelvin: 9000}", "lock_kelvin"),
+    ("  - {id: x, lights: [a], sensors: [s], lock_brightness_pct: 0}", "lock_brightness_pct"),
+    ("  - {id: x, lights: [a], sensors: [s], mode: sometimes}", "mode"),
+    ("  - {id: x, lights: [a], sensors: [s], dark_only: maybe}", "dark_only"),
+    ("  - {id: x, lights: [a], sensors: [s], dark_below_lux: 1001}", "dark_below_lux"),
+    ("  - {id: x, lights: [a], sensors: [s], dark_below_lux: -1}", "dark_below_lux"),
+    ("  - {id: x, lights: [a], sensors: [s], effects: candle}", "effects"),
+    ("  - {lights: [a], sensors: [s]}\n  - {id: x, lights: [b], sensors: [t]}",
+     "missing id"),
+    ("  - {id: x, lights: [a], sensors: [s]}\n  - {id: x, lights: [b], sensors: [t]}",
+     "duplicate"),
+])
+def test_motion_config_errors(tmp_path, block, msg):
+    with pytest.raises(ConfigError, match=msg):
+        load(tmp_path, BASE + "motion_lights:\n" + block + "\n")
+
+
+def test_motion_id_may_not_collide_with_unit(tmp_path):
+    with pytest.raises(ConfigError, match="collides"):
+        load(tmp_path, BASE + """
+units:
+  - id: stairs
+    climate_object_id: ac
+motion_lights:
+  - {id: stairs, lights: [a], sensors: [s]}
+""")
+
+
+def test_config_lock_and_dark_fields(tmp_path):
+    cfg = load(tmp_path, BASE + """
+motion_lights:
+  - id: stairs
+    lights: [stairs_strip]
+    sensors: [stairs_motion_bottom]
+    mode: on
+    lock_brightness_pct: 80
+    lock_kelvin: 3000
+    dark_only: true
+    dark_below_lux: 25
+    effects: [candle, sparkle]
+""")
+    m = cfg.motion_lights[0]
+    assert m.mode == "on"            # bare YAML `on` is True: read as the mode "on"
+    assert m.lock_look == Look("white", 80, kelvin=3000)
+    assert m.dark_only is True and m.dark_below_lux == 25
+    assert m.effects == ("candle", "sparkle")
+    cfg = load(tmp_path, BASE + """
+motion_lights:
+  - {id: stairs, lights: [l], sensors: [s], mode: off}
+""")
+    assert cfg.motion_lights[0].mode == "off"
+
+
+def test_config_rejects_unknown_effect(tmp_path):
+    with pytest.raises(ConfigError, match="unknown effect 'disco'"):
+        load(tmp_path, BASE + """
+motion_lights:
+  - {id: stairs, lights: [l], sensors: [s], effects: [candle, disco]}
+""")
+
+
+def test_validate_look():
+    fx = ("candle", "sparkle")
+    assert validate_look({"kind": "white", "brightness_pct": 40, "kelvin": 2200}, fx, "x") \
+        == Look("white", 40, kelvin=2200)
+    assert validate_look({"kind": "color", "brightness_pct": 5, "color": "#FF8800"}, fx, "x") \
+        == Look("color", 5, color="#ff8800")
+    assert validate_look({"kind": "effect", "brightness_pct": 60, "effect": "candle"}, fx, "x") \
+        == Look("effect", 60, effect="candle")
+    for bad in ({"kind": "white", "brightness_pct": 40},
+                {"kind": "white", "brightness_pct": 0, "kelvin": 2200},
+                {"kind": "white", "brightness_pct": True, "kelvin": 2200},
+                {"kind": "white", "brightness_pct": 40, "kelvin": 1999},
+                {"kind": "color", "brightness_pct": 40, "color": "red"},
+                {"kind": "effect", "brightness_pct": 40, "effect": "opal"},
+                {"kind": "disco", "brightness_pct": 40},
+                {"kind": "white", "brightness_pct": 40, "kelvin": 2200, "hue": 3},
+                "white"):
+        with pytest.raises(ConfigError):
+            validate_look(bad, fx, "x")
+
+
+# -- payloads -------------------------------------------------------------
+
+def test_payloads_carry_brightness_and_color_together():
+    assert look_payloads(Look("white", 10, kelvin=2200), effect_running=False) == [
+        {"state": "ON", "brightness": 25, "color_temp": 455, "transition": ON_TRANSITION_S}]
+    assert look_payloads(Look("color", 50, color="#ff8800"), effect_running=False) == [
+        {"state": "ON", "brightness": 127, "color": {"hex": "#ff8800"},
+         "transition": ON_TRANSITION_S}]
+    assert off_payload() == {"state": "OFF", "transition": OFF_TRANSITION_S}
+
+
+def test_effect_payload_brightness_before_effect():
+    (p,) = look_payloads(Look("effect", 60, effect="candle"), effect_running=False)
+    assert p == {"state": "ON", "brightness": 152, "effect": "candle"}
+    assert list(p) == ["state", "brightness", "effect"]
+
+
+def test_leaving_an_effect_stops_it_first():
+    assert look_payloads(Look("white", 10, kelvin=2200), effect_running=True) == [
+        {"effect": "stop_hue_effect"},
+        {"state": "ON", "brightness": 25, "color_temp": 455, "transition": ON_TRANSITION_S}]
+    # Effect to effect: the new effect replaces the old one, no stop.
+    assert look_payloads(Look("effect", 60, effect="sparkle"), effect_running=True) == [
+        {"state": "ON", "brightness": 152, "effect": "sparkle"}]
+
+
+# -- controller -----------------------------------------------------------
+
+class Recorder:
+    def __init__(self):
+        self.sent: list[tuple[str, str | None]] = []   # (motion id, "ON"/"OFF"/None)
+        self.payloads: list[dict] = []
+
+    def __call__(self, cfg, payload):
+        self.sent.append((cfg.id, payload.get("state")))
+        self.payloads.append(payload)
+
+
+def mcfg(off_after_s=30, sensors=("bottom", "top"), **kw):
+    return MotionLightConfig(id="stairs", name="Stairs", lights=("strip",),
+                             sensors=tuple(sensors), off_after_s=off_after_s,
+                             motion_look=Look("white", 10, kelvin=2200), **kw)
+
+
+def make(off_after_s=30, sensors=("bottom", "top"), store=None, sensor_names=None, **kw):
+    rec = Recorder()
+    c = MotionController([mcfg(off_after_s, sensors, **kw)], rec, clock=None, store=store,
+                         sensor_names=sensor_names)
+    return c, rec
+
+
+WHITE_10 = {"state": "ON", "brightness": 25, "color_temp": 455, "transition": ON_TRANSITION_S}
+LOCK_WHITE = {"state": "ON", "brightness": 254, "color_temp": 370, "transition": ON_TRANSITION_S}
+OFF = {"state": "OFF", "transition": OFF_TRANSITION_S}
+
+
+def s(n):
+    return T0 + timedelta(seconds=n)
+
+
+def test_motion_turns_on_then_off_after_delay():
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    assert rec.sent == [("stairs", "ON")]
+    assert rec.payloads == [WHITE_10]
+    c.on_sensor("stairs", "bottom", False, None, T0 + timedelta(seconds=10), retained=False)
+    c.tick(T0 + timedelta(seconds=39))
+    assert rec.sent == [("stairs", "ON")]
+    c.tick(T0 + timedelta(seconds=40))
+    assert rec.sent == [("stairs", "ON"), ("stairs", "OFF")]
+    c.tick(T0 + timedelta(seconds=60))
+    assert rec.sent == [("stairs", "ON"), ("stairs", "OFF")]
+
+
+def test_stays_on_while_any_sensor_sees_motion():
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    c.on_sensor("stairs", "top", True, None, T0 + timedelta(seconds=5), retained=False)
+    c.on_sensor("stairs", "bottom", False, None, T0 + timedelta(seconds=10), retained=False)
+    c.tick(T0 + timedelta(seconds=120))
+    assert rec.sent == [("stairs", "ON")]          # top still sees motion
+    c.on_sensor("stairs", "top", False, None, T0 + timedelta(seconds=130), retained=False)
+    c.tick(T0 + timedelta(seconds=160))
+    assert rec.sent == [("stairs", "ON"), ("stairs", "OFF")]
+
+
+def test_new_motion_during_countdown_cancels_off_without_resending_on():
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    c.on_sensor("stairs", "bottom", False, None, T0 + timedelta(seconds=10), retained=False)
+    c.on_sensor("stairs", "top", True, None, T0 + timedelta(seconds=20), retained=False)
+    c.tick(T0 + timedelta(seconds=100))
+    assert rec.sent == [("stairs", "ON")]
+
+
+def test_repeated_reports_do_not_republish():
+    """Z2M repeats occupancy in every state message (battery, illuminance...)."""
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    c.on_sensor("stairs", "bottom", True, None, T0 + timedelta(seconds=1), retained=False)
+    c.on_sensor("stairs", "bottom", False, None, T0 + timedelta(seconds=10), retained=False)
+    c.on_sensor("stairs", "bottom", False, None, T0 + timedelta(seconds=35), retained=False)
+    c.tick(T0 + timedelta(seconds=40))              # timer from t=10, not restarted at 35
+    assert rec.sent == [("stairs", "ON"), ("stairs", "OFF")]
+    c.on_sensor("stairs", "bottom", False, None, T0 + timedelta(seconds=50), retained=False)
+    c.tick(T0 + timedelta(seconds=200))
+    assert rec.sent == [("stairs", "ON"), ("stairs", "OFF")]
+
+
+def test_zero_delay_turns_off_immediately():
+    c, rec = make(off_after_s=0)
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    c.on_sensor("stairs", "bottom", False, None, T0 + timedelta(seconds=10), retained=False)
+    assert rec.sent == [("stairs", "ON"), ("stairs", "OFF")]
+
+
+def test_retained_motion_is_never_acted_on():
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=True)
+    assert rec.sent == []
+
+
+def test_startup_turns_strip_off_when_nothing_moves():
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", False, None, T0, retained=True)
+    c.startup(T0)
+    assert rec.sent == [("stairs", "OFF")]
+
+
+def test_startup_with_stale_retained_motion_turns_off_after_delay():
+    """A retained occupancy:true may be stale (its 'false' was missed)."""
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=True)
+    c.startup(T0)
+    assert rec.sent == []
+    c.tick(T0 + timedelta(seconds=30))
+    assert rec.sent == [("stairs", "OFF")]
+
+
+def test_startup_leaves_live_motion_alone():
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    c.startup(T0 + timedelta(seconds=5))
+    c.tick(T0 + timedelta(seconds=120))
+    assert rec.sent == [("stairs", "ON")]
+
+
+def test_unknown_ids_are_ignored():
+    c, rec = make()
+    c.on_sensor("nope", "bottom", True, None, T0, retained=False)
+    c.on_sensor("stairs", "nope", True, None, T0, retained=False)
+    assert rec.sent == []
+
+
+# -- modes ----------------------------------------------------------------
+
+def test_lock_on_ignores_motion_and_publishes_lock_look():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, T0)
+    assert rec.payloads == [LOCK_WHITE]
+    c.on_sensor("stairs", "bottom", True, None, s(5), retained=False)
+    c.on_sensor("stairs", "bottom", False, None, s(10), retained=False)
+    c.tick(s(100))
+    assert rec.payloads == [LOCK_WHITE]
+    assert c.state_json("stairs", s(100))["why"] == "on · locked"
+
+
+def test_lock_off_turns_off_and_ignores_motion():
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    c.update_settings("stairs", {"mode": "off"}, s(1))
+    assert rec.payloads == [WHITE_10, OFF]
+    c.on_sensor("stairs", "bottom", False, None, s(5), retained=False)
+    c.on_sensor("stairs", "top", True, None, s(10), retained=False)
+    c.tick(s(100))
+    assert rec.payloads == [WHITE_10, OFF]
+    assert c.state_json("stairs", s(100))["why"] == "off · locked"
+
+
+def test_back_to_auto_off_unless_motion():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, T0)
+    c.update_settings("stairs", {"mode": "auto"}, s(1))
+    assert rec.payloads == [LOCK_WHITE, OFF]
+
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, T0)
+    c.on_sensor("stairs", "bottom", True, 0, s(1), retained=False)   # locked: no publish
+    assert rec.payloads == [LOCK_WHITE]
+    c.update_settings("stairs", {"mode": "auto"}, s(2))
+    assert rec.payloads == [LOCK_WHITE, WHITE_10]                   # motion look, not off
+    c.on_sensor("stairs", "bottom", False, 0, s(10), retained=False)
+    c.tick(s(39))
+    assert rec.payloads == [LOCK_WHITE, WHITE_10]
+    c.tick(s(40))
+    assert rec.payloads == [LOCK_WHITE, WHITE_10, OFF]
+
+
+def test_back_to_auto_with_bright_motion_under_dark_only_turns_off():
+    c, rec = make(dark_only=True)
+    c.update_settings("stairs", {"mode": "on"}, T0)
+    c.on_sensor("stairs", "top", True, 207, s(1), retained=False)
+    c.update_settings("stairs", {"mode": "auto"}, s(2))
+    assert rec.payloads == [LOCK_WHITE, OFF]
+
+
+def test_same_mode_again_does_nothing():
+    """Re-posting Auto during a countdown must not cut the countdown short."""
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    c.on_sensor("stairs", "bottom", False, None, s(5), retained=False)
+    c.update_settings("stairs", {"mode": "auto"}, s(6))
+    assert rec.payloads == [WHITE_10]
+    c.tick(s(35))
+    assert rec.payloads == [WHITE_10, OFF]
+
+
+def test_modes_and_looks_persist_and_reassert_at_startup():
+    store = Store(":memory:")
+    c, rec = make(store=store)
+    look = {"kind": "color", "brightness_pct": 50, "color": "#ff8800"}
+    c.update_settings("stairs", {"mode": "on", "lock_look": look, "off_after_s": 90}, T0)
+    assert store.get_overrides("stairs") == {"mode": "on", "lock_look": look,
+                                             "off_after_s": 90}
+    color_on = {"state": "ON", "brightness": 127, "color": {"hex": "#ff8800"},
+                "transition": ON_TRANSITION_S}
+    assert rec.payloads == [color_on]
+
+    c2, rec2 = make(store=store)
+    st = c2.state_json("stairs", T0)
+    assert st["mode"] == "on" and st["lock_look"] == look and st["off_after_s"] == 90
+    c2.on_sensor("stairs", "bottom", False, None, T0, retained=True)
+    c2.startup(T0)
+    assert rec2.payloads == [color_on]
+
+    c2.update_settings("stairs", {"mode": "off"}, s(1))
+    c3, rec3 = make(store=store)
+    c3.on_sensor("stairs", "bottom", True, None, T0, retained=True)
+    c3.startup(T0)
+    assert rec3.payloads == [OFF]
+    c3.tick(s(100))
+    assert rec3.payloads == [OFF]
+
+
+def test_lock_on_reasserted_at_startup_even_after_live_motion():
+    store = Store(":memory:")
+    store.set_overrides("stairs", {"mode": "on"})
+    c, rec = make(store=store)
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    assert rec.payloads == []
+    c.startup(s(5))
+    assert rec.payloads == [LOCK_WHITE]
+
+
+def test_auto_after_restart_keeps_startup_rule():
+    store = Store(":memory:")
+    store.set_overrides("stairs", {"mode": "auto", "motion_look":
+                                   {"kind": "white", "brightness_pct": 40, "kelvin": 2200}})
+    c, rec = make(store=store)
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=True)
+    c.startup(T0)
+    assert rec.payloads == []
+    c.tick(s(30))
+    assert rec.payloads == [OFF]
+
+
+def test_bad_stored_override_falls_back_to_config():
+    store = Store(":memory:")
+    store.set_overrides("stairs", {"mode": "sometimes", "off_after_s": 60,
+                                   "motion_look": {"kind": "effect", "brightness_pct": 50,
+                                                   "effect": "candle"}})
+    c, rec = make(store=store, effects=("sparkle",))
+    st = c.state_json("stairs", T0)
+    assert st["mode"] == "auto"
+    assert st["off_after_s"] == 60
+    assert st["motion_look"] == {"kind": "white", "brightness_pct": 10, "kelvin": 2200}
+
+
+# -- dark-only ------------------------------------------------------------
+
+def test_dark_only_uses_triggering_sensor_lux():
+    c, rec = make(sensor_names={"top": "Stairs top"})
+    c.update_settings("stairs", {"dark_only": True}, T0)
+    c.on_sensor("stairs", "bottom", None, 0, s(1), retained=False)
+    c.on_sensor("stairs", "top", None, 207, s(1), retained=False)
+    c.on_sensor("stairs", "top", True, None, s(2), retained=False)
+    assert rec.payloads == []
+    assert c.state_json("stairs", s(2))["why"] == "off · dark-only: 207 lux at Stairs top"
+    assert c.state_json("stairs", s(2))["lit"] is False
+    c.on_sensor("stairs", "bottom", True, None, s(3), retained=False)
+    assert rec.payloads == [WHITE_10]
+
+
+def test_dark_only_lux_in_the_same_message_counts():
+    c, rec = make(dark_only=True)
+    c.on_sensor("stairs", "top", None, 0, s(1), retained=False)
+    c.on_sensor("stairs", "top", True, 207, s(2), retained=False)
+    assert rec.payloads == []
+    c.on_sensor("stairs", "top", False, 207, s(10), retained=False)
+    assert c.state_json("stairs", s(10))["why"] == "off · no motion"
+    c.on_sensor("stairs", "top", True, 9, s(20), retained=False)
+    assert rec.payloads == [WHITE_10]
+
+
+def test_dark_only_missing_lux_counts_as_dark():
+    c, rec = make(dark_only=True)
+    c.on_sensor("stairs", "bottom", None, 500, s(1), retained=False)
+    c.on_sensor("stairs", "top", True, None, s(2), retained=False)
+    assert rec.payloads == [WHITE_10]
+
+
+def test_dark_only_threshold_is_strict():
+    c, rec = make(dark_only=True, dark_below_lux=10)
+    c.on_sensor("stairs", "top", True, 10, s(1), retained=False)
+    assert rec.payloads == []
+    c.update_settings("stairs", {"dark_below_lux": 11}, s(2))
+    c.on_sensor("stairs", "bottom", True, 10, s(3), retained=False)
+    assert rec.payloads == [WHITE_10]
+
+
+def test_lit_strip_stays_on_when_its_glow_raises_lux():
+    c, rec = make(dark_only=True)
+    c.on_sensor("stairs", "bottom", True, 0, T0, retained=False)
+    assert rec.payloads == [WHITE_10]
+    c.on_sensor("stairs", "bottom", True, 300, s(2), retained=False)
+    c.on_sensor("stairs", "top", True, 300, s(4), retained=False)
+    c.on_sensor("stairs", "bottom", False, 300, s(10), retained=False)
+    c.tick(s(60))
+    assert rec.payloads == [WHITE_10]
+    c.on_sensor("stairs", "top", False, 300, s(70), retained=False)
+    c.tick(s(100))
+    assert rec.payloads == [WHITE_10, OFF]
+
+
+# -- looks ----------------------------------------------------------------
+
+def test_look_edit_applies_now_when_showing():
+    c, rec = make()
+    c.update_settings("stairs", {"motion_look":
+                                 {"kind": "white", "brightness_pct": 20, "kelvin": 2200}}, T0)
+    assert rec.payloads == []                      # not lit: nothing to update
+    c.on_sensor("stairs", "bottom", True, None, s(1), retained=False)
+    assert rec.payloads[-1]["brightness"] == 51
+    rec.payloads.clear()
+    c.update_settings("stairs", {"motion_look":
+                                 {"kind": "white", "brightness_pct": 40, "kelvin": 2200}}, s(2))
+    assert rec.payloads == [{"state": "ON", "brightness": 102, "color_temp": 455,
+                             "transition": ON_TRANSITION_S}]
+    c.update_settings("stairs", {"lock_look":
+                                 {"kind": "white", "brightness_pct": 70, "kelvin": 3000}}, s(3))
+    assert len(rec.payloads) == 1                  # the lock look is not showing in auto
+
+
+def test_lock_look_edit_applies_now_in_lock_on():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, T0)
+    c.update_settings("stairs", {"lock_look":
+                                 {"kind": "color", "brightness_pct": 50, "color": "#00ff00"}}, s(1))
+    assert rec.payloads == [LOCK_WHITE, {"state": "ON", "brightness": 127,
+                                         "color": {"hex": "#00ff00"},
+                                         "transition": ON_TRANSITION_S}]
+    c.update_settings("stairs", {"motion_look":
+                                 {"kind": "white", "brightness_pct": 40, "kelvin": 2200}}, s(2))
+    assert len(rec.payloads) == 2
+
+
+def test_effect_to_white_stops_effect_first():
+    c, rec = make()
+    c.update_settings("stairs", {"motion_look":
+                                 {"kind": "effect", "brightness_pct": 10, "effect": "candle"}}, T0)
+    c.on_sensor("stairs", "bottom", True, None, s(1), retained=False)
+    assert rec.payloads == [{"state": "ON", "brightness": 25, "effect": "candle"}]
+    rec.payloads.clear()
+    c.update_settings("stairs", {"motion_look":
+                                 {"kind": "white", "brightness_pct": 10, "kelvin": 2200}}, s(2))
+    assert rec.payloads == [{"effect": "stop_hue_effect"}, WHITE_10]
+
+
+def test_effect_lock_to_auto_motion_white_stops_effect_first():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on", "lock_look":
+                                 {"kind": "effect", "brightness_pct": 60, "effect": "candle"}}, T0)
+    assert rec.payloads == [{"state": "ON", "brightness": 152, "effect": "candle"}]
+    c.on_sensor("stairs", "bottom", True, None, s(1), retained=False)
+    c.update_settings("stairs", {"mode": "auto"}, s(2))
+    assert rec.payloads[1:] == [{"effect": "stop_hue_effect"}, WHITE_10]
+
+
+def test_effect_resent_when_turning_on_again():
+    c, rec = make(off_after_s=0)
+    c.update_settings("stairs", {"motion_look":
+                                 {"kind": "effect", "brightness_pct": 10, "effect": "candle"}}, T0)
+    candle = {"state": "ON", "brightness": 25, "effect": "candle"}
+    c.on_sensor("stairs", "bottom", True, None, s(1), retained=False)
+    c.on_sensor("stairs", "bottom", False, None, s(2), retained=False)
+    c.on_sensor("stairs", "bottom", True, None, s(3), retained=False)
+    assert rec.payloads == [candle, OFF, candle]
+
+
+# -- off delay ------------------------------------------------------------
+
+def test_off_delay_edit_keeps_running_countdown():
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    c.on_sensor("stairs", "bottom", False, None, s(10), retained=False)
+    c.update_settings("stairs", {"off_after_s": 120}, s(20))
+    assert c.state_json("stairs", s(20))["off_at"] == s(40).isoformat()
+    c.tick(s(40))
+    assert rec.payloads == [WHITE_10, OFF]
+    c.on_sensor("stairs", "bottom", True, None, s(50), retained=False)
+    c.on_sensor("stairs", "bottom", False, None, s(60), retained=False)
+    c.tick(s(179))
+    assert rec.payloads == [WHITE_10, OFF, WHITE_10]
+    c.tick(s(180))
+    assert rec.payloads == [WHITE_10, OFF, WHITE_10, OFF]
+
+
+# -- settings validation ---------------------------------------------------
+
+@pytest.mark.parametrize("changes", [
+    {},
+    {"mode": "sometimes"},
+    {"mode": True},
+    {"off_after_s": 4000},
+    {"off_after_s": -1},
+    {"off_after_s": "30"},
+    {"dark_only": "yes"},
+    {"dark_below_lux": -1},
+    {"dark_below_lux": 1001},
+    {"motion_look": {"kind": "effect", "brightness_pct": 50, "effect": "disco"}},
+    {"lock_look": {"kind": "color", "brightness_pct": 50, "color": "red"}},
+    {"lock_look": "white"},
+    {"brightness_pct": 50},
+    {"mode": "on", "off_after_s": 4000},
+])
+def test_settings_validation(changes):
+    store = Store(":memory:")
+    c, rec = make(store=store)
+    with pytest.raises((ValueError, ConfigError)):
+        c.update_settings("stairs", changes, T0)
+    assert store.get_overrides("stairs") == {}
+    assert rec.payloads == []
+    assert c.state_json("stairs", T0)["mode"] == "auto"
+
+
+def test_update_settings_unknown_id():
+    c, rec = make()
+    with pytest.raises(KeyError):
+        c.update_settings("nope", {"mode": "on"}, T0)
+
+
+def test_settings_changes_are_logged(caplog):
+    c, rec = make()
+    with caplog.at_level("INFO", logger="casatron.motion"):
+        c.update_settings("stairs", {"mode": "on", "off_after_s": 45}, T0)
+    text = caplog.text
+    assert "motion stairs: settings" in text and "off_after_s" in text
+    assert "motion stairs: mode -> on" in text
+
+
+# -- state ----------------------------------------------------------------
+
+def test_why_strings():
+    c, rec = make(sensor_names={"bottom": "Stairs bottom"})
+    assert c.state_json("stairs", T0)["why"] == "off · no motion"
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    assert c.state_json("stairs", T0)["why"] == "on · motion at Stairs bottom"
+    c.on_sensor("stairs", "top", True, None, s(1), retained=False)
+    assert c.state_json("stairs", s(1))["why"] == "on · motion at top"   # no display name
+    c.on_sensor("stairs", "bottom", False, None, s(2), retained=False)
+    c.on_sensor("stairs", "top", False, None, s(5), retained=False)
+    assert c.state_json("stairs", s(5))["why"] == "on · off in 30s"
+    assert c.state_json("stairs", s(20.5))["why"] == "on · off in 15s"
+    c.tick(s(35))
+    assert c.state_json("stairs", s(35))["why"] == "off · no motion"
+
+
+def test_state_json_shape_and_strip_online():
+    c, rec = make()
+    st = c.state_json("stairs", T0)
+    assert st == {
+        "id": "stairs", "name": "Stairs", "mode": "auto", "lit": False,
+        "why": "off · no motion",
+        "motion_look": {"kind": "white", "brightness_pct": 10, "kelvin": 2200},
+        "lock_look": {"kind": "white", "brightness_pct": 100, "kelvin": 2700},
+        "off_after_s": 30, "off_at": None,
+        "dark_only": False, "dark_below_lux": 10,
+        "sensors": ["bottom", "top"],
+        "effects": list(HUE_EFFECTS),
+        "strip_online": None,
+    }
+    c.on_strip_availability("stairs", False, "strip")
+    assert c.state_json("stairs", T0)["strip_online"] is False
+    c.on_strip_availability("stairs", True, "strip")
+    assert c.state_json("stairs", T0)["strip_online"] is True
+    assert c.ids == ["stairs"]
+
+
+# -- web API --------------------------------------------------------------
+
+class StubVerifier:
+    def is_awaiting(self, unit_id):
+        return False
+
+
+class FixedClock:
+    def __init__(self, now):
+        self._now = now
+
+    def now(self):
+        return self._now
+
+
+def test_api_motion_settings_and_state(tmp_path):
+    cfg = load(tmp_path, STAIRS)
+    store = Store(":memory:")
+    rec = Recorder()
+    clock = FixedClock(T0)
+    motion = MotionController(cfg.motion_lights, rec, clock, store=store,
+                              sensor_names={"stairs_motion_top": "Stairs top"})
+    app = create_app(cfg, Registry(cfg, store), StubVerifier(), None, clock, motion=motion)
+    client = TestClient(app)
+
+    look = {"kind": "effect", "brightness_pct": 60, "effect": "candle"}
+    r = client.post("/api/motion/stairs/settings",
+                    json={"mode": "on", "lock_look": look, "dark_only": True,
+                          "dark_below_lux": 25, "off_after_s": 45})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert rec.payloads == [{"state": "ON", "brightness": 152, "effect": "candle"}]
+    (st,) = client.get("/api/state").json()["motion_lights"]
+    assert st == {
+        "id": "stairs", "name": "Stairs", "mode": "on", "lit": True, "why": "on · locked",
+        "motion_look": {"kind": "white", "brightness_pct": 10, "kelvin": 2200},
+        "lock_look": look,
+        "off_after_s": 45, "off_at": None,
+        "dark_only": True, "dark_below_lux": 25,
+        "sensors": ["stairs_motion_bottom", "stairs_motion_top"],
+        "effects": list(HUE_EFFECTS),
+        "strip_online": None,
+    }
+
+    for bad in ({"mode": "sometimes"}, {"off_after_s": 4000}, [], {},
+                {"motion_look": {"kind": "color", "brightness_pct": 5, "color": "red"}}):
+        r = client.post("/api/motion/stairs/settings", json=bad)
+        assert r.status_code == 422, bad
+        assert isinstance(r.json()["detail"], str)
+    assert client.post("/api/motion/nope/settings", json={"mode": "on"}).status_code == 404
+
+
+def test_api_motion_absent(cfg, registry, clock):
+    """No motion lights: state lists none and the endpoint is 404."""
+    client = TestClient(create_app(cfg, registry, StubVerifier(), None, clock))
+    assert client.get("/api/state").json()["motion_lights"] == []
+    assert client.post("/api/motion/stairs/settings", json={"mode": "on"}).status_code == 404
+
+
+# -- MQTT binding ---------------------------------------------------------
+
+class StubClock:
+    def now(self):
+        return T0
+
+
+class StubMotion:
+    def __init__(self):
+        self.calls = []
+        self.avail = []
+
+    def on_sensor(self, mid, sensor, occupied, lux, now, retained):
+        self.calls.append((mid, sensor, occupied, lux, retained))
+
+    def on_strip_availability(self, mid, online, light=None, now=None):
+        self.avail.append((mid, online, light))
+
+    def on_light_rejoined(self, mid, light, now):
+        self.calls.append(("rejoined", mid, light))
+
+
+def test_binding_routes_occupancy_and_lux(tmp_path):
+    cfg = load(tmp_path, STAIRS)
+    client = MqttClient(cfg.mqtt)
+    stub = StubMotion()
+    bind_motion_lights(client, cfg.motion_lights, stub, StubClock())
+    top = z2m_state_topic("stairs_motion_top")
+    client.dispatch(top, json.dumps({"occupancy": True, "battery": 100, "illuminance": 207}))
+    client.dispatch(top, json.dumps({"occupancy": False}), retain=True)
+    client.dispatch(top, json.dumps({"illuminance": 3}))     # lux only
+    client.dispatch(top, json.dumps({"battery": 99}))        # neither: ignored
+    client.dispatch(top, "not json")
+    client.dispatch(top, json.dumps({"occupancy": "yes", "illuminance": True}))  # ignored
+    client.dispatch(top, json.dumps({"occupancy": "yes", "illuminance": 5.5}))   # lux kept
+    assert stub.calls == [
+        ("stairs", "stairs_motion_top", True, 207, False),
+        ("stairs", "stairs_motion_top", False, None, True),
+        ("stairs", "stairs_motion_top", None, 3, False),
+        ("stairs", "stairs_motion_top", None, 5.5, False),
+    ]
+
+
+def test_binding_routes_strip_availability(tmp_path):
+    cfg = load(tmp_path, STAIRS)
+    client = MqttClient(cfg.mqtt)
+    stub = StubMotion()
+    bind_motion_lights(client, cfg.motion_lights, stub, StubClock())
+    client.dispatch(z2m_availability_topic("stairs_strip"), json.dumps({"state": "offline"}))
+    client.dispatch(z2m_availability_topic("stairs_strip"), "online")
+    client.dispatch(z2m_availability_topic("stairs_strip"), "garbage")
+    assert stub.avail == [("stairs", False, "stairs_strip"), ("stairs", True, "stairs_strip")]
+
+
+# -- strip plugged back in ------------------------------------------------
+
+STOP = {"effect": "stop_hue_effect"}
+
+
+def test_rejoin_reasserts_lock_look_after_a_short_wait():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, s(0))
+    rec.payloads.clear()
+    c.on_light_rejoined("stairs", "strip", s(10))
+    c.tick(s(11))
+    assert rec.payloads == []
+    c.tick(s(12))
+    assert rec.payloads == [STOP, LOCK_WHITE]
+    c.tick(s(20))
+    assert rec.payloads == [STOP, LOCK_WHITE]          # once
+
+
+def test_rejoin_in_auto_while_dark_sends_off():
+    c, rec = make()
+    c.startup(s(0))
+    rec.payloads.clear()
+    c.on_light_rejoined("stairs", "strip", s(10))
+    c.tick(s(12))
+    assert rec.payloads == [OFF]
+
+
+def test_rejoin_in_auto_while_lit_sends_motion_look_and_keeps_countdown():
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, s(0), retained=False)
+    c.on_sensor("stairs", "bottom", False, None, s(5), retained=False)   # off at 35
+    rec.payloads.clear()
+    c.on_light_rejoined("stairs", "strip", s(10))
+    c.tick(s(12))
+    assert rec.payloads == [STOP, WHITE_10]
+    c.tick(s(35))
+    assert rec.payloads == [STOP, WHITE_10, OFF]
+
+
+def test_rejoin_locked_off_sends_off():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "off"}, s(0))
+    rec.payloads.clear()
+    c.on_light_rejoined("stairs", "strip", s(10))
+    c.tick(s(12))
+    assert rec.payloads == [OFF]
+
+
+def test_rejoin_of_unknown_light_is_ignored():
+    c, rec = make()
+    c.startup(s(0))
+    rec.payloads.clear()
+    c.on_light_rejoined("stairs", "other", s(10))
+    c.on_light_rejoined("nope", "strip", s(10))
+    c.tick(s(20))
+    assert rec.payloads == []
+
+
+def test_back_online_after_offline_reasserts():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, s(0))
+    c.on_strip_availability("stairs", True, "strip", s(0))     # first report: nothing
+    c.on_strip_availability("stairs", False, "strip", s(5))
+    rec.payloads.clear()
+    c.on_strip_availability("stairs", True, "strip", s(600))
+    c.tick(s(602))
+    assert rec.payloads == [STOP, LOCK_WHITE]
+    c.on_strip_availability("stairs", True, "strip", s(700))   # still online: nothing
+    c.tick(s(710))
+    assert rec.payloads == [STOP, LOCK_WHITE]
+
+
+def test_binding_routes_device_announce(tmp_path):
+    cfg = load(tmp_path, STAIRS)
+    client = MqttClient(cfg.mqtt)
+    stub = StubMotion()
+    bind_motion_lights(client, cfg.motion_lights, stub, StubClock())
+    ev = "zigbee2mqtt/bridge/event"
+    client.dispatch(ev, json.dumps({"type": "device_announce",
+                                    "data": {"friendly_name": "stairs_strip",
+                                             "ieee_address": "0x0017880100000001"}}))
+    client.dispatch(ev, json.dumps({"type": "device_announce",
+                                    "data": {"friendly_name": "play_left"}}))
+    client.dispatch(ev, json.dumps({"type": "device_joined",
+                                    "data": {"friendly_name": "stairs_strip"}}))
+    client.dispatch(ev, json.dumps({"type": "device_announce",
+                                    "data": {"friendly_name": "stairs_strip"}}), retain=True)
+    client.dispatch(ev, "garbage")
+    assert [c for c in stub.calls if c[0] == "rejoined"] == [("rejoined", "stairs", "stairs_strip")]
+
+
+# -- review fixes ---------------------------------------------------------
+
+def test_retained_all_clear_after_reconnect_starts_countdown():
+    """The live 'false' was missed while disconnected; the reconnect replays it
+    retained. The strip must still go off, never stay lit all night."""
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, s(0), retained=False)
+    c.on_sensor("stairs", "bottom", False, None, s(60), retained=True)
+    c.tick(s(89))
+    assert rec.sent == [("stairs", "ON")]
+    c.tick(s(90))
+    assert rec.sent == [("stairs", "ON"), ("stairs", "OFF")]
+
+
+def test_retained_true_still_never_turns_on():
+    c, rec = make()
+    c.startup(s(0))
+    rec.sent.clear()
+    c.on_sensor("stairs", "bottom", True, None, s(5), retained=True)
+    c.tick(s(100))
+    assert rec.sent == []
+
+
+def test_startup_after_live_all_clear_report_sends_off():
+    """A battery/lux report inside the settle window carries occupancy:false
+    live; the strip may still be lit from before the restart."""
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", False, 3.0, s(0), retained=False)
+    c.startup(s(5))
+    assert rec.sent == [("stairs", "OFF")]
+
+
+def test_lock_to_auto_ignores_stale_retained_motion():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, s(0))
+    c.on_sensor("stairs", "top", True, None, s(1), retained=True)   # stale replay
+    rec.sent.clear()
+    c.update_settings("stairs", {"mode": "auto"}, s(10))
+    assert rec.sent == [("stairs", "OFF")]
+
+
+def test_lock_to_auto_trusts_live_motion():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, s(0))
+    c.on_sensor("stairs", "top", True, None, s(1), retained=False)
+    rec.sent.clear()
+    rec.payloads.clear()
+    c.update_settings("stairs", {"mode": "auto"}, s(10))
+    assert rec.sent == [("stairs", "ON")]
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_settings_reject_non_finite_numbers(bad):
+    c, rec = make()
+    with pytest.raises((ValueError, ConfigError)):
+        c.update_settings("stairs", {"off_after_s": bad}, s(0))

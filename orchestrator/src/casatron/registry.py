@@ -7,11 +7,13 @@ file default. Overrides therefore win over the file on restart.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
+import logging
+from datetime import datetime, timedelta
 
 from casatron import suspend
 from casatron.config import (
+    TEMP_SOURCE_NODE,
+    TEMP_SOURCE_NONE,
     Config,
     ScheduleConfig,
     TempGateConfig,
@@ -21,27 +23,35 @@ from casatron.config import (
     parse_hhmm,
     validate_setpoint,
 )
+# TempReading lives in sensors.py (it imports nothing from here); mqtt.py and
+# the tests still import it from this module.
+from casatron.sensors import ZIGBEE_TEMP_MAX_AGE, SensorRegistry, TempReading
 from casatron.store import Store
 from casatron.wake import DEFAULT_OFF_TIME, DEFAULT_ON_TIME, WakePlan
+
+logger = logging.getLogger(__name__)
+
+# How old a node sensor's reading may be for the gate (a Zigbee sensor's
+# limit is sensors.ZIGBEE_TEMP_MAX_AGE).
+TEMP_MAX_AGE = timedelta(minutes=10)
 
 _TIME_KEYS = {"schedule.on_time", "schedule.off_time"}
 SCHEDULE_KEYS = {
     "schedule.enabled", "schedule.on_time", "schedule.off_time", "schedule.mode",
     "schedule.setpoint_c", "schedule.fan",
     "schedule.temp_gate.enabled", "schedule.temp_gate.above_c",
+    "schedule.temp_source",
 }
-
-
-@dataclass(frozen=True)
-class TempReading:
-    value_c: float
-    at: datetime  # aware UTC
+_GATE_KEY = "schedule.temp_gate.enabled"
+_SOURCE_KEY = "schedule.temp_source"
+_NODE_SOURCE_NAME = "This unit's sensor"
 
 
 class Unit:
-    def __init__(self, cfg: UnitConfig, store: Store):
+    def __init__(self, cfg: UnitConfig, store: Store, sensors: SensorRegistry):
         self.cfg = cfg
         self._store = store
+        self._sensors = sensors
         # Runtime state, populated from MQTT; not persisted.
         self.temp: TempReading | None = None
         self.available: bool = False
@@ -58,6 +68,56 @@ class Unit:
     def has_temp_sensor(self) -> bool:
         """False for a "remote-only" unit: commanded, but reports no room temp."""
         return self.cfg.temp_sensor_object_id is not None
+
+    def temp_sources(self) -> list[dict]:
+        """The sources the page offers, in order: node (if the unit has
+        one), each tracked Zigbee sensor, none."""
+        out = []
+        if self.has_temp_sensor:
+            out.append({"id": TEMP_SOURCE_NODE, "name": _NODE_SOURCE_NAME})
+        out.extend({"id": sid, "name": self._sensors.get(sid).name}
+                   for sid in self._sensors.ids)
+        out.append({"id": TEMP_SOURCE_NONE, "name": "None"})
+        return out
+
+    def temp_source(self) -> str:
+        """The effective source: page override, else config, else node for a
+        unit with a sensor and none for a remote-only one. A stored choice no
+        longer offered (sensor removed from config) is ignored."""
+        offered = {s["id"] for s in self.temp_sources()}
+        for src in (self._store.get_overrides(self.id).get(_SOURCE_KEY), self.cfg.temp_source):
+            if src in offered:
+                return src
+        return TEMP_SOURCE_NODE if self.has_temp_sensor else TEMP_SOURCE_NONE
+
+    def temp_source_name(self) -> str:
+        src = self.temp_source()
+        return next(s["name"] for s in self.temp_sources() if s["id"] == src)
+
+    @property
+    def has_temp_source(self) -> bool:
+        return self.temp_source() != TEMP_SOURCE_NONE
+
+    def source_reading(self) -> TempReading | None:
+        """The selected source's latest reading, live or not (for display)."""
+        src = self.temp_source()
+        if src == TEMP_SOURCE_NODE:
+            return self.temp
+        if src == TEMP_SOURCE_NONE:
+            return None
+        return self._sensors.get(src).temperature
+
+    def source_temp(self) -> TempReading | None:
+        """The reading the gate may use: as source_reading, but None for a
+        Zigbee reading that is only a retained replay or from an offline
+        sensor."""
+        src = self.temp_source()
+        if src in (TEMP_SOURCE_NODE, TEMP_SOURCE_NONE):
+            return self.source_reading()
+        return self._sensors.get(src).live_temperature()
+
+    def temp_max_age(self) -> timedelta:
+        return TEMP_MAX_AGE if self.temp_source() == TEMP_SOURCE_NODE else ZIGBEE_TEMP_MAX_AGE
 
     @property
     def name(self) -> str:
@@ -86,7 +146,15 @@ class Unit:
         )
 
     def update_schedule(self, changes: dict) -> None:
-        """Validate then persist flat override keys (see SCHEDULE_KEYS)."""
+        """Validate then persist flat override keys (see SCHEDULE_KEYS).
+
+        The gate needs a source: enabling it while the source (after this
+        update) is none is rejected, and an update that leaves the source
+        none turns the gate off with it, so the store never holds "gate on,
+        nothing to read"."""
+        changes = dict(changes)
+        offered = [s["id"] for s in self.temp_sources()]
+        source = changes.get(_SOURCE_KEY, self.temp_source())
         for key, value in changes.items():
             if key not in SCHEDULE_KEYS:
                 raise ValueError(f"unknown schedule field {key!r}")
@@ -98,13 +166,18 @@ class Unit:
                 raise ValueError(f"fan must be one of {sorted(VALID_FAN_MODES)}")
             elif key == "schedule.setpoint_c":
                 validate_setpoint(value, key)
-            elif key == "schedule.temp_gate.enabled" and value and not self.has_temp_sensor:
+            elif key == _SOURCE_KEY and value not in offered:
+                raise ValueError(f"temp_source must be one of {offered}")
+            elif key == _GATE_KEY and value and source == TEMP_SOURCE_NONE:
                 raise ValueError(
-                    "cannot enable the temperature gate on a unit with no temperature "
-                    "sensor -- it could never pass, so the schedule would never fire"
+                    "cannot enable the temperature gate with no temperature source "
+                    "-- it could never pass, so the schedule would never fire"
                 )
-        for key, value in changes.items():
-            self._store.set_override(self.id, key, value)
+        if (source == TEMP_SOURCE_NONE and _GATE_KEY not in changes
+                and self.effective_schedule().temp_gate.enabled):
+            logger.info("unit %s: temperature source none, gate turned off", self.id)
+            changes[_GATE_KEY] = False
+        self._store.set_overrides(self.id, changes)
 
     def suspension(self, now: datetime) -> datetime | None:
         return suspend.active_suspension(self._store, self.id, now)
@@ -175,8 +248,11 @@ class Unit:
 
 
 class Registry:
-    def __init__(self, cfg: Config, store: Store):
-        self.units: list[Unit] = [Unit(u, store) for u in cfg.units]
+    def __init__(self, cfg: Config, store: Store, sensors: SensorRegistry | None = None):
+        # Without one (tests), the sources still match the config; readings
+        # then never arrive and a Zigbee-sourced gate fails "no reading".
+        self.sensors = sensors if sensors is not None else SensorRegistry(cfg)
+        self.units: list[Unit] = [Unit(u, store, self.sensors) for u in cfg.units]
         self._by_id = {u.id: u for u in self.units}
 
     def get(self, unit_id: str) -> Unit:

@@ -21,16 +21,21 @@ from casatron.heartbeat import Heartbeat
 from casatron.ir_log import IrSelfCheck
 from casatron.light_controller import LightController
 from casatron.lights import LightGroup, LightRegistry
+from casatron.motion import MotionController
 from casatron.mqtt import (
     MqttClient,
     bind_light_groups,
+    bind_motion_lights,
+    bind_sensors,
     bind_units,
     climate_set_topic,
     publish_light_command,
     request_light_group_states,
+    z2m_set_topic,
 )
 from casatron.registry import Registry, Unit
 from casatron.scheduler import Scheduler
+from casatron.sensors import SensorRegistry
 from casatron.store import Store
 from casatron.verify import Verifier
 from casatron.web import create_app
@@ -65,8 +70,10 @@ def main() -> None:
 
     clock = SystemClock()
     store = Store(cfg.db_path)
-    registry = Registry(cfg, store)
+    sensors = SensorRegistry(cfg)
+    registry = Registry(cfg, store, sensors)
     client = MqttClient(cfg.mqtt)
+    bind_sensors(client, sensors, clock)
 
     def publish_set(unit: Unit, payload: dict) -> None:
         client.publish_json(climate_set_topic(unit.cfg.id, unit.cfg.climate_object_id), payload)
@@ -88,6 +95,17 @@ def main() -> None:
         )
         bind_light_groups(client, light_registry, light_controller, clock)
 
+    motion = None
+    if cfg.motion_lights:
+
+        def publish_motion(mcfg, payload: dict) -> None:
+            for name in mcfg.lights:
+                client.publish_json(z2m_set_topic(name), payload)
+
+        motion = MotionController(cfg.motion_lights, publish_motion, clock, store=store,
+                                  sensor_names={sid: sensors.get(sid).name for sid in sensors.ids})
+        bind_motion_lights(client, cfg.motion_lights, motion, clock)
+
     client.connect()
     if light_registry is not None:
         # Before the controller's first tick (it waits STARTUP_SETTLE_S).
@@ -98,13 +116,16 @@ def main() -> None:
     scheduler.start()
     if light_controller is not None:
         light_controller.start()
+    if motion is not None:
+        motion.start()
 
     heartbeat = Heartbeat(client.publish, clock)
     heartbeat.start()
 
     app = create_app(
         cfg, registry, verifier, scheduler, clock,
-        light_registry=light_registry, lights=light_controller,
+        light_registry=light_registry, lights=light_controller, sensors=sensors,
+        motion=motion,
     )
     uvicorn.run(app, host=cfg.web.bind, port=cfg.web.port, log_config=None)
 
@@ -113,6 +134,8 @@ def main() -> None:
     scheduler.stop()
     if light_controller is not None:
         light_controller.stop()
+    if motion is not None:
+        motion.stop()
     ir_check.stop()
     client.stop()
     store.close()

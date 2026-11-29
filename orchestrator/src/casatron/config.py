@@ -6,6 +6,8 @@ The config file defines defaults; runtime edits from the UI persist to SQLite
 from __future__ import annotations
 
 import logging
+import math
+import re
 from dataclasses import dataclass, field
 from datetime import time as dtime
 from pathlib import Path
@@ -46,6 +48,11 @@ ON_OFFSET_MAX_MIN = 90
 END_TIME_EARLIEST = dtime(12, 0)
 GLIDE_CURVES = ("linear", "even")
 MIN_GLIDE_MAX_MIN = 240
+OFF_AFTER_MAX_S = 3600
+
+# Unit temperature sources besides the tracked Zigbee sensors' names.
+TEMP_SOURCE_NODE = "node"
+TEMP_SOURCE_NONE = "none"
 
 
 class ConfigError(Exception):
@@ -94,6 +101,9 @@ class UnitConfig:
     # unaffected.
     temp_sensor_object_id: str | None
     schedule: ScheduleConfig
+    # "node" | "none" | a tracked sensor id; None = "node" if the unit has a
+    # node sensor, else "none" (see Unit.temp_source).
+    temp_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -146,8 +156,60 @@ class LightGroupConfig:
     def display_name(self, light: str) -> str:
         if light in self.light_names:
             return self.light_names[light]
-        text = light.replace("_", " ")
-        return text[:1].upper() + text[1:]
+        return pretty_name(light)
+
+
+def pretty_name(friendly: str) -> str:
+    """A Z2M friendly name as a display name: "stairs_motion_top" -> "Stairs motion top"."""
+    text = friendly.replace("_", " ")
+    return text[:1].upper() + text[1:]
+
+
+LOOK_KINDS = ("white", "color", "effect")
+MOTION_MODES = ("auto", "on", "off")
+DARK_BELOW_LUX_MAX = 1000
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+@dataclass(frozen=True)
+class Look:
+    """What a motion light shows when on: a white (`kelvin`), a colour
+    (`color`, "#rrggbb") or a Hue built-in effect (`effect`), at a brightness.
+    Only the field of its kind is set."""
+    kind: str
+    brightness_pct: int
+    kelvin: int | None = None
+    color: str | None = None
+    effect: str | None = None
+
+    def to_json(self) -> dict:
+        field_name = {"white": "kelvin", "color": "color", "effect": "effect"}[self.kind]
+        return {"kind": self.kind, "brightness_pct": self.brightness_pct,
+                field_name: getattr(self, field_name)}
+
+
+def _all_hue_effects() -> tuple[str, ...]:
+    from casatron.patterns import HUE_EFFECTS  # late: patterns -> color -> ladder -> config
+    return HUE_EFFECTS
+
+
+@dataclass(frozen=True)
+class MotionLightConfig:
+    """Lights that are on while any of their sensors sees motion, and off
+    `off_after_s` after every sensor has reported no motion (mode "auto"), or
+    locked on at `lock_look` / locked off (modes "on" / "off")."""
+    id: str
+    name: str
+    lights: tuple[str, ...]
+    sensors: tuple[str, ...]
+    off_after_s: int = 30
+    motion_look: Look = Look("white", 10, kelvin=2200)
+    mode: str = "auto"
+    lock_look: Look = Look("white", 100, kelvin=2700)
+    dark_only: bool = False
+    dark_below_lux: int = 10
+    # The Hue effects the strip really runs (offered for both looks).
+    effects: tuple[str, ...] = field(default_factory=_all_hue_effects)
 
 
 @dataclass(frozen=True)
@@ -161,6 +223,19 @@ class Config:
     location: Location | None = None
     light_groups: list[LightGroupConfig] = field(default_factory=list)
     house: House | None = None
+    motion_lights: list[MotionLightConfig] = field(default_factory=list)
+    # Z2M friendly name -> display name, from the optional `sensors:` map.
+    sensor_names: dict[str, str] = field(default_factory=dict)
+
+
+def tracked_sensor_ids(sensor_names: dict[str, str],
+                       motion_lights: list[MotionLightConfig]) -> list[str]:
+    """Every Zigbee sensor Casatron records: the `sensors:` map in its order,
+    then each motion light's sensors not already listed."""
+    ids = list(sensor_names)
+    for m in motion_lights:
+        ids.extend(s for s in m.sensors if s not in ids)
+    return ids
 
 
 def parse_hhmm(raw: object, ctx: str) -> dtime:
@@ -209,7 +284,8 @@ def _schedule(raw: dict, ctx: str) -> ScheduleConfig:
 
 def _int_in(raw: object, lo: int, hi: int, ctx: str) -> int:
     # bool is an int subclass; reject it so `steps: true` is not silently 1.
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != int(raw):
+    if (isinstance(raw, bool) or not isinstance(raw, (int, float))
+            or not math.isfinite(raw) or raw != int(raw)):
         raise ConfigError(f"{ctx}: expected an integer, got {raw!r}")
     v = int(raw)
     if not lo <= v <= hi:
@@ -354,6 +430,150 @@ def _light_groups(raw_groups: list, unit_ids: set[str]) -> list[LightGroupConfig
     return groups
 
 
+def _names(raw: object, ctx: str) -> tuple[str, ...]:
+    if not isinstance(raw, list) or not raw or not all(isinstance(x, str) and x for x in raw):
+        raise ConfigError(f"{ctx}: expected a non-empty list of Z2M friendly names")
+    return tuple(raw)
+
+
+def validate_look(raw: object, effects: tuple[str, ...], ctx: str) -> Look:
+    """A look as the page posts it ({"kind", "brightness_pct", and "kelvin" /
+    "color" / "effect" for its kind}); a field of another kind is ignored."""
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{ctx}: expected a mapping, got {raw!r}")
+    extra = set(raw) - {"kind", "brightness_pct", "kelvin", "color", "effect"}
+    if extra:
+        raise ConfigError(f"{ctx}: unknown fields {sorted(extra)}")
+    kind = raw.get("kind")
+    if kind not in LOOK_KINDS:
+        raise ConfigError(f"{ctx}.kind: {kind!r} not in {list(LOOK_KINDS)}")
+    pct = _int_in(raw.get("brightness_pct"), 1, 100, f"{ctx}.brightness_pct")
+    if kind == "white":
+        return Look(kind, pct, kelvin=_int_in(raw.get("kelvin"), KELVIN_MIN, KELVIN_MAX,
+                                              f"{ctx}.kelvin"))
+    if kind == "color":
+        color = raw.get("color")
+        if not isinstance(color, str) or not _HEX_COLOR_RE.match(color):
+            raise ConfigError(f"{ctx}.color: expected '#rrggbb', got {color!r}")
+        return Look(kind, pct, color=color.lower())
+    effect = raw.get("effect")
+    if effect not in effects:
+        raise ConfigError(f"{ctx}.effect: {effect!r} is not one of this light's effects "
+                          f"({', '.join(effects)})")
+    return Look(kind, pct, effect=effect)
+
+
+def validate_motion_setting(key: str, raw: object, effects: tuple[str, ...], ctx: str):
+    """One page-editable motion light setting (the store's flat override keys),
+    normalised. Raises ConfigError; an unknown key is a ValueError."""
+    if key == "mode":
+        if not isinstance(raw, str) or raw not in MOTION_MODES:
+            raise ConfigError(f"{ctx}: mode {raw!r} not in {list(MOTION_MODES)}")
+        return raw
+    if key == "off_after_s":
+        return _int_in(raw, 0, OFF_AFTER_MAX_S, f"{ctx}.off_after_s")
+    if key == "dark_only":
+        if not isinstance(raw, bool):
+            raise ConfigError(f"{ctx}.dark_only: expected true or false, got {raw!r}")
+        return raw
+    if key == "dark_below_lux":
+        return _int_in(raw, 0, DARK_BELOW_LUX_MAX, f"{ctx}.dark_below_lux")
+    if key in ("motion_look", "lock_look"):
+        return validate_look(raw, effects, f"{ctx}.{key}")
+    raise ValueError(f"unknown motion light setting {key!r}")
+
+
+def _motion_effects(raw: object, ctx: str) -> tuple[str, ...]:
+    if raw is None:
+        return _all_hue_effects()
+    if not isinstance(raw, list):
+        raise ConfigError(f"{ctx}.effects: must be a list of Hue effects")
+    known = _all_hue_effects()
+    for e in raw:
+        if e not in known:
+            raise ConfigError(f"{ctx}.effects: unknown effect {e!r} (known: {', '.join(known)})")
+    return tuple(raw)
+
+
+def _motion_lights(raw_list: object, taken: set[str]) -> list[MotionLightConfig]:
+    if not isinstance(raw_list, list):
+        raise ConfigError("motion_lights: expected a list")
+    out: list[MotionLightConfig] = []
+    seen: set[str] = set()
+    for i, m in enumerate(raw_list):
+        ctx = f"motion_lights[{i}]"
+        if not isinstance(m, dict):
+            raise ConfigError(f"{ctx}: expected a mapping")
+        mid = m.get("id")
+        if not mid:
+            raise ConfigError(f"{ctx}: missing id")
+        if mid in seen:
+            raise ConfigError(f"{ctx}: duplicate motion light id {mid!r}")
+        if mid in taken:
+            raise ConfigError(f"{ctx}: id {mid!r} collides with a unit or light group id")
+        seen.add(mid)
+        mode = m.get("mode", "auto")
+        if isinstance(mode, bool):
+            # YAML 1.1 reads a bare `mode: on` / `mode: off` as true / false.
+            mode = "on" if mode else "off"
+        # Flat keys, not `on:` / `lock:` blocks: YAML 1.1 reads the key `on`
+        # as True. Config looks are whites; a colour or effect is page-only.
+        motion = _ladder_end({k: m[k] for k in ("brightness_pct", "kelvin") if k in m},
+                             LadderEnd(10, 2200), ctx)
+        lock = LadderEnd(
+            _int_in(m.get("lock_brightness_pct", 100), 1, 100, f"{ctx}.lock_brightness_pct"),
+            _int_in(m.get("lock_kelvin", 2700), KELVIN_MIN, KELVIN_MAX, f"{ctx}.lock_kelvin"))
+        out.append(MotionLightConfig(
+            id=mid,
+            name=m.get("name", mid),
+            lights=_names(m.get("lights"), f"{ctx}.lights"),
+            sensors=_names(m.get("sensors"), f"{ctx}.sensors"),
+            off_after_s=validate_motion_setting("off_after_s", m.get("off_after_s", 30), (), ctx),
+            motion_look=Look("white", motion.brightness_pct, kelvin=motion.kelvin),
+            mode=validate_motion_setting("mode", mode, (), ctx),
+            lock_look=Look("white", lock.brightness_pct, kelvin=lock.kelvin),
+            dark_only=validate_motion_setting("dark_only", m.get("dark_only", False), (), ctx),
+            dark_below_lux=validate_motion_setting("dark_below_lux",
+                                                   m.get("dark_below_lux", 10), (), ctx),
+            effects=_motion_effects(m.get("effects"), ctx),
+        ))
+    return out
+
+
+def _sensor_names(raw: object) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError("sensors: expected a map of Z2M friendly name -> display name")
+    for key, name in raw.items():
+        if not isinstance(key, str) or not key:
+            raise ConfigError(f"sensors: invalid sensor name {key!r}")
+        if not isinstance(name, str) or not name:
+            raise ConfigError(f"sensors.{key}: display name must be a non-empty string, "
+                              f"got {name!r}")
+    return dict(raw)
+
+
+def _check_temp_source(u: UnitConfig, ctx: str, tracked: list[str]) -> None:
+    src = u.temp_source
+    if src is not None:
+        if src == TEMP_SOURCE_NODE and u.temp_sensor_object_id is None:
+            raise ConfigError(f"{ctx}.temp_source: 'node' needs a temp_sensor_object_id, "
+                              f"but unit {u.id!r} has none")
+        if src not in (TEMP_SOURCE_NODE, TEMP_SOURCE_NONE) and src not in tracked:
+            raise ConfigError(f"{ctx}.temp_source: {src!r} is not 'node', 'none' or a "
+                              f"tracked sensor ({', '.join(tracked) or 'none configured'})")
+    effective = src or (TEMP_SOURCE_NODE if u.temp_sensor_object_id is not None
+                        else TEMP_SOURCE_NONE)
+    if effective == TEMP_SOURCE_NONE and u.schedule.temp_gate.enabled:
+        raise ConfigError(
+            f"{ctx}: unit {u.id!r} has no temperature source but enables "
+            "schedule.temp_gate -- a gate with nothing to read can never pass, so the "
+            "on-time job would never fire. Disable the gate or give the unit a "
+            "temp_sensor_object_id or temp_source."
+        )
+
+
 def load_config(path: str | Path) -> Config:
     p = Path(path)
     if not p.exists():
@@ -367,8 +587,9 @@ def load_config(path: str | Path) -> Config:
     web = raw.get("web") or {}
     units_raw = raw.get("units") or []
     groups_raw = raw.get("light_groups") or []
-    if not units_raw and not groups_raw:
-        raise ConfigError("nothing configured: no units and no light_groups")
+    motion_raw = raw.get("motion_lights") or []
+    if not units_raw and not groups_raw and not motion_raw:
+        raise ConfigError("nothing configured: no units, light_groups or motion_lights")
     units: list[UnitConfig] = []
     seen: set[str] = set()
     for i, u in enumerate(units_raw):
@@ -381,26 +602,35 @@ def load_config(path: str | Path) -> Config:
         seen.add(uid)
         sensor_obj = u.get("temp_sensor_object_id", "room_temperature")
         schedule = _schedule(u.get("schedule") or {}, f"{ctx}.schedule")
-        if sensor_obj is None and schedule.temp_gate.enabled:
-            raise ConfigError(
-                f"{ctx}: unit {uid!r} has temp_sensor_object_id: null but enables "
-                "schedule.temp_gate -- a gate with no sensor can never pass, so the "
-                "on-time job would never fire. Disable the gate or give the unit a sensor."
-            )
+        temp_source = u.get("temp_source")
+        if temp_source is not None and not isinstance(temp_source, str):
+            raise ConfigError(f"{ctx}.temp_source: expected a string, got {temp_source!r}")
         units.append(UnitConfig(
             id=uid,
             name=u.get("name", uid),
             climate_object_id=u.get("climate_object_id", "ac"),
             temp_sensor_object_id=sensor_obj,
             schedule=schedule,
+            temp_source=temp_source,
         ))
     # Required once light groups exist; otherwise optional but validated if given.
     location = _location(raw.get("location")) if groups_raw or raw.get("location") else None
     light_groups = _light_groups(groups_raw, seen)
+    motion_lights = _motion_lights(motion_raw, seen | {g.id for g in light_groups})
+    sensor_names = _sensor_names(raw.get("sensors"))
+    tracked = tracked_sensor_ids(sensor_names, motion_lights)
+    for name in (TEMP_SOURCE_NODE, TEMP_SOURCE_NONE):
+        if name in tracked:
+            raise ConfigError(f"sensors: {name!r} is reserved as a temp_source value; "
+                              "rename the sensor in Z2M")
+    for i, unit in enumerate(units):
+        # After motion_lights: a unit may read any tracked sensor.
+        _check_temp_source(unit, f"units[{i}]", tracked)
     house = None
     if raw.get("house") is not None:
         from casatron.house import parse_house  # house.py imports ConfigError from here
-        house = parse_house(raw["house"], set(seen), {g.id: g.lights for g in light_groups})
+        house = parse_house(raw["house"], set(seen), {g.id: g.lights for g in light_groups},
+                            {m.id for m in motion_lights})
     return Config(
         mqtt=MqttConfig(
             host=mq.get("host", "127.0.0.1"),
@@ -416,4 +646,6 @@ def load_config(path: str | Path) -> Config:
         location=location,
         light_groups=light_groups,
         house=house,
+        motion_lights=motion_lights,
+        sensor_names=sensor_names,
     )
