@@ -99,6 +99,9 @@ class _Light:
         self.shown: Look | None = None      # the look last sent, while lit
         self.off_at: datetime | None = None
         self.live_seen = False
+        # Sensors whose `occupied` value came from a live message (not a
+        # retained replay); only those are trusted to turn the strip on.
+        self.live_occ: set[str] = set()
         self.trigger: str | None = None     # the sensor whose motion lit (or keeps) it on
         # Sensors whose motion dark-only refused (still occupied), with their lux.
         self.refused: dict[str, float] = {}
@@ -167,7 +170,12 @@ class MotionController(threading.Thread):
                     logger.info("motion %s: startup, locked off", m.cfg.id)
                     self._off(m)
                 elif m.live_seen:
-                    continue
+                    # A live report arrived during the settle window. If it lit
+                    # the strip, leave it; otherwise make sure it is off (it
+                    # may still be lit from before the restart).
+                    if not m.lit:
+                        logger.info("motion %s: startup, no live motion; off", m.cfg.id)
+                        self._off(m)
                 elif any(m.occupied.values()):
                     m.lit = True
                     m.off_at = now + timedelta(seconds=m.settings["off_after_s"])
@@ -193,8 +201,15 @@ class MotionController(threading.Thread):
             if not occupied:
                 m.refused.pop(sensor, None)
             if retained:
+                # A replay (startup or broker reconnect) never turns the strip
+                # on, but an all-clear we missed while disconnected must still
+                # start the off countdown, or the strip stays lit.
+                m.live_occ.discard(sensor)
+                if not occupied and m.settings["mode"] == "auto":
+                    self._all_clear(m, now)
                 return
             m.live_seen = True
+            m.live_occ.add(sensor)
             if m.settings["mode"] != "auto":
                 return
             if occupied:
@@ -203,14 +218,20 @@ class MotionController(threading.Thread):
                     m.trigger = sensor
                 else:
                     self._motion_on(m, [sensor])
-            elif m.lit and m.off_at is None and not any(m.occupied.values()):
-                delay = m.settings["off_after_s"]
-                if delay == 0:
-                    logger.info("motion %s: all clear; off", mid)
-                    self._off(m)
-                else:
-                    m.off_at = now + timedelta(seconds=delay)
-                    logger.info("motion %s: all clear; off in %ss", mid, delay)
+            else:
+                self._all_clear(m, now)
+
+    def _all_clear(self, m: _Light, now: datetime) -> None:
+        """Start the off countdown once every sensor reports no motion."""
+        if not m.lit or m.off_at is not None or any(m.occupied.values()):
+            return
+        delay = m.settings["off_after_s"]
+        if delay == 0:
+            logger.info("motion %s: all clear; off", m.cfg.id)
+            self._off(m)
+        else:
+            m.off_at = now + timedelta(seconds=delay)
+            logger.info("motion %s: all clear; off in %ss", m.cfg.id, delay)
 
     def on_strip_availability(self, mid: str, online: bool, light: str | None = None,
                               now: datetime | None = None) -> None:
@@ -358,7 +379,9 @@ class MotionController(threading.Thread):
         else:
             # Back to auto: off, unless a sensor sees motion now (and, with
             # dark-only, it is dark there); then the normal off rule applies.
-            moving = [s for s in m.cfg.sensors if m.occupied[s]]
+            # Only live motion: a retained `true` may be stale (its `false`
+            # missed), and nothing would ever turn the strip off again.
+            moving = [s for s in m.cfg.sensors if m.occupied[s] and s in m.live_occ]
             if not (moving and self._motion_on(m, moving)):
                 self._off(m)
 

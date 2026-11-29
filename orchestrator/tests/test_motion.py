@@ -872,3 +872,61 @@ def test_binding_routes_device_announce(tmp_path):
                                     "data": {"friendly_name": "stairs_strip"}}), retain=True)
     client.dispatch(ev, "garbage")
     assert [c for c in stub.calls if c[0] == "rejoined"] == [("rejoined", "stairs", "stairs_strip")]
+
+
+# -- review fixes ---------------------------------------------------------
+
+def test_retained_all_clear_after_reconnect_starts_countdown():
+    """The live 'false' was missed while disconnected; the reconnect replays it
+    retained. The strip must still go off, never stay lit all night."""
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", True, None, s(0), retained=False)
+    c.on_sensor("stairs", "bottom", False, None, s(60), retained=True)
+    c.tick(s(89))
+    assert rec.sent == [("stairs", "ON")]
+    c.tick(s(90))
+    assert rec.sent == [("stairs", "ON"), ("stairs", "OFF")]
+
+
+def test_retained_true_still_never_turns_on():
+    c, rec = make()
+    c.startup(s(0))
+    rec.sent.clear()
+    c.on_sensor("stairs", "bottom", True, None, s(5), retained=True)
+    c.tick(s(100))
+    assert rec.sent == []
+
+
+def test_startup_after_live_all_clear_report_sends_off():
+    """A battery/lux report inside the settle window carries occupancy:false
+    live; the strip may still be lit from before the restart."""
+    c, rec = make()
+    c.on_sensor("stairs", "bottom", False, 3.0, s(0), retained=False)
+    c.startup(s(5))
+    assert rec.sent == [("stairs", "OFF")]
+
+
+def test_lock_to_auto_ignores_stale_retained_motion():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, s(0))
+    c.on_sensor("stairs", "top", True, None, s(1), retained=True)   # stale replay
+    rec.sent.clear()
+    c.update_settings("stairs", {"mode": "auto"}, s(10))
+    assert rec.sent == [("stairs", "OFF")]
+
+
+def test_lock_to_auto_trusts_live_motion():
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on"}, s(0))
+    c.on_sensor("stairs", "top", True, None, s(1), retained=False)
+    rec.sent.clear()
+    rec.payloads.clear()
+    c.update_settings("stairs", {"mode": "auto"}, s(10))
+    assert rec.sent == [("stairs", "ON")]
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_settings_reject_non_finite_numbers(bad):
+    c, rec = make()
+    with pytest.raises((ValueError, ConfigError)):
+        c.update_settings("stairs", {"off_after_s": bad}, s(0))

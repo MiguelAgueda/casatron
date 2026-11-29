@@ -6,6 +6,7 @@ The config file defines defaults; runtime edits from the UI persist to SQLite
 from __future__ import annotations
 
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import time as dtime
@@ -283,7 +284,8 @@ def _schedule(raw: dict, ctx: str) -> ScheduleConfig:
 
 def _int_in(raw: object, lo: int, hi: int, ctx: str) -> int:
     # bool is an int subclass; reject it so `steps: true` is not silently 1.
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != int(raw):
+    if (isinstance(raw, bool) or not isinstance(raw, (int, float))
+            or not math.isfinite(raw) or raw != int(raw)):
         raise ConfigError(f"{ctx}: expected an integer, got {raw!r}")
     v = int(raw)
     if not lo <= v <= hi:
