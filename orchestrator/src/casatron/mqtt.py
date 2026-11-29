@@ -431,9 +431,11 @@ def request_light_group_states(client: MqttClient, registry: LightRegistry) -> N
 def bind_motion_lights(client: MqttClient, configs: list[MotionLightConfig], controller,
                        clock) -> None:
     """Subscribe each motion light's sensors (Z2M device state, retained) and
-    route `occupancy` into the (duck-typed) controller's
-    `.on_occupancy(motion_id, sensor, occupied, now, retained)`. Messages
-    without a boolean `occupancy` (or malformed ones) are ignored."""
+    its lights' availability, and route them into the (duck-typed)
+    controller's `.on_sensor(motion_id, sensor, occupied, lux, now, retained)`
+    and `.on_strip_availability(motion_id, online, light)`. `occupied` is the
+    message's boolean `occupancy` and `lux` its numeric `illuminance`, each
+    None when absent or malformed; a message with neither is ignored."""
     for cfg in configs:
         for sensor in cfg.sensors:
 
@@ -444,11 +446,24 @@ def bind_motion_lights(client: MqttClient, configs: list[MotionLightConfig], con
                     return
                 occupied = data.get("occupancy")
                 if not isinstance(occupied, bool):
+                    occupied = None
+                lux = data.get("illuminance")
+                if isinstance(lux, bool) or not isinstance(lux, (int, float)):
+                    lux = None
+                if occupied is None and lux is None:
                     return
-                controller.on_occupancy(mid, sensor, occupied, clock.now(), retain)
+                controller.on_sensor(mid, sensor, occupied, lux, clock.now(), retain)
 
             client.subscribe(z2m_state_topic(sensor), on_sensor, with_retain=True)
 
+        for light in cfg.lights:
+
+            def on_light_avail(topic: str, payload: str, mid=cfg.id, light=light) -> None:
+                online = _parse_availability(f"light {light}", payload)
+                if online is not None:
+                    controller.on_strip_availability(mid, online, light)
+
+            client.subscribe(z2m_availability_topic(light), on_light_avail)
 
 def bind_sensors(client: MqttClient, sensors: SensorRegistry, clock) -> None:
     """Subscribe every tracked Zigbee sensor's state (with its retain flag:

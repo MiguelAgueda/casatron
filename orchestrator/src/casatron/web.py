@@ -316,9 +316,11 @@ def _check_schedule_body(body: Any) -> str | None:
 
 def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, clock: Clock,
                light_registry: LightRegistry | None = None, lights: Any = None,
-               sensors: SensorRegistry | None = None) -> FastAPI:
+               sensors: SensorRegistry | None = None, motion: Any = None) -> FastAPI:
     """``lights`` is the duck-typed LightController: command / resume / reapply.
-    ``sensors`` defaults to the registry's own, which the units read."""
+    ``sensors`` defaults to the registry's own, which the units read.
+    ``motion`` is the duck-typed MotionController: ids / state_json /
+    update_settings."""
     if sensors is None:
         sensors = registry.sensors
     app = FastAPI()
@@ -377,7 +379,30 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             "units": [unit_json(u, now, verifier.is_awaiting(u.id)) for u in registry.units],
             "light_groups": _light_groups_json(now),
             "sensors": [sensor_json(sensors.get(sid), now) for sid in sensors.ids],
+            "motion_lights": _motion_lights_json(now),
         }
+
+    def _motion_lights_json(now: datetime) -> list[dict]:
+        out = []
+        for mid in motion.ids if motion is not None else []:
+            try:
+                out.append(motion.state_json(mid, now))
+            except Exception:
+                logger.exception("motion light %s: cannot build state; omitted", mid)
+        return out
+
+    @app.post("/api/motion/{motion_id}/settings")
+    async def api_motion_settings(motion_id: str, request: Request) -> dict:
+        if motion is None or motion_id not in motion.ids:
+            raise _NotFound(motion_id, "motion light")
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _error(422, "settings body must be an object")
+        try:
+            motion.update_settings(motion_id, body, clock.now())
+        except (ValueError, ConfigError) as exc:
+            return _error(422, str(exc))
+        return {"ok": True}
 
     @app.post("/api/units/{unit_id}/command")
     async def api_command(unit_id: str, request: Request) -> dict:

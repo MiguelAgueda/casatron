@@ -102,7 +102,8 @@ def main() -> None:
             for name in mcfg.lights:
                 client.publish_json(z2m_set_topic(name), payload)
 
-        motion = MotionController(cfg.motion_lights, publish_motion, clock)
+        motion = MotionController(cfg.motion_lights, publish_motion, clock, store=store,
+                                  sensor_names={sid: sensors.get(sid).name for sid in sensors.ids})
         bind_motion_lights(client, cfg.motion_lights, motion, clock)
 
     client.connect()
@@ -124,6 +125,7 @@ def main() -> None:
     app = create_app(
         cfg, registry, verifier, scheduler, clock,
         light_registry=light_registry, lights=light_controller, sensors=sensors,
+        motion=motion,
     )
     uvicorn.run(app, host=cfg.web.bind, port=cfg.web.port, log_config=None)
 
