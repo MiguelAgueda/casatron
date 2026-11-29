@@ -65,20 +65,28 @@ def look_payloads(look: Look, effect_running: bool) -> list[dict]:
     strip's colour temperature on its own (seen 2026-11-28). Leaving a Hue
     effect for a plain look stops the effect first, as the living room does."""
     out: list[dict] = []
-    if effect_running and look.kind != "effect":
+    if look.kind == "effect":
+        # Starting a Hue effect resets the light's brightness (colorloop
+        # ignored a brightness sent with it, 2026-11-28), so the brightness
+        # follows in its own publish.
+        return [{"state": "ON", "effect": look.effect}, effect_brightness_payload(look)]
+    if effect_running:
         out.append(dict(STOP_EFFECT_PAYLOAD))
     p: dict = {"state": "ON", "brightness": _brightness(look.brightness_pct)}
     if look.kind == "white":
         p["color_temp"] = int(1e6 / look.kelvin + 0.5)
-        p["transition"] = ON_TRANSITION_S
-    elif look.kind == "color":
-        p["color"] = {"hex": look.color}
-        p["transition"] = ON_TRANSITION_S
     else:
-        # Brightness before the effect key: Z2M handles keys in order.
-        p["effect"] = look.effect
+        p["color"] = {"hex": look.color}
+    p["transition"] = ON_TRANSITION_S
     out.append(p)
     return out
+
+
+def effect_brightness_payload(look: Look) -> dict:
+    """Brightness alone, for a light already running `look`'s effect: no
+    state or effect key, so the effect keeps going (as the living room's
+    pattern dimmer does)."""
+    return {"brightness": _brightness(look.brightness_pct), "transition": ON_TRANSITION_S}
 
 
 def off_payload() -> dict:
@@ -302,8 +310,16 @@ class MotionController(threading.Thread):
                 return
             showing = self._showing_key(m)
             if showing in new and new[showing] != m.shown:
+                look = new[showing]
+                if (look.kind == "effect" and m.shown is not None
+                        and m.shown.kind == "effect" and m.shown.effect == look.effect):
+                    logger.info("motion %s: effect brightness -> %s%%", mid,
+                                look.brightness_pct)
+                    self._publish(m.cfg, effect_brightness_payload(look))
+                    m.shown = look
+                    return
                 logger.info("motion %s: showing the new %s", mid, showing)
-                self._show(m, new[showing])
+                self._show(m, look)
 
     # -- state ---------------------------------------------------------
 

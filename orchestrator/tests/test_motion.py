@@ -184,10 +184,13 @@ def test_payloads_carry_brightness_and_color_together():
     assert off_payload() == {"state": "OFF", "transition": OFF_TRANSITION_S}
 
 
-def test_effect_payload_brightness_before_effect():
-    (p,) = look_payloads(Look("effect", 60, effect="candle"), effect_running=False)
-    assert p == {"state": "ON", "brightness": 152, "effect": "candle"}
-    assert list(p) == ["state", "brightness", "effect"]
+def test_effect_payload_effect_then_brightness_alone():
+    """Starting a Hue effect resets the light's brightness, so the brightness
+    goes in its own publish after the effect (2026-11-28: colorloop ignored
+    a brightness sent with it)."""
+    assert look_payloads(Look("effect", 60, effect="candle"), effect_running=False) == [
+        {"state": "ON", "effect": "candle"},
+        {"brightness": 152, "transition": ON_TRANSITION_S}]
 
 
 def test_leaving_an_effect_stops_it_first():
@@ -196,7 +199,7 @@ def test_leaving_an_effect_stops_it_first():
         {"state": "ON", "brightness": 25, "color_temp": 455, "transition": ON_TRANSITION_S}]
     # Effect to effect: the new effect replaces the old one, no stop.
     assert look_payloads(Look("effect", 60, effect="sparkle"), effect_running=True) == [
-        {"state": "ON", "brightness": 152, "effect": "sparkle"}]
+        {"state": "ON", "effect": "sparkle"}, {"brightness": 152, "transition": ON_TRANSITION_S}]
 
 
 # -- controller -----------------------------------------------------------
@@ -224,6 +227,7 @@ def make(off_after_s=30, sensors=("bottom", "top"), store=None, sensor_names=Non
     return c, rec
 
 
+CANDLE_10 = [{"state": "ON", "effect": "candle"}, {"brightness": 25, "transition": ON_TRANSITION_S}]
 WHITE_10 = {"state": "ON", "brightness": 25, "color_temp": 455, "transition": ON_TRANSITION_S}
 LOCK_WHITE = {"state": "ON", "brightness": 254, "color_temp": 370, "transition": ON_TRANSITION_S}
 OFF = {"state": "OFF", "transition": OFF_TRANSITION_S}
@@ -544,7 +548,7 @@ def test_effect_to_white_stops_effect_first():
     c.update_settings("stairs", {"motion_look":
                                  {"kind": "effect", "brightness_pct": 10, "effect": "candle"}}, T0)
     c.on_sensor("stairs", "bottom", True, None, s(1), retained=False)
-    assert rec.payloads == [{"state": "ON", "brightness": 25, "effect": "candle"}]
+    assert rec.payloads == CANDLE_10
     rec.payloads.clear()
     c.update_settings("stairs", {"motion_look":
                                  {"kind": "white", "brightness_pct": 10, "kelvin": 2200}}, s(2))
@@ -555,21 +559,38 @@ def test_effect_lock_to_auto_motion_white_stops_effect_first():
     c, rec = make()
     c.update_settings("stairs", {"mode": "on", "lock_look":
                                  {"kind": "effect", "brightness_pct": 60, "effect": "candle"}}, T0)
-    assert rec.payloads == [{"state": "ON", "brightness": 152, "effect": "candle"}]
+    assert rec.payloads == [{"state": "ON", "effect": "candle"},
+                            {"brightness": 152, "transition": ON_TRANSITION_S}]
     c.on_sensor("stairs", "bottom", True, None, s(1), retained=False)
     c.update_settings("stairs", {"mode": "auto"}, s(2))
-    assert rec.payloads[1:] == [{"effect": "stop_hue_effect"}, WHITE_10]
+    assert rec.payloads[2:] == [{"effect": "stop_hue_effect"}, WHITE_10]
 
 
 def test_effect_resent_when_turning_on_again():
     c, rec = make(off_after_s=0)
     c.update_settings("stairs", {"motion_look":
                                  {"kind": "effect", "brightness_pct": 10, "effect": "candle"}}, T0)
-    candle = {"state": "ON", "brightness": 25, "effect": "candle"}
     c.on_sensor("stairs", "bottom", True, None, s(1), retained=False)
     c.on_sensor("stairs", "bottom", False, None, s(2), retained=False)
     c.on_sensor("stairs", "bottom", True, None, s(3), retained=False)
-    assert rec.payloads == [candle, OFF, candle]
+    assert rec.payloads == CANDLE_10 + [OFF] + CANDLE_10
+
+
+def test_brightness_change_under_running_effect_sends_brightness_alone():
+    """Re-sending the effect restarts it and resets its brightness; the slider
+    only moves the brightness, as the living room's pattern dimmer does."""
+    c, rec = make()
+    c.update_settings("stairs", {"mode": "on", "lock_look":
+                                 {"kind": "effect", "brightness_pct": 10, "effect": "colorloop"}}, T0)
+    rec.payloads.clear()
+    c.update_settings("stairs", {"lock_look":
+                                 {"kind": "effect", "brightness_pct": 60, "effect": "colorloop"}}, s(1))
+    assert rec.payloads == [{"brightness": 152, "transition": ON_TRANSITION_S}]
+    rec.payloads.clear()
+    c.update_settings("stairs", {"lock_look":
+                                 {"kind": "effect", "brightness_pct": 60, "effect": "candle"}}, s(2))
+    assert rec.payloads == [{"state": "ON", "effect": "candle"},
+                            {"brightness": 152, "transition": ON_TRANSITION_S}]
 
 
 # -- off delay ------------------------------------------------------------
@@ -701,7 +722,8 @@ def test_api_motion_settings_and_state(tmp_path):
                     json={"mode": "on", "lock_look": look, "dark_only": True,
                           "dark_below_lux": 25, "off_after_s": 45})
     assert r.status_code == 200 and r.json() == {"ok": True}
-    assert rec.payloads == [{"state": "ON", "brightness": 152, "effect": "candle"}]
+    assert rec.payloads == [{"state": "ON", "effect": "candle"},
+                            {"brightness": 152, "transition": ON_TRANSITION_S}]
     (st,) = client.get("/api/state").json()["motion_lights"]
     assert st == {
         "id": "stairs", "name": "Stairs", "mode": "on", "lit": True, "why": "on · locked",
