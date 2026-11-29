@@ -137,8 +137,13 @@ Z2M topics used (base `zigbee2mqtt`; shapes live in `casatron/mqtt.py`):
   (an offline light counts as off), and `zigbee2mqtt/<remote>` (`action`,
   `battery`)
 
-The schedule's payloads carry `state`, `brightness`, `color_temp` and
-`transition`, built in one place (`ladder.on_payload()` / `OFF_PAYLOAD`).
+Every light command, from the schedule, the patterns or the motion lights,
+is built in one module, `z2m_light.py`, together with what is known about
+how Z2M and the Hue lights handle them. Two examples: Z2M re-orders keys
+itself, and starting a Hue effect resets its brightness, so the brightness
+follows a second later. A test fails if any other module builds a light
+payload, and payload tests check the result on a model of the light
+(`tests/test_z2m_light.py`), not the bytes sent.
 The schedule never turns lights off by itself, and a missed turn-on is never
 fired after `end_time`.
 

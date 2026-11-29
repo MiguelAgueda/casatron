@@ -34,8 +34,9 @@ import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
+from casatron import z2m_light
+from casatron.color import Color
 from casatron.config import ConfigError, Look, MotionLightConfig, validate_motion_setting
-from casatron.light_controller import STOP_EFFECT_PAYLOAD
 
 logger = logging.getLogger(__name__)
 
@@ -55,46 +56,21 @@ PublishFn = Callable[[MotionLightConfig, dict], None]
 REJOIN_DELAY_S = 2.0
 
 
-def _brightness(pct: int) -> int:
-    return max(1, int(pct * 254 / 100 + 0.5))
-
-
-def look_payloads(look: Look, effect_running: bool) -> list[dict]:
-    """The publishes that turn the lights on at `look`, in order. Brightness
-    and colour always travel together: a brightness-only change moved the
-    strip's colour temperature on its own (seen 2026-11-28). Leaving a Hue
-    effect for a plain look stops the effect first, as the living room does."""
-    out: list[dict] = []
+def look_steps(look: Look, effect_may_be_running: bool) -> list[z2m_light.Step]:
+    """The publishes that turn the lights on at `look`. Colour and
+    brightness always travel together: a brightness-only change moved the
+    strip's colour temperature on its own (seen 2026-11-28)."""
     if look.kind == "effect":
-        # Starting a Hue effect resets the light's brightness (colorloop
-        # ignored a brightness sent with it, 2026-11-28), so the brightness
-        # follows in its own publish.
-        return [{"state": "ON", "effect": look.effect}, effect_brightness_payload(look)]
-    if effect_running:
-        out.append(dict(STOP_EFFECT_PAYLOAD))
-    # Colour before brightness: Z2M applies keys in order, and a colour sent
-    # after the brightness put the strip back to full (2026-11-28). The
-    # living room's colour_payload uses the same order.
-    p: dict = {"state": "ON"}
-    if look.kind == "white":
-        p["color_temp"] = int(1e6 / look.kelvin + 0.5)
-    else:
-        p["color"] = {"hex": look.color}
-    p["brightness"] = _brightness(look.brightness_pct)
-    p["transition"] = ON_TRANSITION_S
-    out.append(p)
-    return out
+        return z2m_light.effect(look.effect, look.brightness_pct, ON_TRANSITION_S)
+    c = Color(kelvin=look.kelvin) if look.kind == "white" else Color.from_hex(look.color)
+    payload = z2m_light.color(c, look.brightness_pct, ON_TRANSITION_S)
+    if effect_may_be_running:
+        return z2m_light.plain_after_effect(payload)
+    return [z2m_light.Step(payload)]
 
 
-def effect_brightness_payload(look: Look) -> dict:
-    """Brightness alone, for a light already running `look`'s effect: no
-    state or effect key, so the effect keeps going (as the living room's
-    pattern dimmer does)."""
-    return {"brightness": _brightness(look.brightness_pct), "transition": ON_TRANSITION_S}
-
-
-def off_payload() -> dict:
-    return {"state": "OFF", "transition": OFF_TRANSITION_S}
+def off_steps() -> list[z2m_light.Step]:
+    return [z2m_light.Step(z2m_light.off(OFF_TRANSITION_S))]
 
 
 def _settings_json(settings: dict) -> dict:
@@ -129,6 +105,7 @@ class MotionController(threading.Thread):
         self._sensor_names = dict(sensor_names or {})
         self._lights = {c.id: _Light(c, self._load_settings(c)) for c in configs}
         self._publish = publish
+        self._follow = z2m_light.FollowUps()   # delayed steps, keyed by motion id
         self.clock = clock
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -177,17 +154,17 @@ class MotionController(threading.Thread):
                 mode = m.settings["mode"]
                 if mode == "on":
                     logger.info("motion %s: startup, locked on", m.cfg.id)
-                    self._show(m, m.settings["lock_look"])
+                    self._show(m, m.settings["lock_look"], now)
                 elif mode == "off":
                     logger.info("motion %s: startup, locked off", m.cfg.id)
-                    self._off(m)
+                    self._off(m, now)
                 elif m.live_seen:
                     # A live report arrived during the settle window. If it lit
                     # the strip, leave it; otherwise make sure it is off (it
                     # may still be lit from before the restart).
                     if not m.lit:
                         logger.info("motion %s: startup, no live motion; off", m.cfg.id)
-                        self._off(m)
+                        self._off(m, now)
                 elif any(m.occupied.values()):
                     m.lit = True
                     m.off_at = now + timedelta(seconds=m.settings["off_after_s"])
@@ -195,7 +172,7 @@ class MotionController(threading.Thread):
                                 m.cfg.id, m.off_at.isoformat(timespec="seconds"))
                 else:
                     logger.info("motion %s: startup, no motion; off", m.cfg.id)
-                    self._off(m)
+                    self._off(m, now)
 
     def on_sensor(self, mid: str, sensor: str, occupied: bool | None, lux: float | None,
                   now: datetime, retained: bool) -> None:
@@ -229,7 +206,7 @@ class MotionController(threading.Thread):
                 if m.lit:
                     m.trigger = sensor
                 else:
-                    self._motion_on(m, [sensor])
+                    self._motion_on(m, [sensor], now)
             else:
                 self._all_clear(m, now)
 
@@ -240,7 +217,7 @@ class MotionController(threading.Thread):
         delay = m.settings["off_after_s"]
         if delay == 0:
             logger.info("motion %s: all clear; off", m.cfg.id)
-            self._off(m)
+            self._off(m, now)
         else:
             m.off_at = now + timedelta(seconds=delay)
             logger.info("motion %s: all clear; off in %ss", m.cfg.id, delay)
@@ -274,14 +251,17 @@ class MotionController(threading.Thread):
 
     def tick(self, now: datetime) -> None:
         with self._lock:
+            for mid, payload in self._follow.due(now):
+                if self._lights[mid].lit:
+                    self._publish(self._lights[mid].cfg, payload)
             for m in self._lights.values():
                 if m.reassert_at is not None and now >= m.reassert_at:
                     m.reassert_at = None
-                    self._reassert(m)
+                    self._reassert(m, now)
                 if m.off_at is not None and now >= m.off_at:
                     logger.info("motion %s: no motion for %ss; off", m.cfg.id,
                                 m.settings["off_after_s"])
-                    self._off(m)
+                    self._off(m, now)
 
     # -- settings ------------------------------------------------------
 
@@ -310,7 +290,7 @@ class MotionController(threading.Thread):
                 m.refused.clear()
             if m.settings["mode"] != old_mode:
                 logger.info("motion %s: mode -> %s", mid, m.settings["mode"])
-                self._enter_mode(m)
+                self._enter_mode(m, now)
                 return
             showing = self._showing_key(m)
             if showing in new and new[showing] != m.shown:
@@ -319,11 +299,12 @@ class MotionController(threading.Thread):
                         and m.shown.kind == "effect" and m.shown.effect == look.effect):
                     logger.info("motion %s: effect brightness -> %s%%", mid,
                                 look.brightness_pct)
-                    self._publish(m.cfg, effect_brightness_payload(look))
+                    self._send(m, [z2m_light.Step(z2m_light.effect_brightness(
+                        look.brightness_pct, ON_TRANSITION_S))], now)
                     m.shown = look
                     return
                 logger.info("motion %s: showing the new %s", mid, showing)
-                self._show(m, look)
+                self._show(m, look, now)
 
     # -- state ---------------------------------------------------------
 
@@ -387,23 +368,23 @@ class MotionController(threading.Thread):
             return "motion_look"
         return None
 
-    def _enter_mode(self, m: _Light) -> None:
+    def _enter_mode(self, m: _Light, now: datetime) -> None:
         m.off_at = None
         m.trigger = None
         m.refused.clear()
         mode = m.settings["mode"]
         if mode == "on":
-            self._show(m, m.settings["lock_look"])
+            self._show(m, m.settings["lock_look"], now)
         elif mode == "off":
-            self._off(m)
+            self._off(m, now)
         else:
             # Back to auto: off, unless a sensor sees motion now (and, with
             # dark-only, it is dark there); then the normal off rule applies.
             # Only live motion: a retained `true` may be stale (its `false`
             # missed), and nothing would ever turn the strip off again.
             moving = [s for s in m.cfg.sensors if m.occupied[s] and s in m.live_occ]
-            if not (moving and self._motion_on(m, moving)):
-                self._off(m)
+            if not (moving and self._motion_on(m, moving, now)):
+                self._off(m, now)
 
     def _dark_at(self, m: _Light, sensor: str) -> bool:
         if not m.settings["dark_only"]:
@@ -412,7 +393,7 @@ class MotionController(threading.Thread):
         # No reading yet counts as dark: never leave the stairs dark at night.
         return lux is None or lux < m.settings["dark_below_lux"]
 
-    def _motion_on(self, m: _Light, sensors: list[str]) -> bool:
+    def _motion_on(self, m: _Light, sensors: list[str], now: datetime) -> bool:
         """Turn on at the motion look for the first of `sensors` where it is
         dark enough; record the others as refused. True if turned on."""
         for sensor in sensors:
@@ -420,7 +401,7 @@ class MotionController(threading.Thread):
                 logger.info("motion %s: motion at %s; on", m.cfg.id, sensor)
                 m.refused.clear()
                 m.trigger = sensor
-                self._show(m, m.settings["motion_look"])
+                self._show(m, m.settings["motion_look"], now)
                 return True
             lux = m.lux[sensor]
             if sensor not in m.refused:
@@ -429,30 +410,31 @@ class MotionController(threading.Thread):
             m.refused[sensor] = lux
         return False
 
-    def _show(self, m: _Light, look: Look) -> None:
+    def _send(self, m: _Light, steps: list[z2m_light.Step], now: datetime) -> None:
+        z2m_light.send(steps, m.cfg.id, now, lambda p: self._publish(m.cfg, p), self._follow)
+
+    def _show(self, m: _Light, look: Look, now: datetime) -> None:
         running = m.shown is not None and m.shown.kind == "effect"
-        for payload in look_payloads(look, effect_running=running):
-            self._publish(m.cfg, payload)
+        self._send(m, look_steps(look, effect_may_be_running=running), now)
         m.lit = True
         m.shown = look
 
-    def _reassert(self, m: _Light) -> None:
+    def _reassert(self, m: _Light, now: datetime) -> None:
         """Send what the strip should be showing now, without changing any
         state (a running off countdown keeps its time). A plain look is
         preceded by stop_hue_effect: whatever the strip powered up into, it
         may be running an effect."""
         key = self._showing_key(m)
         if key is None:
-            self._publish(m.cfg, off_payload())
+            self._send(m, off_steps(), now)
             return
         look = m.settings[key]
-        for payload in look_payloads(look, effect_running=True):
-            self._publish(m.cfg, payload)
+        self._send(m, look_steps(look, effect_may_be_running=True), now)
         m.lit = True
         m.shown = look
 
-    def _off(self, m: _Light) -> None:
-        self._publish(m.cfg, off_payload())
+    def _off(self, m: _Light, now: datetime) -> None:
+        self._send(m, off_steps(), now)
         m.lit = False
         m.shown = None
         m.off_at = None

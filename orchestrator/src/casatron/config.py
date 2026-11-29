@@ -617,6 +617,13 @@ def load_config(path: str | Path) -> Config:
     location = _location(raw.get("location")) if groups_raw or raw.get("location") else None
     light_groups = _light_groups(groups_raw, seen)
     motion_lights = _motion_lights(motion_raw, seen | {g.id for g in light_groups})
+    # One controller per light: two would both command it.
+    grouped = {n: g.id for g in light_groups for n in g.lights}
+    for m in motion_lights:
+        for n in m.lights:
+            if n in grouped:
+                raise ConfigError(f"motion light {m.id!r}: light {n!r} is also in light "
+                                  f"group {grouped[n]!r}; a light belongs to one of them")
     sensor_names = _sensor_names(raw.get("sensors"))
     tracked = tracked_sensor_ids(sensor_names, motion_lights)
     for name in (TEMP_SOURCE_NODE, TEMP_SOURCE_NONE):

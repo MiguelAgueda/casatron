@@ -1,12 +1,11 @@
-"""Pure ladder math: white-to-orange positions and the only Z2M light payloads."""
+"""Pure ladder math: white-to-orange positions. Payloads come from z2m_light."""
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from . import z2m_light
 from .config import LadderConfig
-
-OFF_PAYLOAD: dict = {"state": "OFF"}
 
 
 @dataclass(frozen=True)
@@ -82,9 +81,4 @@ def step_down(p: float, steps: int) -> float:
 
 def on_payload(ladder: LadderConfig, p: float, transition_s: float) -> dict:
     pt = point_at(ladder, p)
-    return {
-        "state": "ON",
-        "brightness": pt.brightness,
-        "color_temp": pt.color_temp,
-        "transition": transition_s,
-    }
+    return z2m_light.white(pt.brightness, pt.color_temp, transition_s)
