@@ -72,11 +72,15 @@ def look_payloads(look: Look, effect_running: bool) -> list[dict]:
         return [{"state": "ON", "effect": look.effect}, effect_brightness_payload(look)]
     if effect_running:
         out.append(dict(STOP_EFFECT_PAYLOAD))
-    p: dict = {"state": "ON", "brightness": _brightness(look.brightness_pct)}
+    # Colour before brightness: Z2M applies keys in order, and a colour sent
+    # after the brightness put the strip back to full (2026-11-28). The
+    # living room's colour_payload uses the same order.
+    p: dict = {"state": "ON"}
     if look.kind == "white":
         p["color_temp"] = int(1e6 / look.kelvin + 0.5)
     else:
         p["color"] = {"hex": look.color}
+    p["brightness"] = _brightness(look.brightness_pct)
     p["transition"] = ON_TRANSITION_S
     out.append(p)
     return out

@@ -952,3 +952,13 @@ def test_settings_reject_non_finite_numbers(bad):
     c, rec = make()
     with pytest.raises((ValueError, ConfigError)):
         c.update_settings("stairs", {"off_after_s": bad}, s(0))
+
+
+def test_colour_and_white_payloads_send_colour_before_brightness():
+    """Z2M applies keys in order; a colour after the brightness reset the
+    strip to full brightness (2026-11-28)."""
+    (p,) = look_payloads(Look("color", 1, color="#ff3b30"), effect_running=False)
+    assert list(p) == ["state", "color", "brightness", "transition"]
+    assert p["brightness"] == 3
+    (p,) = look_payloads(Look("white", 1, kelvin=2000), effect_running=False)
+    assert list(p) == ["state", "color_temp", "brightness", "transition"]
