@@ -42,6 +42,7 @@ from casatron.config import (
     OFF_TIMER_STEP_MIN,
     SETPOINT_MAX_C,
     SETPOINT_MIN_C,
+    TEMP_SOURCE_NODE,
     VALID_COMMAND_MODES,
     VALID_FAN_MODES,
     VALID_SCHEDULE_MODES,
@@ -56,6 +57,7 @@ from casatron import patterns as patterns_mod
 from casatron.color import Color, display_of
 from casatron.lights import LightGroup, LightRegistry
 from casatron.registry import Registry, Unit
+from casatron.sensors import ZIGBEE_TEMP_MAX_AGE, SensorRegistry, SensorState
 
 logger = logging.getLogger(__name__)
 
@@ -72,11 +74,19 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
     shows "sending…" only while it is true.
     """
     temp: dict[str, Any] | None = None
-    if unit.temp is not None:
+    reading = unit.source_reading()
+    if reading is not None:
+        source = unit.temp_source()
+        if source == TEMP_SOURCE_NODE:
+            stale = (now - reading.at) > TEMP_STALE_AFTER
+        else:
+            stale = unit.source_temp() is None or (now - reading.at) > ZIGBEE_TEMP_MAX_AGE
         temp = {
-            "value_c": unit.temp.value_c,
-            "at": unit.temp.at.isoformat(),
-            "stale": (now - unit.temp.at) > TEMP_STALE_AFTER,
+            "value_c": reading.value_c,
+            "at": reading.at.isoformat(),
+            "stale": stale,
+            "source": source,
+            "source_name": unit.temp_source_name(),
         }
     sched = unit.effective_schedule()
     suspend_until = unit.suspension(now)
@@ -95,6 +105,10 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
         # False => remote-only unit; the UI hides the temperature hero and the
         # gate controls rather than showing an empty reading.
         "has_temp_sensor": unit.has_temp_sensor,
+        # Where the hero's temperature and the gate's reading come from.
+        "temp_source": unit.temp_source(),
+        "temp_sources": unit.temp_sources(),
+        "has_temp_source": unit.has_temp_source,
         "temp": temp,
         "state": unit.state,
         "last_commanded": unit.last_commanded,
@@ -124,6 +138,27 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
                 "above_c": sched.temp_gate.above_c,
             },
         },
+    }
+
+
+def sensor_json(s: SensorState, now: datetime) -> dict:
+    t, lux_at = s.temperature, s.illuminance_at
+    return {
+        "id": s.id,
+        "name": s.name,
+        "online": s.online,
+        "temperature": None if t is None else {
+            "value_c": t.value_c,
+            "at": t.at.isoformat(),
+            "stale": s.live_temperature() is None or (now - t.at) > ZIGBEE_TEMP_MAX_AGE,
+        },
+        "illuminance": None if s.illuminance is None else {
+            "lux": s.illuminance,
+            "at": lux_at.isoformat() if lux_at else None,
+        },
+        "occupancy": s.occupancy,
+        "last_motion_at": s.last_motion_at.isoformat() if s.last_motion_at else None,
+        "battery": s.battery,
     }
 
 
@@ -280,8 +315,12 @@ def _check_schedule_body(body: Any) -> str | None:
 
 
 def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, clock: Clock,
-               light_registry: LightRegistry | None = None, lights: Any = None) -> FastAPI:
-    """``lights`` is the duck-typed LightController: command / resume / reapply."""
+               light_registry: LightRegistry | None = None, lights: Any = None,
+               sensors: SensorRegistry | None = None) -> FastAPI:
+    """``lights`` is the duck-typed LightController: command / resume / reapply.
+    ``sensors`` defaults to the registry's own, which the units read."""
+    if sensors is None:
+        sensors = registry.sensors
     app = FastAPI()
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
@@ -337,6 +376,7 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             "now": now.isoformat(),
             "units": [unit_json(u, now, verifier.is_awaiting(u.id)) for u in registry.units],
             "light_groups": _light_groups_json(now),
+            "sensors": [sensor_json(sensors.get(sid), now) for sid in sensors.ids],
         }
 
     @app.post("/api/units/{unit_id}/command")

@@ -37,12 +37,10 @@ from casatron.config import (
     OFF_TIMER_STEP_MIN,
     ScheduleConfig,
 )
-from casatron.registry import Registry, Unit
+from casatron.registry import TEMP_MAX_AGE, Registry, Unit  # noqa: F401 (re-export)
 from casatron.store import Store
 
 logger = logging.getLogger(__name__)
-
-TEMP_MAX_AGE = timedelta(minutes=10)
 
 
 class Verifier(Protocol):
@@ -69,7 +67,9 @@ def _gate_repr(gate) -> str:
 
 
 def _temp_repr(unit: Unit) -> str:
-    return f"{unit.temp.value_c}" if unit.temp is not None else "none"
+    reading = unit.source_temp()
+    value = f"{reading.value_c}" if reading is not None else "none"
+    return f"{value} ({unit.temp_source()})"
 
 
 def evaluate_on(unit: Unit, now: datetime) -> Decision:
@@ -90,17 +90,23 @@ def evaluate_on(unit: Unit, now: datetime) -> Decision:
 
     gate = sched.temp_gate
     if gate.enabled:
-        if unit.temp is None:
-            return Decision("failed", "no temperature reading")
-        age = now - unit.temp.at
-        if age > TEMP_MAX_AGE:
+        source = unit.temp_source()
+        reading = unit.source_temp()
+        if reading is None:
+            if unit.source_reading() is not None:
+                # A Zigbee reading only replayed from the broker, or from a
+                # sensor Z2M reports offline: its real age is unknown.
+                return Decision("failed", f"temp stale: not live ({source})")
+            return Decision("failed", f"no temperature reading ({source})")
+        age = now - reading.at
+        if age > unit.temp_max_age():
             minutes = int(age.total_seconds() // 60)
-            return Decision("failed", f"temp stale {minutes}m")
-        temp = unit.temp.value_c
+            return Decision("failed", f"temp stale {minutes}m ({source})")
+        temp = reading.value_c
         if sched.mode == "cool" and temp <= gate.above_c:
-            return Decision("skipped", f"temp {temp} <= gate {gate.above_c}")
+            return Decision("skipped", f"temp {temp} ({source}) <= gate {gate.above_c}")
         if sched.mode == "heat" and temp >= gate.above_c:
-            return Decision("skipped", f"temp {temp} >= gate {gate.above_c}")
+            return Decision("skipped", f"temp {temp} ({source}) >= gate {gate.above_c}")
 
     reason = f"temp {_temp_repr(unit)} gate {_gate_repr(gate)} mode {sched.mode}"
     payload = {"mode": sched.mode, "target_c": sched.setpoint_c, "fan": sched.fan}
