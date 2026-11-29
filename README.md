@@ -104,6 +104,15 @@ remote's Zigbee binding toggles the group directly, and Casatron only goes
 manual. With `remote_power: pi`, Casatron toggles the lights itself, so the
 button needs the Pi, broker and Z2M up.
 
+Motion lights (`motion_lights:` in config, `casatron/motion.py`): the stairs
+strip is on while either Hue motion sensor sees motion and off `off_after_s`
+after both report no motion. Casatron decides, not a Zigbee binding. It sends
+`state`, `brightness`, `color_temp` and `transition` together on every turn-on
+(a brightness-only change shifted the strip's colour temperature). Retained
+sensor state never turns the strip on; at startup the strip is sent off unless a
+sensor's last report was motion, in which case the off countdown starts. Each
+change logs `motion <id>: ...`. Not on the web page yet.
+
 Z2M topics used (base `zigbee2mqtt`; shapes live in `casatron/mqtt.py`):
 
 - publishes `zigbee2mqtt/<light>/set`, one per light (a group listing no

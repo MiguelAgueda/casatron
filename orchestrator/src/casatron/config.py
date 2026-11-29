@@ -46,6 +46,7 @@ ON_OFFSET_MAX_MIN = 90
 END_TIME_EARLIEST = dtime(12, 0)
 GLIDE_CURVES = ("linear", "even")
 MIN_GLIDE_MAX_MIN = 240
+OFF_AFTER_MAX_S = 3600
 
 
 class ConfigError(Exception):
@@ -151,6 +152,18 @@ class LightGroupConfig:
 
 
 @dataclass(frozen=True)
+class MotionLightConfig:
+    """Lights that are on while any of their sensors sees motion, and off
+    `off_after_s` after every sensor has reported no motion."""
+    id: str
+    name: str
+    lights: tuple[str, ...]
+    sensors: tuple[str, ...]
+    off_after_s: int = 30
+    on: LadderEnd = LadderEnd(10, 2200)
+
+
+@dataclass(frozen=True)
 class Config:
     mqtt: MqttConfig
     timezone: ZoneInfo
@@ -161,6 +174,7 @@ class Config:
     location: Location | None = None
     light_groups: list[LightGroupConfig] = field(default_factory=list)
     house: House | None = None
+    motion_lights: list[MotionLightConfig] = field(default_factory=list)
 
 
 def parse_hhmm(raw: object, ctx: str) -> dtime:
@@ -354,6 +368,43 @@ def _light_groups(raw_groups: list, unit_ids: set[str]) -> list[LightGroupConfig
     return groups
 
 
+def _names(raw: object, ctx: str) -> tuple[str, ...]:
+    if not isinstance(raw, list) or not raw or not all(isinstance(x, str) and x for x in raw):
+        raise ConfigError(f"{ctx}: expected a non-empty list of Z2M friendly names")
+    return tuple(raw)
+
+
+def _motion_lights(raw_list: object, taken: set[str]) -> list[MotionLightConfig]:
+    if not isinstance(raw_list, list):
+        raise ConfigError("motion_lights: expected a list")
+    out: list[MotionLightConfig] = []
+    seen: set[str] = set()
+    for i, m in enumerate(raw_list):
+        ctx = f"motion_lights[{i}]"
+        if not isinstance(m, dict):
+            raise ConfigError(f"{ctx}: expected a mapping")
+        mid = m.get("id")
+        if not mid:
+            raise ConfigError(f"{ctx}: missing id")
+        if mid in seen:
+            raise ConfigError(f"{ctx}: duplicate motion light id {mid!r}")
+        if mid in taken:
+            raise ConfigError(f"{ctx}: id {mid!r} collides with a unit or light group id")
+        seen.add(mid)
+        out.append(MotionLightConfig(
+            id=mid,
+            name=m.get("name", mid),
+            lights=_names(m.get("lights"), f"{ctx}.lights"),
+            sensors=_names(m.get("sensors"), f"{ctx}.sensors"),
+            off_after_s=_int_in(m.get("off_after_s", 30), 0, OFF_AFTER_MAX_S,
+                                f"{ctx}.off_after_s"),
+            # Flat keys, not an `on:` block: YAML 1.1 reads the key `on` as True.
+            on=_ladder_end({k: m[k] for k in ("brightness_pct", "kelvin") if k in m},
+                           LadderEnd(10, 2200), ctx),
+        ))
+    return out
+
+
 def load_config(path: str | Path) -> Config:
     p = Path(path)
     if not p.exists():
@@ -367,8 +418,9 @@ def load_config(path: str | Path) -> Config:
     web = raw.get("web") or {}
     units_raw = raw.get("units") or []
     groups_raw = raw.get("light_groups") or []
-    if not units_raw and not groups_raw:
-        raise ConfigError("nothing configured: no units and no light_groups")
+    motion_raw = raw.get("motion_lights") or []
+    if not units_raw and not groups_raw and not motion_raw:
+        raise ConfigError("nothing configured: no units, light_groups or motion_lights")
     units: list[UnitConfig] = []
     seen: set[str] = set()
     for i, u in enumerate(units_raw):
@@ -397,6 +449,7 @@ def load_config(path: str | Path) -> Config:
     # Required once light groups exist; otherwise optional but validated if given.
     location = _location(raw.get("location")) if groups_raw or raw.get("location") else None
     light_groups = _light_groups(groups_raw, seen)
+    motion_lights = _motion_lights(motion_raw, seen | {g.id for g in light_groups})
     house = None
     if raw.get("house") is not None:
         from casatron.house import parse_house  # house.py imports ConfigError from here
@@ -416,4 +469,5 @@ def load_config(path: str | Path) -> Config:
         location=location,
         light_groups=light_groups,
         house=house,
+        motion_lights=motion_lights,
     )

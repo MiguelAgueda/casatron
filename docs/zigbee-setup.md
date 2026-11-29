@@ -247,3 +247,18 @@ Timeline card shows the group and each light's reachability.
 - Pull a light's power: it shows unreachable, and nothing retries per light.
 - Restart Casatron during the evening: it resumes the glide, and never turns
   lights on after `end_time`.
+
+## Motion lights and Zigbee sensors
+
+The example config has a light strip on its stairs with a Hue motion sensor at
+each end (`stairs_strip`, `stairs_motion_bottom`, `stairs_motion_top`); use
+your own names. Tested with Z2M 2.14.3.
+
+1. Pair the strip first, where it will live: it is mains-powered and routes,
+   so the battery sensors join through it when paired in place.
+2. Pair the sensors where they will live. To tell them apart, watch
+   `zigbee2mqtt/<ieee>` and wave at one: it reports `"occupancy": true`.
+3. No binding from sensor to strip. Casatron drives the strip from the
+   sensors' `occupancy` (`motion_lights:` in `config.yaml`).
+4. Check on the Pi: walk past a sensor and watch
+   `sudo journalctl -u casatron -f | grep motion`.

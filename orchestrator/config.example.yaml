@@ -61,6 +61,16 @@ light_groups:
       end_time: "22:00"
       curve: linear          # or "even": dims faster early so each minute looks alike
       min_glide_min: 0       # e.g. 90: the glide lasts at least this long (summer sunsets)
+# Lights that follow motion sensors: on while any sensor sees motion, off
+# off_after_s after every sensor reports no motion. Names are Z2M friendly names.
+motion_lights:
+  - id: stairs
+    name: "Stairs"
+    lights: [stairs_strip]
+    sensors: [stairs_motion_bottom, stairs_motion_top]
+    off_after_s: 30        # after the last sensor clears (it has its own short cooldown first)
+    brightness_pct: 10     # the on state; brightness and color are always sent together
+    kelvin: 2200
 # The dollhouse home screen's floor plan (optional; without it the page shows
 # a plain list). Plan units are arbitrary.
 # Each floor's origin is its top-left corner, x to the right, y down the page.

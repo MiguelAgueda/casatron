@@ -18,7 +18,7 @@ from typing import Callable
 
 import paho.mqtt.client as paho
 
-from casatron.config import LightGroupConfig, MqttConfig
+from casatron.config import LightGroupConfig, MotionLightConfig, MqttConfig
 from casatron.lights import LightRegistry
 from casatron.registry import Registry, TempReading
 
@@ -425,3 +425,25 @@ def request_light_group_states(client: MqttClient, registry: LightRegistry) -> N
     """
     for group in registry.groups:
         client.publish_json(z2m_get_topic(group.cfg.z2m_group), {"state": ""})
+
+
+def bind_motion_lights(client: MqttClient, configs: list[MotionLightConfig], controller,
+                       clock) -> None:
+    """Subscribe each motion light's sensors (Z2M device state, retained) and
+    route `occupancy` into the (duck-typed) controller's
+    `.on_occupancy(motion_id, sensor, occupied, now, retained)`. Messages
+    without a boolean `occupancy` (or malformed ones) are ignored."""
+    for cfg in configs:
+        for sensor in cfg.sensors:
+
+            def on_sensor(topic: str, payload: str, retain: bool, mid=cfg.id,
+                          sensor=sensor) -> None:
+                data = _parse_z2m_json(f"motion sensor {sensor}", payload)
+                if data is None:
+                    return
+                occupied = data.get("occupancy")
+                if not isinstance(occupied, bool):
+                    return
+                controller.on_occupancy(mid, sensor, occupied, clock.now(), retain)
+
+            client.subscribe(z2m_state_topic(sensor), on_sensor, with_retain=True)
