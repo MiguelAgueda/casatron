@@ -571,6 +571,47 @@
     border: 1px solid var(--line); background: var(--inset); color: var(--muted); font-size: 0.8rem; }
   .prow.on .play { background: #fff; color: #0e1116; border-color: #fff; }
 
+  /* AC hero: which sensor the reading comes from, when it isn't the unit's own */
+  .hero-from { position: relative; margin-top: 0.1rem; font-size: 0.75rem; color: var(--faint); }
+  .hero-from[hidden] { display: none; }
+  /* .check and .field set display, which beats the hidden attribute */
+  .check[hidden], .field[hidden] { display: none; }
+
+  /* -- motion lights: the Stairs card ------------------------------------ */
+  .motion [hidden] { display: none !important; }
+  .unit.motion { position: relative; }
+  .motion > :not(.lt-glow) { position: relative; }
+  .mode-seg { display: grid; margin: 0.8rem 0 0; }
+  .mode-seg button { padding: 0.6rem 0; font-size: 0.85rem; }
+  /* a lock is an override, like a paused schedule: amber */
+  .mode-seg button.on[data-mmode="on"], .mode-seg button.on[data-mmode="off"] {
+    color: var(--warn); border-color: rgba(255,184,79,0.45); background: rgba(255,184,79,0.08); }
+  .look { margin: 0.75rem 0 0.2rem; padding: 12px; border-radius: 14px; background: var(--inset); border: 1px solid var(--line); }
+  .look-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; }
+  .look-head small { color: var(--faint); font-size: 0.75rem; }
+  .look .seg button { background: var(--card); }
+  .look .seg button.on { background: #222a35; }
+  .look .bri { margin-top: 12px; }
+  .bri.kel output { width: 3.4rem; }
+  .look .sw { margin-top: 14px; }
+  .look [data-field="m-fx"] { margin-top: 6px; }
+  .msec { margin: 0.8rem 0 0.1rem; }
+  .msec small { text-transform: none; letter-spacing: 0; }
+  .mrule { display: flex; align-items: center; gap: 12px; padding: 0.55rem 0; border-top: 1px solid var(--line); }
+  .msec + .mrule { border-top: 0; }
+  .mrule .lbl { flex: 1; min-width: 0; font-size: 0.88rem; }
+  .mrule .lbl small { display: block; color: var(--faint); font-size: 0.75rem; }
+  .mrule .unit-in { width: 6.4rem; flex: none; }
+  .mrule.dim .lbl { opacity: 0.55; }
+  .srow { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+  .msec + div .srow:first-child { border-top: 0; }
+  .srow .dot { margin-top: 6px; }
+  .srow .nm { flex: 1; min-width: 0; }
+  .srow b { display: block; font-size: 0.87rem; font-weight: 600; }
+  .srow small { display: block; font-size: 0.77rem; color: var(--muted); }
+  .srow small .now { color: var(--ok); font-weight: 600; }
+  .srow small .stale { color: var(--warn); }
+
 </style>
 </head>
 <body>
@@ -584,7 +625,7 @@
 <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Room controls">
   <div class="grab-zone" id="grab" aria-label="Swipe up for more, down to close"><div class="grab"></div></div>
   <div class="switcher" id="switcher" hidden></div>
-  <div class="sheet-cards"><div id="units"></div><div id="light-groups"></div></div>
+  <div class="sheet-cards"><div id="units"></div><div id="light-groups"></div><div id="motion-lights"></div></div>
 </div>
 <div id="toast" role="status"></div>
 
@@ -599,6 +640,7 @@
     <div class="halo" data-field="halo"></div>
     <div class="hero-temp"><span data-field="temp">--</span><span class="deg">°F</span></div>
     <div class="hero-sub" data-field="temp-meta">waiting for a sensor reading</div>
+    <div class="hero-from" data-field="temp-from" hidden></div>
     <div class="action-line"><span class="swatch" data-field="swatch"></span><span data-field="action">—</span></div>
     <div class="badges">
       <span class="badge offline" data-field="offline-badge" hidden>Node offline — commands can't reach it</span>
@@ -708,6 +750,7 @@
           <label class="field">Target °F<input type="number" data-field="sched-setpoint" min="61" max="86" step="1" inputmode="numeric"></label>
           <label class="field">Fan<select data-field="sched-fan"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
         </div>
+        <label class="field" data-field="source-field">Temperature from<select data-field="temp-source"></select></label>
         <label class="check" data-field="gate-check"><input type="checkbox" data-field="gate-enabled"> <span data-field="gate-label">Only if the room is above</span></label>
         <label class="field" data-field="gate-field" style="max-width:9rem">Threshold °F<input type="number" data-field="gate-f" min="40" max="100" step="1" inputmode="numeric"></label>
         <button class="btn primary" data-action="save-schedule">Save schedule</button>
@@ -836,6 +879,56 @@
     <div class="bri pbri"><span>Brightness</span><input type="range" min="1" max="100" step="1" data-pbri aria-label="Pattern brightness"><output></output></div>
     <div data-field="prows"></div>
   </div>
+</section>
+</template>
+
+<template id="motion-card-template">
+<section class="unit motion" data-motion>
+  <div class="lt-glow" data-field="glow"></div>
+  <div class="unit-head">
+    <h3 class="name" data-field="name"></h3>
+    <div class="status"><span class="dot" data-field="dot"></span><span data-field="status-text">—</span></div>
+  </div>
+
+  <div class="readout">
+    <h2 data-field="title">—</h2>
+    <p data-field="sub"></p>
+  </div>
+
+  <div class="seg mode-seg" role="group" aria-label="Mode">
+    <button type="button" data-mmode="auto">Auto</button><button type="button" data-mmode="on">Lock on</button><button type="button" data-mmode="off">Lock off</button>
+  </div>
+
+  <div class="look">
+    <div class="look-head"><span class="pzt" data-field="look-label">Motion look</span><small data-field="look-note"></small></div>
+    <div class="seg" role="group" aria-label="Look">
+      <button type="button" data-kind="white">White</button><button type="button" data-kind="color">Color</button><button type="button" data-kind="effect">Effect</button>
+    </div>
+    <div class="bri"><span>Brightness</span><input type="range" min="1" max="100" step="1" data-field="m-bri" aria-label="Brightness"><output></output></div>
+    <div class="bri kel" data-field="m-kel-row"><span>Warmth</span><input type="range" min="2000" max="6500" step="100" data-field="m-kel" aria-label="Color temperature"><output></output></div>
+    <div class="sw" data-field="m-sw"></div>
+    <div data-field="m-fx"></div>
+  </div>
+
+  <button class="peek" data-action="more-toggle" data-field="more-btn" aria-label="Show more: Motion rules, sensors"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Motion rules, sensors</span></button>
+
+  <details class="more" data-field="more-d"><summary></summary>
+    <div class="pzt msec">Motion rules <small>· used in Auto</small></div>
+    <div class="mrule">
+      <span class="lbl">Off after<small>once both sensors are clear</small></span>
+      <div class="unit-in"><input type="number" data-field="m-off" min="0" max="3600" step="5" inputmode="numeric" aria-label="Off after, in seconds"><span>s</span></div>
+    </div>
+    <div class="mrule">
+      <span class="lbl">Only when it's dark<small>checked at the sensor that saw motion</small></span>
+      <button type="button" class="tog" role="switch" data-field="m-dark" aria-label="Only when it's dark"></button>
+    </div>
+    <div class="mrule" data-field="m-thr-row">
+      <span class="lbl">Dark means below<small data-field="m-lux-now"></small></span>
+      <div class="unit-in"><input class="wide-unit" type="number" data-field="m-thr" min="0" max="1000" step="1" inputmode="numeric" aria-label="Dark below, in lux"><span>lux</span></div>
+    </div>
+    <div class="pzt msec">Sensors</div>
+    <div data-field="m-sensors"></div>
+  </details>
 </section>
 </template>
 
@@ -1039,7 +1132,7 @@ function buildCard(unit) {
     const gate = Number($(root, "gate-f").value);
     if (Number.isNaN(sp) || sp < MIN_F || sp > MAX_F) { toast(`Target must be ${MIN_F}–${MAX_F} °F.`); return; }
     if (Number.isNaN(gate)) { toast("Threshold must be a number."); return; }
-    post(`/api/units/${uid}/schedule`, {
+    const body = {
       "schedule.enabled": $(root, "sched-enabled").checked,
       "schedule.on_time": $(root, "sched-on").value,
       "schedule.off_time": $(root, "sched-off").value,
@@ -1048,8 +1141,13 @@ function buildCard(unit) {
       "schedule.fan": $(root, "sched-fan").value,
       "schedule.temp_gate.enabled": $(root, "gate-enabled").checked,
       "schedule.temp_gate.above_c": Math.round((gate - 32) * 5 / 9 * 10) / 10,
-    }).then((r) => { if (r) toast("Schedule saved."); });
+    };
+    /* the source travels with the gate it feeds: choosing "none" unticks the
+       gate here, so one save never asks for a gate with nothing to read */
+    if (!$(root, "source-field").hidden) body["schedule.temp_source"] = $(root, "temp-source").value;
+    post(`/api/units/${uid}/schedule`, body).then((r) => { if (r) toast("Schedule saved."); });
   });
+  $(root, "temp-source").addEventListener("change", (e) => showGate(root, e.target.value !== "none"));
 
   $(root, "sched-mode").addEventListener("change", (e) => {
     $(root, "gate-label").textContent =
@@ -1074,14 +1172,31 @@ function fillScheduleEditor(root, unit) {
   $(root, "gate-f").value = Math.round(cToF(s.temp_gate.above_c));
   $(root, "gate-label").textContent =
     s.mode === "heat" ? "Only if the room is below" : "Only if the room is above";
-  /* A gate needs a sensor to read; without one the API rejects enabling it,
-     so don't offer the control at all. */
-  const hasSensor = unit.has_temp_sensor !== false;
-  $(root, "gate-check").hidden = !hasSensor;
-  $(root, "gate-field").hidden = !hasSensor;
-  $(root, "gate-enabled").disabled = !hasSensor;
-  if (!hasSensor) $(root, "gate-enabled").checked = false;
+  /* "Temperature from": the unit's own sensor, a Zigbee sensor, or none.
+     Only offered when there is something besides "none" to pick. */
+  const sources = unit.temp_sources || [], sel = $(root, "temp-source");
+  const key = JSON.stringify(sources);
+  if (sel.dataset.key !== key) {
+    sel.dataset.key = key;
+    sel.replaceChildren(...sources.map((src) => new Option(src.name, src.id)));
+  }
+  if (unit.temp_source != null) sel.value = unit.temp_source;
+  $(root, "source-field").hidden = !sources.some((src) => src.id !== "none");
+  showGate(root, sources.length ? sel.value !== "none" : hasSource(unit));
 }
+
+/* A gate needs a temperature to read; without one the API rejects enabling
+   it, so don't offer the control at all. */
+function showGate(root, on) {
+  $(root, "gate-check").hidden = !on;
+  $(root, "gate-field").hidden = !on;
+  $(root, "gate-enabled").disabled = !on;
+  if (!on) $(root, "gate-enabled").checked = false;
+}
+
+/* Has the unit a temperature to read (any source but "none")? Older APIs
+   only say whether the node has a sensor. */
+const hasSource = (u) => (u.has_temp_source ?? u.has_temp_sensor) !== false;
 
 function updateCard(entry, unit, nowIso) {
   const root = entry.root;
@@ -1102,9 +1217,15 @@ function updateCard(entry, unit, nowIso) {
   root.classList.toggle("offline-lock", !unit.available);
   $(root, "offline-badge").hidden = unit.available;
 
-  /* Remote-only units report no room temperature, so the hero shows the
-     target setpoint instead of an empty readout. */
-  if (unit.has_temp_sensor === false) {
+  /* A unit with no temperature source (remote-only, source "none") shows the
+     target setpoint instead of an empty readout. A reading from anywhere but
+     the unit's own sensor says where it comes from. */
+  const fromEl = $(root, "temp-from");
+  const srcName = (unit.temp && unit.temp.source_name)
+    || ((unit.temp_sources || []).find((src) => src.id === unit.temp_source) || {}).name;
+  fromEl.hidden = !(hasSource(unit) && unit.temp_source && unit.temp_source !== "node" && srcName);
+  if (!fromEl.hidden) fromEl.textContent = `from ${srcName}`;
+  if (!hasSource(unit)) {
     const target = pending.includes("target_c") && unit.last_commanded
       ? unit.last_commanded.target_c
       : st.target_c;
@@ -1125,6 +1246,7 @@ function updateCard(entry, unit, nowIso) {
   } else {
     $(root, "temp").textContent = "--";
     $(root, "temp-meta").textContent = "waiting for a sensor reading";
+    $(root, "temp-meta").classList.remove("stale");
   }
 
   /* state halo + action line */
@@ -2291,6 +2413,283 @@ function renderLight(entry, anim) {
 
 addEventListener("resize", () => lightCards.forEach((e) => renderLight(e)));
 
+/* ===================================================================== */
+/* Motion lights: the Stairs card                                         */
+/* ===================================================================== */
+
+const motionEl = document.getElementById("motion-lights");
+const motionTmpl = document.getElementById("motion-card-template");
+const motionCards = new Map();   /* motion light id -> entry */
+let sensorsById = new Map();     /* /api/state sensors, by Z2M name */
+
+/* Copy of the Hue effects in patterns/builtin.py (keep the two in step):
+   name, description, palette, and the color a lit strip glows with here. */
+const HUE_FX = {
+  candle: ["Candlelight", "Warm, gentle flicker", ["#ff933c", "#e07a2c", "#ffb064"], "#ff933c"],
+  fireplace: ["Fireplace", "Flickering flames", ["#f50a00", "#ff3a00", "#ff6a00", "#ff9a10"], "#ff4a00"],
+  colorloop: ["Color loop", "Slowly through every color", ["#ff3b3b", "#ffd23b", "#3bff6a", "#3b8bff", "#c03bff"], "#c03bff"],
+  sparkle: ["Sparkle", "Twinkling points of light", ["#fff4d6", "#ffd88a", "#ffffff"], "#ffe2a8"],
+  opal: ["Opal", "Soft, milky colors drifting", ["#f3d6ff", "#c9e7ff", "#ffe1ec"], "#e8dcff"],
+  glisten: ["Glisten", "Shimmer, like light on water", ["#ffe9a8", "#ffd36b", "#fff3d1"], "#ffdf8a"],
+  underwater: ["Underwater", "Rippling blues and aquas", ["#0a4a80", "#18a6d8", "#3fd0e8"], "#1e88c8"],
+  cosmos: ["Cosmos", "Deep blues and purples", ["#1b1464", "#4b2a9a", "#8a40d0"], "#4b2a9a"],
+  sunbeam: ["Sunbeam", "Warm, bright, slowly shifting", ["#ffd27a", "#ffb347", "#fff0c2"], "#ffc864"],
+  enchant: ["Enchant", "Soft, dreamy color shifts", ["#ff8ad8", "#b48cff", "#7fd6ff"], "#c49cff"],
+};
+const fxName = (e) => (HUE_FX[e] ? HUE_FX[e][0] : prettyDevice(e));
+
+/* Lock on shows its own look; Auto and Lock off edit what motion turns on. */
+const lookKeyOf = (mode) => (mode === "on" ? "lock_look" : "motion_look");
+const sameLook = (a, b) => !!a && !!b && a.kind === b.kind && Math.round(a.brightness_pct) === Math.round(b.brightness_pct)
+  && (a.kind === "white" ? a.kelvin === b.kelvin
+    : a.kind === "color" ? String(a.color).toLowerCase() === String(b.color).toLowerCase()
+      : a.effect === b.effect);
+function lookRgb(look) {
+  if (!look) return null;
+  if (look.kind === "color" && look.color) return hexRgb(look.color);
+  if (look.kind === "effect") return hexRgb(HUE_FX[look.effect] ? HUE_FX[look.effect][3] : "#ffb064");
+  return kColor(look.kelvin || 2700);
+}
+function lookText(look) {
+  const pct = `${Math.round(look.brightness_pct)}%`;
+  if (look.kind === "color") {
+    const c = COLORS.find(([, h]) => h.toLowerCase() === String(look.color).toLowerCase());
+    return `${pct} · ${c ? c[0] : look.color}`;
+  }
+  if (look.kind === "effect") return `${pct} · ${fxName(look.effect)}`;
+  return `${pct} · ${k10(look.kelvin)} K`;
+}
+/* The last white, color and effect each look had, so switching kind back
+   and forth returns to them. */
+function remember(mem, look) {
+  if (!look) return;
+  if (look.kind === "white" && look.kelvin) mem.kelvin = look.kelvin;
+  if (look.kind === "color" && look.color) mem.color = look.color;
+  if (look.kind === "effect" && look.effect) mem.effect = look.effect;
+}
+function agoText(iso, nowIso) {
+  const mins = agoMinutes(iso, nowIso);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  return new Date(iso).toDateString() === new Date(nowIso).toDateString() ? `at ${clockOf(iso)}` : fmtWhen(iso);
+}
+
+/* What the card shows for a setting: a value just sent wins until the server
+   reports it back (or 5 s pass), so a tap never flickers back. */
+function shownVal(entry, field, eq = (a, b) => JSON.stringify(a) === JSON.stringify(b)) {
+  const s = entry.sent[field], v = entry.m[field];
+  if (s && (eq(s.v, v) || performance.now() > s.until)) delete entry.sent[field];
+  return entry.sent[field] ? entry.sent[field].v : v;
+}
+function motionSend(entry, changes) {
+  for (const [k, v] of Object.entries(changes)) entry.sent[k] = { v, until: performance.now() + 5000 };
+  renderMotion(entry);
+  return post(`/api/motion/${entry.id}/settings`, changes).then((r) => {
+    if (!r) { for (const k of Object.keys(changes)) delete entry.sent[k]; renderMotion(entry); }
+    return r;
+  });
+}
+/* Edit the current mode's look; a look is always posted whole. */
+function editLook(entry, patch) {
+  const key = lookKeyOf(shownVal(entry, "mode")), cur = shownVal(entry, key, sameLook), mem = entry.mem[key];
+  const kind = patch.kind || cur.kind;
+  const look = { kind, brightness_pct: patch.brightness_pct ?? cur.brightness_pct };
+  if (kind === "white") look.kelvin = patch.kelvin ?? mem.kelvin;
+  else if (kind === "color") look.color = patch.color ?? mem.color;
+  else look.effect = patch.effect ?? mem.effect;
+  if (sameLook(look, cur)) return;
+  remember(mem, look);
+  motionSend(entry, { [key]: look });
+}
+
+function buildMotionCard(m) {
+  const root = motionTmpl.content.cloneNode(true).querySelector("[data-motion]");
+  root.dataset.motionId = m.id;
+  motionEl.appendChild(root);
+  const fx0 = (m.effects || [])[0] || "candle";
+  const entry = { id: m.id, root, m: null, now: null, sent: {}, held: false,
+                  mem: { motion_look: { kelvin: 2700, color: COLORS[1][1], effect: fx0 },
+                         lock_look: { kelvin: 2700, color: COLORS[1][1], effect: fx0 } } };
+  motionCards.set(m.id, entry);
+
+  root.querySelectorAll("[data-mmode]").forEach((b) => b.addEventListener("click", () => {
+    if (shownVal(entry, "mode") !== b.dataset.mmode) motionSend(entry, { mode: b.dataset.mmode });
+  }));
+  root.querySelectorAll("[data-kind]").forEach((b) => b.addEventListener("click", () => editLook(entry, { kind: b.dataset.kind })));
+
+  /* sliders send on release; while a finger is on one, polls leave it alone */
+  const bri = $(root, "m-bri"), kel = $(root, "m-kel");
+  kel.style.background = `linear-gradient(90deg, ${[2000, 2700, 3200, 4000, 6500].map((k) => rgba(kColor(k), 0.9)).join(", ")})`;
+  const out = (r) => { r.nextElementSibling.textContent = r === kel ? `${r.value} K` : `${r.value}%`; };
+  for (const r of [bri, kel]) {
+    r.addEventListener("pointerdown", () => { entry.held = true; });
+    r.addEventListener("input", () => out(r));
+  }
+  for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { entry.held = false; }, true);
+  bri.addEventListener("change", () => editLook(entry, { brightness_pct: Number(bri.value) }));
+  kel.addEventListener("change", () => editLook(entry, { kind: "white", kelvin: Number(kel.value) }));
+
+  $(root, "m-sw").innerHTML = COLORS.map(([name, hex], i) =>
+    `<button type="button" data-msw="${i}" aria-label="${name}" style="background:${hex}"></button>`).join("");
+  $(root, "m-sw").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-msw]");
+    if (b) editLook(entry, { kind: "color", color: COLORS[+b.dataset.msw][1] });
+  });
+  $(root, "m-fx").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-fx]");
+    if (b) editLook(entry, { kind: "effect", effect: b.dataset.fx });
+  });
+
+  const moreD = $(root, "more-d");
+  root.querySelector('[data-action="more-toggle"]').addEventListener("click", () => { moreD.open = true; });
+  moreD.addEventListener("toggle", () => { $(root, "more-btn").hidden = moreD.open; });
+
+  /* number fields send when the edit is done (change), checked like the server */
+  const numField = (name, field, lo, hi, what) => $(root, name).addEventListener("change", (e) => {
+    const v = Number(e.target.value);
+    if (e.target.value === "" || !Number.isInteger(v) || v < lo || v > hi) {
+      toast(`${what} must be a whole number from ${lo} to ${hi}.`);
+      e.target.value = shownVal(entry, field);
+      return;
+    }
+    if (v !== shownVal(entry, field)) motionSend(entry, { [field]: v });
+  });
+  numField("m-off", "off_after_s", 0, 3600, "Off after");
+  numField("m-thr", "dark_below_lux", 0, 1000, "The dark threshold");
+  $(root, "m-dark").addEventListener("click", () => motionSend(entry, { dark_only: !shownVal(entry, "dark_only") }));
+  return entry;
+}
+
+function updateMotionCard(entry, m, nowIso) {
+  entry.m = m;
+  entry.now = nowIso;
+  renderMotion(entry);
+}
+
+function renderMotion(entry) {
+  const root = entry.root, m = entry.m;
+  if (!m) return;
+  for (const k of ["motion_look", "lock_look"]) remember(entry.mem[k], m[k]);
+  const mode = shownVal(entry, "mode"), key = lookKeyOf(mode), look = shownVal(entry, key, sameLook);
+
+  $(root, "name").textContent = m.name;
+  const online = m.strip_online;
+  $(root, "dot").className = "dot" + (online === true ? " on" : online === false ? " off" : "");
+  $(root, "status-text").textContent = online === true ? "strip online" : online === false ? "strip offline" : "no report yet";
+
+  /* headline: the server's why ("on · motion at Stairs top"), plus the look when lit */
+  const showing = m.mode === "on" ? m.lock_look : m.motion_look;
+  const [head, ...rest] = String(m.why || (m.lit ? "on" : "off")).split(" · ");
+  $(root, "title").textContent = head.charAt(0).toUpperCase() + head.slice(1);
+  $(root, "sub").textContent = [rest.join(" · "), m.lit && showing ? lookText(showing) : ""].filter(Boolean).join(" · ");
+  const rgb = m.lit ? lookRgb(showing) : null;
+  $(root, "glow").style.background = rgb
+    ? `radial-gradient(ellipse 70% 55% at 50% 30%, ${rgba(rgb, 0.16 * (0.35 + 0.65 * showing.brightness_pct / 100))}, transparent 70%)`
+    : "none";
+
+  root.querySelectorAll("[data-mmode]").forEach((b) => {
+    const on = b.dataset.mmode === mode;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+
+  /* the look editor */
+  $(root, "look-label").textContent = key === "lock_look" ? "Lock-on look" : "Motion look";
+  $(root, "look-note").textContent = mode === "on" ? "showing now" : mode === "off" ? "for Auto; the strip stays off" : "what motion turns on";
+  root.querySelectorAll("[data-kind]").forEach((b) => b.classList.toggle("on", b.dataset.kind === look.kind));
+  const bri = $(root, "m-bri"), kel = $(root, "m-kel");
+  if (!editing(bri) && !entry.held) { bri.value = String(Math.round(look.brightness_pct)); bri.nextElementSibling.textContent = `${bri.value}%`; }
+  $(root, "m-kel-row").hidden = look.kind !== "white";
+  if (look.kind === "white" && !editing(kel) && !entry.held) { kel.value = String(look.kelvin); kel.nextElementSibling.textContent = `${kel.value} K`; }
+  $(root, "m-sw").hidden = look.kind !== "color";
+  root.querySelectorAll("[data-msw]").forEach((b) => b.classList.toggle("on",
+    look.kind === "color" && COLORS[+b.dataset.msw][1].toLowerCase() === String(look.color).toLowerCase()));
+  const fxBox = $(root, "m-fx"), effects = m.effects || [];
+  fxBox.hidden = look.kind !== "effect";
+  if (fxBox.dataset.key !== effects.join()) {
+    fxBox.dataset.key = effects.join();
+    fxBox.replaceChildren(...effects.map((e) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "prow"; b.dataset.fx = e;
+      b.innerHTML = `<span class="pv"><i></i><i></i><i></i></span><span class="nm"><b></b><small></small></span><span class="play"></span>`;
+      b.querySelector("b").textContent = fxName(e);
+      b.querySelector("small").textContent = HUE_FX[e] ? HUE_FX[e][1] : "Hue effect";
+      paintDots(b.querySelector(".pv"), HUE_FX[e] ? HUE_FX[e][2] : []);
+      return b;
+    }));
+  }
+  fxBox.querySelectorAll("[data-fx]").forEach((b) => {
+    const on = look.kind === "effect" && b.dataset.fx === look.effect;
+    b.classList.toggle("on", on);
+    b.querySelector(".play").textContent = on ? "✓" : "▶";
+    b.setAttribute("aria-pressed", String(on));
+  });
+
+  /* motion rules: shown in every mode so they can be set ahead */
+  const off = $(root, "m-off"), thr = $(root, "m-thr"), dark = !!shownVal(entry, "dark_only");
+  if (!editing(off)) off.value = String(shownVal(entry, "off_after_s"));
+  if (!editing(thr)) thr.value = String(shownVal(entry, "dark_below_lux"));
+  const tog = $(root, "m-dark");
+  tog.classList.toggle("on", dark);
+  tog.setAttribute("aria-checked", String(dark));
+  $(root, "m-thr-row").classList.toggle("dim", !dark);
+  const sensors = (m.sensors || []).map((id) => sensorsById.get(id) || { id, name: prettyDevice(id) });
+  $(root, "m-lux-now").textContent = sensors.length
+    ? "now: " + sensors.map((s) => `${s.name} ${s.illuminance ? `${Math.round(s.illuminance.lux)} lux` : "no reading"}`).join(" · ")
+    : "";
+
+  /* sensors: motion, light, temperature, battery */
+  const rows = sensors.map((s) => {
+    const bits = [];
+    if (s.online === false) bits.push(["offline", "stale"]);
+    if (s.occupancy === true) bits.push(["motion now", "now"]);
+    else bits.push([s.last_motion_at ? `motion ${agoText(s.last_motion_at, entry.now)}` : "no motion yet", ""]);
+    if (s.illuminance) bits.push([`${Math.round(s.illuminance.lux)} lux`, ""]);
+    if (s.temperature) bits.push([`${cToF(s.temperature.value_c).toFixed(1)}°F${s.temperature.stale ? ", stale" : ""}`, s.temperature.stale ? "stale" : ""]);
+    if (s.battery != null) bits.push([`battery ${s.battery}%`, s.battery <= 20 ? "stale" : ""]);
+    return [s.name, s.online, bits];
+  });
+  const box = $(root, "m-sensors"), rkey = JSON.stringify(rows);
+  if (box.dataset.key !== rkey) {
+    box.dataset.key = rkey;
+    box.replaceChildren(...rows.map(([name, on, bits]) => {
+      const row = document.createElement("div");
+      row.className = "srow";
+      const dot = document.createElement("span");
+      dot.className = "dot" + (on === true ? " on" : on === false ? " off" : "");
+      const nm = document.createElement("div");
+      nm.className = "nm";
+      const b = document.createElement("b");
+      b.textContent = name;
+      const small = document.createElement("small");
+      bits.forEach(([text, cls], i) => {
+        if (i) small.append(" · ");
+        const sp = document.createElement("span");
+        sp.textContent = text;
+        if (cls) sp.className = cls;
+        small.append(sp);
+      });
+      nm.append(b, small);
+      row.append(dot, nm);
+      return row;
+    }));
+  }
+}
+
+/* The house label and row for a motion light, and its glow in the room. */
+function motionSummary(m) {
+  const showing = m.mode === "on" ? m.lock_look : m.motion_look;
+  if (m.strip_online === false) {
+    return { text: "strip offline", rgb: null, offline: true, lights: { on: false, fixtures: {} }, on: false };
+  }
+  const lit = m.lit === true, rgb = lit ? lookRgb(showing) : null;
+  let text = lit ? lookText(showing) : "off";
+  if (m.mode !== "auto") text = lit ? `locked on · ${text}` : "locked off";
+  return { text, rgb, offline: false, on: lit,
+           lights: { on: lit, kelvin: showing && showing.kind === "white" ? showing.kelvin : null,
+                     brightness_pct: showing ? showing.brightness_pct : null, rgb, fixtures: {} } };
+}
+
 /* ---- the dollhouse home: house drawing, rows, bottom sheet ------------- */
 
 const homeEl = document.getElementById("home");
@@ -2311,7 +2710,7 @@ const modeRgb = (m) => CasatronHouse.MODE_RGB[m] || CasatronHouse.MODE_RGB.cool;
 /* One device's line for its label and row, plus what the house draws. */
 function unitSummary(u) {
   const mode = normMode((u.state && u.state.mode) || "off");
-  const t = u.has_temp_sensor && u.temp ? `${cToF(u.temp.value_c).toFixed(1)}°` : null;
+  const t = hasSource(u) && u.temp ? `${cToF(u.temp.value_c).toFixed(1)}°` : null;
   const stale = !!(u.temp && u.temp.stale);
   if (!u.available) {
     return { text: u.last_seen ? `offline · last seen ${clockOf(u.last_seen)}` : "offline · never seen",
@@ -2391,12 +2790,14 @@ function indexDevices(state) {
   };
   for (const u of state.units) add("unit", u.id);
   for (const g of state.light_groups || []) add("lights", g.id);
+  for (const m of state.motion_lights || []) add("motion", m.id);
 }
 
 function summaries(state) {
   const out = new Map();
   for (const u of state.units) out.set(u.id, { kind: "unit", name: u.name, paused: !!u.suspend_until, ...unitSummary(u) });
   for (const g of state.light_groups || []) out.set(g.id, { kind: "lights", name: g.name, paused: !!g.suspend_until, ...lightSummary(g, state.now) });
+  for (const m of state.motion_lights || []) out.set(m.id, { kind: "motion", name: m.name, paused: false, ...motionSummary(m) });
   return out;
 }
 
@@ -2406,7 +2807,7 @@ function roomStatuses(state, sums) {
   for (const [rid, devs] of devicesIn) {
     if (rid.startsWith("dev:")) continue;
     const ss = devs.map((d) => sums.get(d.id));
-    const ac = ss.find((s) => s.kind === "unit"), li = ss.find((s) => s.kind === "lights");
+    const ac = ss.find((s) => s.kind === "unit"), li = ss.find((s) => s.kind === "lights") || ss.find((s) => s.kind === "motion");
     rooms[rid] = {
       title: roomName(rid) || ss[0].name,
       lines: ss.map((s) => ({ text: s.text, rgb: s.rgb })),
@@ -2420,7 +2821,8 @@ function roomStatuses(state, sums) {
 }
 
 function renderRows(state, sums) {
-  const ids = [...state.units.map((u) => u.id), ...(state.light_groups || []).map((g) => g.id)];
+  const ids = [...state.units.map((u) => u.id), ...(state.light_groups || []).map((g) => g.id),
+               ...(state.motion_lights || []).map((m) => m.id)];
   const same = rowsEl.children.length === ids.length && ids.every((id, i) => rowsEl.children[i].dataset.id === id);
   if (!same) {
     rowsEl.replaceChildren(...ids.map((id) => {
@@ -2480,7 +2882,7 @@ function renderHome() {
 }
 
 function cardRoot(dev) {
-  const e = dev.kind === "unit" ? cards.get(dev.id) : lightCards.get(dev.id);
+  const e = { unit: cards, lights: lightCards, motion: motionCards }[dev.kind].get(dev.id);
   return e ? e.root : null;
 }
 
@@ -2495,7 +2897,7 @@ function showSheetCards() {
     switcherEl.dataset.room = openRoom + devs.map((d) => d.id).join();
     switcherEl.replaceChildren(...devs.map((d) => {
       const b = document.createElement("button");
-      b.type = "button"; b.dataset.dev = d.id; b.textContent = d.kind === "unit" ? "AC" : "Lights";
+      b.type = "button"; b.dataset.dev = d.id; b.textContent = { unit: "AC", lights: "Lights", motion: "Motion" }[d.kind];
       b.addEventListener("click", () => { closeDetails(); chosenDevice.set(openRoom, d.id); showSheetCards(); fitSheet(true); });
       return b;
     }));
@@ -2673,6 +3075,11 @@ async function doRefresh() {
   for (const g of data.light_groups || []) {
     const entry = lightCards.get(g.id) || buildLightCard(g);
     updateLightCard(entry, g, data.now);
+  }
+  sensorsById = new Map((data.sensors || []).map((s) => [s.id, s]));
+  for (const m of data.motion_lights || []) {
+    const entry = motionCards.get(m.id) || buildMotionCard(m);
+    updateMotionCard(entry, m, data.now);
   }
   lastState = data;
   renderHome();

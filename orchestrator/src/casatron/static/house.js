@@ -13,10 +13,12 @@
      rooms: { [roomId]: RoomStatus }
      RoomStatus = { title, lines: [{text, rgb|null}], paused, offline,
                     ac: {state: "on"|"off"|"offline", rgb} | null,
-                    lights: {on, kelvin, brightness_pct,
+                    lights: {on, kelvin, brightness_pct, rgb?: [r,g,b],
                              fixtures: {[name]: {state: "on"|"off"|"offline",
                                                  rgb: [r,g,b] | null, brightness_pct: number | null}}} | null }
-   A fixture without rgb or brightness_pct uses the group's kelvin and brightness.
+   A fixture without rgb or brightness_pct uses the group's rgb (else kelvin) and
+   brightness. A "motion" device (a motion-lit strip, no fixtures) glows like a
+   light group with no fixture positions: one pool at the room center.
    A room with no status gets no label and its devices are drawn off.
    recolor(rooms) repaints fixture, wash and label colors in place with a 1 s
    fade; it is only valid when CasatronHouse.shape(rooms) is unchanged since
@@ -58,14 +60,14 @@
     const fx = L && L.fixtures ? L.fixtures[name] : null;
     const state = !L ? "off" : fx ? fx.state : L.on ? "on" : "off";
     const pct = fx && fx.brightness_pct != null ? fx.brightness_pct : L && L.brightness_pct != null ? L.brightness_pct : 60;
-    return { state, rgb: (fx && fx.rgb) || kColor((L && L.kelvin) || 2700), b: Math.max(0, Math.min(1, pct / 100)) };
+    return { state, rgb: (fx && fx.rgb) || (L && L.rgb) || kColor((L && L.kelvin) || 2700), b: Math.max(0, Math.min(1, pct / 100)) };
   }
   const poolFill = (lk) => rgba(lk.rgb, 0.18 + 0.30 * lk.b);
   const dotFill = (lk) => (lk.state === "on" ? rgba(mix(lk.rgb, [255, 255, 255], 0.35 + 0.3 * (1 - lk.b)), 1) : OFF);
   /* the room wash: the average of the fixtures that are on (null: none is) */
   function washRgb(d, L) {
     const names = Object.keys(d.fixtures || {});
-    if (!names.length) return kColor(L.kelvin || 2700);
+    if (!names.length) return L.rgb || kColor(L.kelvin || 2700);
     const on = names.map((n) => look(L, n)).filter((lk) => lk.state === "on");
     return on.length ? [0, 1, 2].map((j) => Math.round(on.reduce((s, lk) => s + lk.rgb[j], 0) / on.length)) : null;
   }
@@ -281,7 +283,7 @@
     const devs = M.devices.filter((d) => M.roomIndex[d.room].f === f);
     const st = (id) => rooms[id] || null;
     const acOn = (d) => d.kind === "ac" && st(d.room) && st(d.room).ac && st(d.room).ac.state === "on";
-    const lightsOn = (d) => d.kind === "lights" && st(d.room) && st(d.room).lights && st(d.room).lights.on;
+    const lightsOn = (d) => (d.kind === "lights" || d.kind === "motion") && st(d.room) && st(d.room).lights && st(d.room).lights.on;
 
     for (const r of f.rooms) {
       const s = st(r.id), planned = M.plannedOnly.has(r.id);
@@ -370,7 +372,7 @@
       if (d.kind === "ac") {
         const mode = d.planned ? "planned" : s && s.ac ? s.ac.state : "off";
         drawAC(g, defs, f, r, d, mode, s && s.ac ? s.ac.rgb : MODE_RGB.cool);
-      } else if (!d.planned) {
+      } else if (!d.planned && d.kind === "lights") {
         const L = s && s.lights, hg = hullG(g, defs, f, r, WALL_IN);
         for (const [name, [x0, y0]] of Object.entries(d.fixtures || {})) {
           const lk = look(L, name), on = lk.state === "on";
