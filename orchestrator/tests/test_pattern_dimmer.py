@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 
-from casatron.color import color_payload, gradient_payload
+from casatron import z2m_light
 from casatron.config import load_config
 from casatron.light_controller import RESUME_TRANSITION_S, STEP_TRANSITION_S
 from casatron.patterns import FALLBACK_BRIGHTNESS_PCT, dimmed, get
@@ -31,9 +31,9 @@ def _frames(pattern_id, t, dim, transition_s):
     f = get(pattern_id).frame(t, 0, 3)
     pct = dimmed(f.brightness_pct, dim)
     return [
-        (GID, ("play_left",), color_payload(f.color, pct, transition_s)),
-        (GID, ("play_right",), color_payload(f.color, pct, transition_s)),
-        (GID, ("floor_lamp",), gradient_payload(f.gradient, pct, transition_s)),
+        (GID, ("play_left",), z2m_light.color(f.color, pct, transition_s)),
+        (GID, ("play_right",), z2m_light.color(f.color, pct, transition_s)),
+        (GID, ("floor_lamp",), z2m_light.gradient(f.gradient, pct, transition_s)),
     ]
 
 
@@ -87,8 +87,8 @@ def test_dimming_an_effect_sends_brightness_only(rig):
     rig.ctl.set_pattern_brightness(GID, 50, t + timedelta(seconds=1))
     fb = get("sparkle").fallback
     assert rig.sent == [
-        (GID, ("play_left",), color_payload(fb, FALLBACK_BRIGHTNESS_PCT * 0.5, STEP_TRANSITION_S)),
-        (GID, ("play_right",), color_payload(fb, FALLBACK_BRIGHTNESS_PCT * 0.5, STEP_TRANSITION_S)),
+        (GID, ("play_left",), z2m_light.color(fb, FALLBACK_BRIGHTNESS_PCT * 0.5, STEP_TRANSITION_S)),
+        (GID, ("play_right",), z2m_light.color(fb, FALLBACK_BRIGHTNESS_PCT * 0.5, STEP_TRANSITION_S)),
         (GID, ("floor_lamp",), {"brightness": 127, "transition": STEP_TRANSITION_S}),
     ]
     assert rig.g.pattern == "sparkle"
@@ -96,14 +96,44 @@ def test_dimming_an_effect_sends_brightness_only(rig):
     assert all(rig.ctl.lights_on(GID).values())
 
 
-def test_effect_started_dimmed_carries_brightness(rig):
+def test_effect_started_dimmed_sends_brightness_after_the_effect(rig):
+    # Starting an effect resets brightness, so the dimmer's brightness goes
+    # out on its own, EFFECT_BRIGHTNESS_AFTER_S later (measured 2026-11-28).
     rig.ctl.set_pattern_brightness(GID, 50, rig.ev.on_at - timedelta(hours=1))
-    _start(rig, "sparkle")
+    t = _start(rig, "sparkle")
     fb = get("sparkle").fallback
-    assert rig.sent[2] == (GID, ("floor_lamp",),
-                           {"state": "ON", "brightness": 127, "effect": "sparkle"})
+    assert rig.sent[2] == (GID, ("floor_lamp",), {"state": "ON", "effect": "sparkle"})
     assert rig.sent[0] == (GID, ("play_left",),
-                           color_payload(fb, FALLBACK_BRIGHTNESS_PCT * 0.5, RESUME_TRANSITION_S))
+                           z2m_light.color(fb, FALLBACK_BRIGHTNESS_PCT * 0.5, RESUME_TRANSITION_S))
+    rig.sent.clear()
+    rig.tick_at(t + timedelta(seconds=0.5))
+    assert rig.sent == []
+    rig.tick_at(t + timedelta(seconds=z2m_light.EFFECT_BRIGHTNESS_AFTER_S))
+    assert rig.sent == [(GID, ("floor_lamp",),
+                         {"brightness": 127, "transition": STEP_TRANSITION_S})]
+    rig.sent.clear()
+    rig.tick_at(t + timedelta(seconds=5))
+    assert rig.sent == []
+
+
+def test_dimmer_moved_before_the_follow_up_wins(rig):
+    rig.ctl.set_pattern_brightness(GID, 50, rig.ev.on_at - timedelta(hours=1))
+    t = _start(rig, "sparkle")
+    rig.ctl.set_pattern_brightness(GID, 20, t + timedelta(seconds=0.3))
+    rig.sent.clear()
+    rig.tick_at(t + timedelta(seconds=3))
+    lamp = [pl for _, lights, pl in rig.sent if lights == ("floor_lamp",)]
+    assert {"brightness": 127, "transition": STEP_TRANSITION_S} not in lamp
+
+
+def test_follow_up_skips_a_light_turned_off(rig):
+    rig.ctl.set_pattern_brightness(GID, 50, rig.ev.on_at - timedelta(hours=1))
+    t = _start(rig, "sparkle")
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), state="off")
+    rig.sent.clear()
+    rig.tick_at(t + timedelta(seconds=3))
+    assert not [pl for _, lights, pl in rig.sent
+                if lights == ("floor_lamp",) and "brightness" in pl]
 
 
 def test_effect_at_full_dimmer_is_unchanged(rig):

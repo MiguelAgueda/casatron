@@ -1,10 +1,6 @@
-"""Light colors: Z2M set-payloads and display colors for reported state.
+"""Light colors: the Color value type and display colors for reported state.
 
-Payload format: RGB colors are sent as {"color": {"hex": "#rrggbb"}}. Z2M
-documentation pages do not list hex, but zigbee-herdsman-converters
-(src/lib/color.ts, Color.fromConverterArg) handles a "hex" key and converts
-it for the bulb. Confirmed from source on the web, not against Z2M 2.14.3
-itself or a real device.
+Light commands are built from these in z2m_light.py, never here.
 """
 from __future__ import annotations
 
@@ -14,9 +10,6 @@ import re
 from dataclasses import dataclass
 
 from .ladder import kelvin_of
-
-HUE_MIRED_MIN = 153
-HUE_MIRED_MAX = 500
 
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -73,38 +66,6 @@ def _kelvin_to_hex(kelvin: int) -> str:
         b = 138.5177312231 * math.log(t - 10) - 305.0447927307
     c = [min(255, max(0, _round(v))) for v in (r, g, b)]
     return "#%02x%02x%02x" % tuple(c)
-
-
-def _brightness(pct: float) -> int:
-    return max(1, _round(pct * 254 / 100))
-
-
-def color_payload(color: Color | None, brightness_pct: float | None, transition_s: float) -> dict:
-    p: dict = {"state": "ON"}
-    if color is not None:
-        if color.rgb is not None:
-            p["color"] = {"hex": color.hex}
-        else:
-            mired = _round(1e6 / color.kelvin)
-            p["color_temp"] = min(HUE_MIRED_MAX, max(HUE_MIRED_MIN, mired))
-    if brightness_pct is not None:
-        p["brightness"] = _brightness(brightness_pct)
-    p["transition"] = transition_s
-    return p
-
-
-def gradient_payload(colors: tuple[Color, ...], brightness_pct: float | None,
-                     transition_s: float) -> dict:
-    """Several colors along a Hue gradient light, start to end.
-
-    Z2M 2.14.3 (philips.ts `gradient`) takes a list of hex strings and maps
-    `transition` to the Philips fadeSpeed; brightness goes as a separate
-    level command in the same message."""
-    p: dict = {"state": "ON", "gradient": [c.hex for c in colors]}
-    if brightness_pct is not None:
-        p["brightness"] = _brightness(brightness_pct)
-    p["transition"] = transition_s
-    return p
 
 
 def _xy_to_hex(x: float, y: float) -> str | None:

@@ -37,9 +37,9 @@ Hard rules (spec section 4):
   schedule mode, and every manual action switches the mode first.
 - A missed turn-on is never fired after end_time (evening.turn_on_due).
 - Every schedule payload (turn-on, glide, resume, reapply) and every ladder
-  step still comes from ladder.on_payload() or ladder.OFF_PAYLOAD, sent to all
-  lights. Colors and pattern frames come from color.color_payload() and are
-  only ever sent in manual mode.
+  step comes from ladder.on_payload() or z2m_light.off(), sent to all
+  lights. Colors and pattern frames come from z2m_light and are only ever
+  sent in manual mode. Every light payload is built in z2m_light, never here.
 - A pattern frame goes only to a light that is on (most recent of reported
   and commanded state, and not reported offline by Z2M availability), so a
   pattern never turns a light on (spec 5.4).
@@ -57,12 +57,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
-from casatron import patterns
-from casatron.color import Color, color_payload, gradient_payload
+from casatron import patterns, z2m_light
+from casatron.color import Color
 from casatron.config import LadderConfig, LightScheduleConfig, Location
 from casatron.evening import Evening, evening_for, target_at, turn_on_due
 from casatron.ladder import (
-    OFF_PAYLOAD,
     LadderPoint,
     on_payload,
     point_at,
@@ -93,13 +92,6 @@ class ClockLike(Protocol):
 
 # (group, payload, lights): lights None means every light in the group.
 Publish = Callable[[LightGroup, dict, tuple[str, ...] | None], None]
-
-STOP_EFFECT_PAYLOAD = {"effect": "stop_hue_effect"}
-
-
-def _effect_brightness(dim: int) -> int:
-    """Z2M brightness (1..254) for a Hue effect under the pattern dimmer."""
-    return color_payload(None, dim, 0)["brightness"]
 
 
 def _checked_frame(f: object) -> tuple[Color, float, tuple[Color, ...]]:
@@ -152,6 +144,8 @@ class LightController(threading.Thread):
         # Effect patterns: lights already sent the effect (or its fallback)
         # since it started; a light that comes on later gets it next tick.
         self._effect_sent: dict[str, set[str]] = {}
+        # Delayed steps (an effect's brightness), keyed (group id, light).
+        self._follow = z2m_light.FollowUps()
         # remote_power: pi debounce: when each group's last power press was accepted.
         self._last_power: dict[str, datetime] = {}
         self._lock = threading.Lock()
@@ -178,6 +172,7 @@ class LightController(threading.Thread):
     def tick(self, now: datetime) -> None:
         now = now.astimezone(timezone.utc)
         with self._lock:
+            self._send_follow_ups_locked(now)
             for g in self.registry.groups:
                 self._tick_group_locked(g, now)
 
@@ -258,7 +253,7 @@ class LightController(threading.Thread):
             if color is not None or brightness_pct is not None:
                 self._enter_manual_locked(g, "ui", now)
                 self._publish_lights_locked(
-                    g, color_payload(color, brightness_pct, STEP_TRANSITION_S), lights, now)
+                    g, z2m_light.color(color, brightness_pct, STEP_TRANSITION_S), lights, now)
                 if color is not None:
                     for n in targets:
                         g.color_names[n] = color_name
@@ -267,11 +262,11 @@ class LightController(threading.Thread):
                 source = "pattern" if g.pattern is not None else "ui"
                 self._enter_manual_locked(g, source, now, keep_pattern=True)
                 if state == "off":
-                    self._publish_lights_locked(g, dict(OFF_PAYLOAD), lights, now)
+                    self._publish_lights_locked(g, z2m_light.off(), lights, now)
                     if not any(self._lights_on_locked(g).values()):
                         self._clear_pattern_locked(g, "every light off", "ui")
                 else:
-                    self._publish_lights_locked(g, {"state": "ON"}, lights, now)
+                    self._publish_lights_locked(g, z2m_light.on(), lights, now)
 
     def start_pattern(self, group_id: str, pattern_id: str, now: datetime) -> None:
         """Start (or replace) a pattern. KeyError for an unknown id; ValueError
@@ -295,7 +290,7 @@ class LightController(threading.Thread):
             self._pattern_checked.add(g.id)
             if not any(self._lights_on_locked(g).values()):
                 # Spec 5.2: starting while every light is off turns them all on.
-                self._publish_lights_locked(g, {"state": "ON"}, None, now)
+                self._publish_lights_locked(g, z2m_light.on(), None, now)
             self._pattern_frame_locked(g, pattern, now)
 
     def stop_pattern(self, group_id: str, now: datetime) -> None:
@@ -490,8 +485,8 @@ class LightController(threading.Thread):
             color, pct, grad = _checked_frame(pattern.frame(t, i, len(on)))
             pct = patterns.dimmed(pct, dim)
             if grad and light in gradient_lights:
-                return gradient_payload(grad, pct, interval)
-            return color_payload(color, pct, interval)
+                return z2m_light.gradient(grad, pct, interval)
+            return z2m_light.color(color, pct, interval)
 
         # Patterns are owner-written code: build every payload before sending
         # any, and never let an error escape tick() (it would stop every
@@ -516,16 +511,17 @@ class LightController(threading.Thread):
             if light in sent:
                 continue
             if g.cfg.runs_effect(light, pattern.effect):
-                payload = {"state": "ON", "effect": pattern.effect}
-                if dim < 100:
-                    # Brightness before the effect key: Z2M handles keys in order.
-                    payload = {"state": "ON", "brightness": _effect_brightness(dim),
-                               "effect": pattern.effect}
+                # Full dimmer: the effect's own brightness, nothing after it.
+                steps = z2m_light.effect(pattern.effect, dim if dim < 100 else None,
+                                         STEP_TRANSITION_S)
             else:
-                payload = color_payload(pattern.fallback,
-                                        patterns.dimmed(patterns.FALLBACK_BRIGHTNESS_PCT, dim),
-                                        RESUME_TRANSITION_S)
-            self._publish_lights_locked(g, payload, (light,), now)
+                steps = [z2m_light.Step(z2m_light.color(
+                    pattern.fallback, patterns.dimmed(patterns.FALLBACK_BRIGHTNESS_PCT, dim),
+                    RESUME_TRANSITION_S))]
+            z2m_light.send(steps, (g.id, light), now,
+                           lambda p, light=light: self._publish_lights_locked(
+                               g, p, (light,), now),
+                           self._follow)
             g.color_names[light] = None
             sent.add(light)
 
@@ -541,11 +537,11 @@ class LightController(threading.Thread):
             if not on.get(light) or light not in sent:
                 continue
             if g.cfg.runs_effect(light, pattern.effect):
-                self._publish_fn(g, {"brightness": _effect_brightness(dim),
-                                     "transition": STEP_TRANSITION_S}, (light,))
+                self._raw_publish_locked(
+                    g, z2m_light.effect_brightness(dim, STEP_TRANSITION_S), (light,))
             else:
                 self._publish_lights_locked(
-                    g, color_payload(pattern.fallback,
+                    g, z2m_light.color(pattern.fallback,
                                      patterns.dimmed(patterns.FALLBACK_BRIGHTNESS_PCT, dim),
                                      STEP_TRANSITION_S), (light,), now)
 
@@ -569,7 +565,7 @@ class LightController(threading.Thread):
                         if n in sent and on.get(n) and g.cfg.runs_effect(n, effect))
         if targets:
             logger.info("%s: stopping Hue effect %s on %s", g.id, effect, ", ".join(targets))
-            self._publish_fn(g, dict(STOP_EFFECT_PAYLOAD), targets)
+            self._raw_publish_locked(g, z2m_light.stop_effect(), targets)
 
     def _power_locked(self, g: LightGroup, now: datetime) -> None:
         """The remote's power button (spec 5.3)."""
@@ -590,7 +586,7 @@ class LightController(threading.Thread):
         else:
             # No color keys: each Hue bulb comes back exactly as it was.
             self._enter_manual_locked(g, "remote", now)
-            self._publish_lights_locked(g, {"state": "ON"}, None, now)
+            self._publish_lights_locked(g, z2m_light.on(), None, now)
         logger.info("remote power: press at %s, published at %s",
                     now.isoformat(), self.clock.now().astimezone(timezone.utc).isoformat())
 
@@ -669,9 +665,24 @@ class LightController(threading.Thread):
                 and g.device_online.get(n) is not False
                 for n in g.cfg.lights}
 
+    def _raw_publish_locked(self, g: LightGroup, payload: dict,
+                            lights: tuple[str, ...] | None) -> None:
+        """Every publish goes through here: anything sent to a light cancels
+        the follow-up it had pending, so a stale step never lands on it."""
+        for n in (lights if lights is not None else g.cfg.lights):
+            self._follow.cancel((g.id, n))
+        self._publish_fn(g, payload, lights)
+
+    def _send_follow_ups_locked(self, now: datetime) -> None:
+        """Delayed steps that are due, to lights that are still on."""
+        for (gid, light), payload in self._follow.due(now):
+            g = self.registry.get(gid)
+            if self._lights_on_locked(g).get(light):
+                self._publish_fn(g, payload, (light,))
+
     def _publish_locked(self, g: LightGroup, payload: dict,
                         lights: tuple[str, ...] | None, now: datetime) -> None:
-        self._publish_fn(g, payload, lights)
+        self._raw_publish_locked(g, payload, lights)
         on = payload.get("state") == "ON"
         seen = self._light_on.setdefault(g.id, {})
         for n in (lights if lights is not None else g.cfg.lights):
@@ -705,7 +716,7 @@ class LightController(threading.Thread):
             g.color_names[n] = None
 
     def _publish_off_locked(self, g: LightGroup, now: datetime) -> None:
-        self._publish_locked(g, dict(OFF_PAYLOAD), None, now)
+        self._publish_locked(g, z2m_light.off(), None, now)
         self._last_point[g.id] = None
         self._state_seen.add(g.id)
         g.set_runtime(last_on=False)

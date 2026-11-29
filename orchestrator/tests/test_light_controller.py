@@ -6,10 +6,11 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from casatron import patterns
-from casatron.color import Color, color_payload
+from casatron import z2m_light
+from casatron.color import Color
 from casatron.config import load_config
 from casatron.evening import evening_for, target_at
-from casatron.ladder import OFF_PAYLOAD, PRESS_STEPS, glide_shape, on_payload, step_up
+from casatron.ladder import PRESS_STEPS, glide_shape, on_payload, step_up
 from casatron.light_controller import (
     GLIDE_INTERVAL_S,
     RESUME_TRANSITION_S,
@@ -317,7 +318,7 @@ def test_power_pi_toggles_off_then_on(rig_pi):
     rig.sent.clear()
     t = rig.ev.on_at + timedelta(minutes=5)
     rig.ctl.on_remote(GID, "power", t)
-    assert rig.sent == [(GID, None, OFF_PAYLOAD)]
+    assert rig.sent == [(GID, None, z2m_light.off())]
     assert rig.g.mode == "manual" and rig.g.manual_source == "remote"
     assert rig.g.last_on is False
     assert rig.ctl.lights_on(GID) == {n: False for n in LIGHTS}
@@ -332,7 +333,7 @@ def test_power_pi_any_light_on_turns_all_off(rig_pi):
     t = local(2026, 11, 5, 15, 0)
     rig_pi.ctl.on_light_state(GID, "floor_lamp", True, t)
     rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=1))
-    assert rig_pi.sent == [(GID, None, OFF_PAYLOAD)]
+    assert rig_pi.sent == [(GID, None, z2m_light.off())]
 
 
 def test_power_pi_on_keeps_color_names(rig_pi):
@@ -353,7 +354,7 @@ def test_power_pi_debounce(rig_pi, caplog):
     with caplog.at_level("INFO", logger="casatron.light_controller"):
         rig.ctl.on_remote(GID, "power", t)
         rig.ctl.on_remote(GID, "power", t + timedelta(seconds=0.3))
-    assert rig.sent == [(GID, None, OFF_PAYLOAD)]
+    assert rig.sent == [(GID, None, z2m_light.off())]
     assert any("debounce" in r.getMessage() for r in caplog.records)
     # Measured from the last accepted press, so 0.6 s after it counts.
     rig.ctl.on_remote(GID, "power", t + timedelta(seconds=0.6))
@@ -366,7 +367,7 @@ def test_power_pi_debounce_is_from_last_accepted_press(rig_pi):
         rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=dt))
     assert rig_pi.sent == [(GID, None, {"state": "ON"})]
     rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=0.5))
-    assert rig_pi.sent[1:] == [(GID, None, OFF_PAYLOAD)]
+    assert rig_pi.sent[1:] == [(GID, None, z2m_light.off())]
 
 
 def test_power_pi_unknown_state_turns_on(rig_pi):
@@ -383,7 +384,7 @@ def test_power_pi_falls_back_to_reported_group_state(rig_pi):
     t = local(2026, 11, 5, 15, 0)
     rig_pi.ctl.on_group_state(GID, True, t)
     rig_pi.ctl.on_remote(GID, "power", t + timedelta(seconds=1))
-    assert rig_pi.sent == [(GID, None, OFF_PAYLOAD)]
+    assert rig_pi.sent == [(GID, None, z2m_light.off())]
 
 
 def test_power_pi_light_reports_beat_group_state(rig_pi):
@@ -413,11 +414,11 @@ def test_power_pi_stops_pattern(rig_pi, probe):
     at = t + timedelta(seconds=1.95)
     rig.sent.clear()
     rig.ctl.on_remote(GID, "power", at)
-    assert rig.sent == [(GID, None, OFF_PAYLOAD)]
+    assert rig.sent == [(GID, None, z2m_light.off())]
     assert rig.g.pattern is None and rig.g.pattern_started_at is None
     assert rig.g.mode == "manual" and rig.g.manual_source == "remote"
     rig.tick_range(at, t + timedelta(seconds=6), step_s=0.05)
-    assert rig.sent == [(GID, None, OFF_PAYLOAD)]
+    assert rig.sent == [(GID, None, z2m_light.off())]
 
 
 def test_power_pi_logs_press_and_publish_times(rig_pi, caplog):
@@ -474,7 +475,7 @@ def test_own_off_echo_does_not_enter_manual(rig):
     rig.g.set_runtime(last_on=True)
     t = local(2026, 11, 5, 15, 0)
     rig.ctl.resume(GID, t)
-    assert rig.calls == [(GID, OFF_PAYLOAD)]
+    assert rig.calls == [(GID, z2m_light.off())]
     rig.ctl.on_group_state(GID, False, t)
     assert rig.g.mode == "schedule"
 
@@ -568,7 +569,7 @@ def test_resume_before_on_at_turns_off(rig):
     rig.calls.clear()
     t = local(2026, 11, 5, 15, 0)
     rig.ctl.resume(GID, t)
-    assert rig.calls == [(GID, OFF_PAYLOAD)]
+    assert rig.calls == [(GID, z2m_light.off())]
     assert rig.g.mode == "schedule" and rig.g.manual_source is None
     assert rig.g.last_on is False and rig.g.last_turn_on_day is None
     # The evening still starts at turn-on.
@@ -632,7 +633,7 @@ def test_ui_position_and_state_commands(rig):
     rig.ctl.command(GID, t, delta=1)                    # a press: next 10% mark
     assert rig.calls[-1] == (GID, on_payload(rig.L, 0.4, STEP_TRANSITION_S))
     rig.ctl.command(GID, t, state="off")
-    assert rig.calls[-1] == (GID, OFF_PAYLOAD)
+    assert rig.calls[-1] == (GID, z2m_light.off())
     assert rig.g.last_on is False
     rig.ctl.command(GID, t, state="on")
     assert rig.calls[-1] == (GID, on_payload(rig.L, 0.4, STEP_TRANSITION_S))
@@ -729,7 +730,7 @@ def probe(monkeypatch):
 
 
 def _probe_payload(i, n):
-    return color_payload(Color(rgb=(i, n, 0)), 50, 2.0)
+    return z2m_light.color(Color(rgb=(i, n, 0)), 50, 2.0)
 
 
 def _evening_pattern(rig, pattern_id="probe"):
@@ -757,7 +758,7 @@ def test_set_lights_color_enters_manual_and_targets_one(rig):
 def test_set_lights_brightness_all_lights(rig):
     t = local(2026, 11, 5, 15, 0)
     rig.ctl.set_lights(GID, t, brightness_pct=50)
-    assert rig.sent == [(GID, None, color_payload(None, 50, STEP_TRANSITION_S))]
+    assert rig.sent == [(GID, None, z2m_light.color(None, 50, STEP_TRANSITION_S))]
     assert rig.ctl.lights_on(GID) == {n: True for n in LIGHTS}
     assert rig.g.last_on is True and rig.g.mode == "manual"
 
@@ -781,7 +782,7 @@ def test_set_lights_off_and_on_per_light(rig):
     rig.turn_on()
     t = rig.ev.on_at + timedelta(minutes=5)
     rig.ctl.set_lights(GID, t, lights=("play_left",), state="off")
-    assert rig.sent[-1] == (GID, ("play_left",), OFF_PAYLOAD)
+    assert rig.sent[-1] == (GID, ("play_left",), z2m_light.off())
     assert rig.ctl.lights_on(GID) == {"play_left": False, "play_right": True, "floor_lamp": True}
     assert rig.g.last_on is True
     rig.ctl.set_lights(GID, t, lights=("play_right", "floor_lamp"), state="off")
@@ -892,7 +893,7 @@ def test_pattern_frame_time_is_since_start(rig, monkeypatch):
     t = _evening_pattern(rig, "clock")
     rig.tick_range(t, t + timedelta(seconds=6))
     assert seen == [0.0] * 3 + [3.0] * 3 + [6.0] * 3
-    assert rig.sent[-1][2] == color_payload(Color(kelvin=2700), 40, 3.0)
+    assert rig.sent[-1][2] == z2m_light.color(Color(kelvin=2700), 40, 3.0)
 
 
 def test_pattern_skips_light_reported_off_after_last_command(rig, probe):
@@ -962,7 +963,7 @@ def test_color_pick_stops_pattern_others_hold(rig, probe):
     rig.ctl.set_lights(GID, t + timedelta(seconds=1), lights=("floor_lamp",), color=MAGENTA,
                        color_name="Magenta")
     assert rig.g.pattern is None and rig.g.manual_source == "ui"
-    assert rig.sent == [(GID, ("floor_lamp",), color_payload(MAGENTA, None, STEP_TRANSITION_S))]
+    assert rig.sent == [(GID, ("floor_lamp",), z2m_light.color(MAGENTA, None, STEP_TRANSITION_S))]
     rig.tick_range(t + timedelta(seconds=1), t + timedelta(seconds=10))
     assert len(rig.sent) == 1
 

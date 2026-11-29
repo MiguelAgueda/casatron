@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 
-from casatron.color import color_payload, gradient_payload
+from casatron import z2m_light
 from casatron.config import ConfigError, load_config
 from casatron.light_controller import RESUME_TRANSITION_S
 from casatron.patterns import FALLBACK_BRIGHTNESS_PCT, get
@@ -46,7 +46,7 @@ def _effect(name):
 
 
 def _fallback(pattern_id):
-    return color_payload(get(pattern_id).fallback, FALLBACK_BRIGHTNESS_PCT, RESUME_TRANSITION_S)
+    return z2m_light.color(get(pattern_id).fallback, FALLBACK_BRIGHTNESS_PCT, RESUME_TRANSITION_S)
 
 
 # -- config ------------------------------------------------------------------
@@ -84,9 +84,9 @@ def test_scripted_frame_gradient_to_lamp_same_color_to_bars(rig):
     _start(rig, "party")
     f = get("party").frame(0.0, 0, 3)
     assert rig.sent == [
-        (GID, ("play_left",), color_payload(f.color, f.brightness_pct, 2.0)),
-        (GID, ("play_right",), color_payload(f.color, f.brightness_pct, 2.0)),
-        (GID, ("floor_lamp",), gradient_payload(f.gradient, f.brightness_pct, 2.0)),
+        (GID, ("play_left",), z2m_light.color(f.color, f.brightness_pct, 2.0)),
+        (GID, ("play_right",), z2m_light.color(f.color, f.brightness_pct, 2.0)),
+        (GID, ("floor_lamp",), z2m_light.gradient(f.gradient, f.brightness_pct, 2.0)),
     ]
     assert rig.sent[2][2]["gradient"][0] != rig.sent[2][2]["gradient"][-1]
 
@@ -163,7 +163,7 @@ def test_effect_color_pick_stops_effect_first(rig):
     t = _start(rig, "fire")
     rig.sent.clear()
     rig.ctl.set_lights(GID, t + timedelta(seconds=5), brightness_pct=40)
-    assert rig.sent == [(GID, LIGHTS, STOP), (GID, None, color_payload(None, 40, 0.4))]
+    assert rig.sent == [(GID, LIGHTS, STOP), (GID, None, z2m_light.color(None, 40, 0.4))]
 
 
 def test_effect_skips_stop_for_lights_already_off(rig):
