@@ -24,6 +24,9 @@ units:
     # doing so is rejected at startup, since a gate with no sensor could
     # never pass. Omitting the key entirely keeps the default below.
     temp_sensor_object_id: room_temperature
+    # temp_source: node     # where the schedule's temp gate reads from: node (this
+    #                       # casita's sensor), none, or a Zigbee sensor id from
+    #                       # `sensors:` / motion_lights. The web page can change it.
     schedule:
       enabled: true
       on_time: "22:30"
@@ -63,20 +66,34 @@ light_groups:
       min_glide_min: 0       # e.g. 90: the glide lasts at least this long (summer sunsets)
 # Lights that follow motion sensors: on while any sensor sees motion, off
 # off_after_s after every sensor reports no motion. Names are Z2M friendly names.
+# Zigbee sensors Casatron reads (temperature, light level, motion, battery):
+# Z2M friendly name -> name shown on the page. Motion-light sensors are read
+# even if not listed here. Any of them can feed an AC unit's temp gate.
+sensors:
+  stairs_motion_top: "Stairs top"
+  stairs_motion_bottom: "Stairs bottom"
+# Lights that follow motion sensors. The web page's Stairs card edits all of
+# this (its edits win over this file). Flat keys only: YAML reads `on:` as true.
 motion_lights:
   - id: stairs
     name: "Stairs"
     lights: [stairs_strip]
     sensors: [stairs_motion_bottom, stairs_motion_top]
+    mode: auto             # auto (follow motion), "on" or "off" (locked; quote them)
     off_after_s: 30        # after the last sensor clears (it has its own short cooldown first)
-    brightness_pct: 10     # the on state; brightness and color are always sent together
+    brightness_pct: 10     # motion look: white at this brightness and colour temperature
     kelvin: 2200
+    lock_brightness_pct: 100   # lock-on look
+    lock_kelvin: 2700
+    dark_only: false       # only turn on for motion when the sensor that saw it reads
+    dark_below_lux: 10     #   below this many lux
+    effects: [candle, fireplace, colorloop, sparkle, opal, glisten, underwater, cosmos, sunbeam, enchant]
 # The dollhouse home screen's floor plan (optional; without it the page shows
 # a plain list). Plan units are arbitrary.
 # Each floor's origin is its top-left corner, x to the right, y down the page.
 # Floors stack in order, ground first; `offset` shifts a floor in plan and
 # `lift` raises it. Rooms are rect: [x, y, width, height].
-#   devices: ties a configured unit or light group to a room. An AC sits on a
+#   devices: ties a configured unit, light group or motion light to a room. An AC sits on a
 #     wall (left/right/top/bottom), `at` units from the room's top/left corner
 #     along that wall. Light fixtures are keyed by Z2M light name, in floor
 #     coordinates.

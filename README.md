@@ -105,13 +105,25 @@ manual. With `remote_power: pi`, Casatron toggles the lights itself, so the
 button needs the Pi, broker and Z2M up.
 
 Motion lights (`motion_lights:` in config, `casatron/motion.py`): the stairs
-strip is on while either Hue motion sensor sees motion and off `off_after_s`
-after both report no motion. Casatron decides, not a Zigbee binding. It sends
-`state`, `brightness`, `color_temp` and `transition` together on every turn-on
-(a brightness-only change shifted the strip's colour temperature). Retained
-sensor state never turns the strip on; at startup the strip is sent off unless a
-sensor's last report was motion, in which case the off countdown starts. Each
-change logs `motion <id>: ...`. Not on the web page yet.
+strip has three modes, set from the page's Stairs card. **Auto** follows the
+two Hue motion sensors: on while either sees motion, off `off_after_s` after
+both clear, and with dark-only it turns on only if the sensor that saw the
+motion reads below `dark_below_lux`. **Lock on** / **Lock off** hold it
+regardless, across restarts. Motion and lock-on each have their own look:
+white (brightness and colour temperature), a colour, or a Hue effect. Casatron
+decides, not a Zigbee binding; every turn-on sends brightness together with
+the colour or effect, and a plain look after an effect sends
+`stop_hue_effect` first. Retained sensor state never turns the strip on. Each
+change logs `motion <id>: ...`. Page edits: `POST /api/motion/{id}/settings`.
+
+Zigbee sensors (`sensors:` in config, `casatron/sensors.py`): Casatron keeps
+each sensor's temperature, light level, motion and battery (`/api/state`
+`sensors`). An AC unit's schedule temperature gate can read one of them
+instead of its casita's own sensor: the AC card's "Temperature from" dropdown
+(`schedule.temp_source`, or `temp_source:` on the unit). The gate itself is
+unchanged: one look at `on_time`. A Zigbee reading counts only once a live
+(not retained) report arrives and goes stale after 70 minutes; the sensors
+report any 0.1 °C change and at least hourly (`docs/zigbee-setup.md`).
 
 Z2M topics used (base `zigbee2mqtt`; shapes live in `casatron/mqtt.py`):
 
