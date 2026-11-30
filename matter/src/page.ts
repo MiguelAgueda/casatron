@@ -45,9 +45,11 @@ export async function startPage(port: number, status: () => PageStatus): Promise
     const path = (req.url ?? "").split("?")[0];
     if (req.method === "GET" && (path === "/" || path === "/status.json")) {
       try {
-        const s = status();
+        const raw = status();
+        // Once commissioned the codes are never served, whatever the source says.
+        const s: PageStatus = raw.commissioned ? { ...raw, manualCode: null, qrCode: null, qrText: null } : raw;
         const json = path === "/status.json";
-        res.writeHead(200, { "content-type": json ? "application/json" : "text/html; charset=utf-8", "cache-control": "no-store" });
+        res.writeHead(200, { "content-type": json ? "application/json" : "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
         res.end(json ? JSON.stringify(s) : renderPage(s));
       } catch {
         res.writeHead(500).end("error");

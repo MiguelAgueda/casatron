@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DeviceCache } from "../src/cache.ts";
 import { planEndpoints } from "../src/layout.ts";
-import { BridgeService, formatPlan, readConfig } from "../src/main.ts";
+import { BridgeService, formatPlan, pageStatusOf, readConfig } from "../src/main.ts";
 import { createBridgeNode } from "../src/node.ts";
 import type { Feed } from "../src/types.ts";
 import { FakeTimers } from "./fake-timers.ts";
@@ -201,4 +201,16 @@ test("test_service_disabled_closes_the_node_and_polls_every_30s", async () => {
     await svc.stop();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("test_page_status_of_a_commissioned_node_has_no_codes", () => {
+  const node = { state: { commissioning: {
+    commissioned: true,
+    pairingCodes: { manualPairingCode: "34970112332", qrPairingCode: "MT:Y.K9042C00KA0648G00" },
+    fabrics: { 1: { label: "ST", rootVendorId: 0x1234 } },
+  } } } as any;
+  const ps = pageStatusOf(node, { summary: () => ({ endpoints: [], lastFeedAt: 5 }), casatronReachable: true });
+  assert.equal(ps.commissioned, true);
+  assert.deepEqual([ps.manualCode, ps.qrCode, ps.qrText], [null, null, null]);
+  assert.deepEqual(ps.fabrics, [{ label: "ST", vendorId: 0x1234 }]);
 });

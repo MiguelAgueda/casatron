@@ -15,13 +15,13 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Endpoint, ServerNode } from "@matter/main";
+import { QrCode } from "@matter/main/types";
 import { Bridge, createBridge } from "./bridge.ts";
 import { DeviceCache } from "./cache.ts";
 import { CasatronCommands } from "./commands.ts";
 import { FeedClient, FeedLoop, type FeedLoopOpts } from "./feed.ts";
 import { planEndpoints, type EndpointSpec } from "./layout.ts";
 import { startPage, type PageStatus } from "./page.ts";
-import { QrCode } from "@matter/main/types";
 import { createBridgeNode, hookLifecycle, pairingLines, type Log } from "./node.ts";
 import { loadOrCreatePairing } from "./pairing.ts";
 import { realTimers, type Timers } from "./timers.ts";
@@ -67,6 +67,30 @@ export function formatPlan(specs: EndpointSpec[]): string {
     for (const c of s.children) lines.push(`  ${c.id}  ${c.kind}  ${JSON.stringify(c.label)}`);
   }
   return `${lines.join("\n")}\n`;
+}
+
+function emptyStatus(): PageStatus {
+  return { commissioned: false, manualCode: null, qrCode: null, qrText: null, fabrics: [], endpoints: [], lastFeedAt: null, casatronReachable: false };
+}
+
+type PageNode = { state: { commissioning: Pick<ServerNode["state"]["commissioning"], "commissioned" | "pairingCodes" | "fabrics"> } };
+
+/** The page's view of a node and bridge. Pairing codes only while uncommissioned. */
+export function pageStatusOf(node: PageNode, bridge: Pick<Bridge, "summary" | "casatronReachable">): PageStatus {
+  const status = emptyStatus();
+  const c = node.state.commissioning;
+  status.commissioned = c.commissioned;
+  if (!c.commissioned) {
+    status.manualCode = c.pairingCodes.manualPairingCode;
+    status.qrCode = c.pairingCodes.qrPairingCode;
+    status.qrText = QrCode.get(c.pairingCodes.qrPairingCode).trimEnd();
+  }
+  status.fabrics = Object.values(c.fabrics).map((f) => ({ label: f.label, vendorId: Number(f.rootVendorId) }));
+  const sum = bridge.summary();
+  status.endpoints = sum.endpoints;
+  status.lastFeedAt = sum.lastFeedAt;
+  status.casatronReachable = bridge.casatronReachable;
+  return status;
 }
 
 // -- the service ---------------------------------------------------------------------------
@@ -129,27 +153,10 @@ export class BridgeService {
     return this.#ready === null ? [] : pairingLines(this.#ready.node);
   }
 
-  /** What the page shows: pairing codes only while uncommissioned. Never throws. */
+  /** What the page shows: pairing codes only while uncommissioned. */
   pageStatus(): PageStatus {
-    const status: PageStatus = {
-      commissioned: false, manualCode: null, qrCode: null, qrText: null,
-      fabrics: [], endpoints: [], lastFeedAt: null, casatronReachable: false,
-    };
     const s = this.#ready;
-    if (s === null) return status;
-    const c = s.node.state.commissioning;
-    status.commissioned = c.commissioned;
-    if (!c.commissioned) {
-      status.manualCode = c.pairingCodes.manualPairingCode;
-      status.qrCode = c.pairingCodes.qrPairingCode;
-      status.qrText = QrCode.get(c.pairingCodes.qrPairingCode).trimEnd();
-    }
-    status.fabrics = Object.values(c.fabrics).map((f) => ({ label: f.label, vendorId: Number(f.rootVendorId) }));
-    const sum = s.bridge.summary();
-    status.endpoints = sum.endpoints;
-    status.lastFeedAt = sum.lastFeedAt;
-    status.casatronReachable = s.bridge.casatronReachable;
-    return status;
+    return s === null ? emptyStatus() : pageStatusOf(s.node, s.bridge);
   }
 
   start(): void {

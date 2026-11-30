@@ -46,12 +46,13 @@ test("test_page_shows_code_while_uncommissioned", async () => {
 });
 
 test("test_page_hides_code_once_commissioned", async () => {
-  const s = status({ commissioned: true, manualCode: null, qrCode: null, qrText: null, fabrics: [{ label: "SmartThings", vendorId: 0x1234 }] });
+  const s = status({ commissioned: true, manualCode: null, qrCode: null, qrText: null, fabrics: [{ label: "<script>alert(1)</script>", vendorId: 0x1234 }] });
   await withPage(s, async (base) => {
     const html = await (await fetch(`${base}/`)).text();
     assert.ok(!html.includes("34970112332"));
     assert.ok(!html.includes("MT:"));
-    assert.ok(html.includes("SmartThings"));
+    assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert.ok(!html.includes("<script>"));
     assert.ok(html.includes("light-desk"));
     // Config text is escaped.
     assert.ok(html.includes("light-&lt;b&gt;x&lt;/b&gt;"));
@@ -75,5 +76,18 @@ test("test_other_paths_404", async () => {
     assert.equal((await fetch(`${base}/nope`)).status, 404);
     assert.equal((await fetch(`${base}/status.json/x`)).status, 404);
     assert.equal((await fetch(`${base}/`, { method: "POST", body: "x" })).status, 404);
+  });
+});
+
+test("test_status_json_hides_codes_once_commissioned", async () => {
+  await withPage(status({ commissioned: true }), async (base) => {
+    const r = await fetch(`${base}/status.json`);
+    assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+    const j = await r.json() as PageStatus;
+    assert.deepEqual([j.manualCode, j.qrCode, j.qrText], [null, null, null]);
+    const text = JSON.stringify(j);
+    assert.ok(!text.includes("34970112332") && !text.includes("MT:"));
+    const html = await (await fetch(`${base}/`)).text();
+    assert.ok(!html.includes("34970112332") && !html.includes("MT:"));
   });
 });
