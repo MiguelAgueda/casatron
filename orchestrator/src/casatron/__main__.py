@@ -12,6 +12,8 @@ import logging
 import logging.handlers
 import sys
 from pathlib import Path
+from types import FrameType
+from typing import Callable
 
 import uvicorn
 
@@ -41,6 +43,39 @@ from casatron.sensors import SensorRegistry
 from casatron.store import Store
 from casatron.verify import Verifier
 from casatron.web import create_app
+
+STARTUP_FAILURE = 3   # uvicorn.run's exit code when the server never started
+
+
+class FeedWakingServer(uvicorn.Server):
+    """uvicorn's Server, calling `on_exit` when a signal asks it to stop.
+
+    uvicorn's graceful shutdown waits for in-flight requests, and the Matter
+    bridge's long-poll (GET /api/bridge/devices) parks for up to WAIT_MAX_S.
+    `on_exit` (BridgeFeed.stop) wakes it, so a restart is not held up."""
+
+    def __init__(self, config: uvicorn.Config, on_exit: Callable[[], None]) -> None:
+        super().__init__(config)
+        self._on_exit = on_exit
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        try:
+            self._on_exit()
+        except Exception:
+            log.exception("waking the bridge feed at exit failed")
+        super().handle_exit(sig, frame)
+
+
+def serve(app, host: str, port: int, on_exit: Callable[[], None]) -> None:
+    """uvicorn.run(app, host=, port=, log_config=None) with FeedWakingServer."""
+    server = FeedWakingServer(uvicorn.Config(app, host=host, port=port, log_config=None), on_exit)
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        sys.exit(STARTUP_FAILURE)
+
 
 log = logging.getLogger("casatron")
 
@@ -145,7 +180,7 @@ def main() -> None:
         sensor_publish=lambda sid, ch: publish_sensor_settings(client, sid, ch),
         feed=feed,
     )
-    uvicorn.run(app, host=cfg.web.bind, port=cfg.web.port, log_config=None)
+    serve(app, cfg.web.bind, cfg.web.port, feed.stop if feed is not None else lambda: None)
 
     log.info("shutting down")
     heartbeat.stop()

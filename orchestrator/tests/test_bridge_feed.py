@@ -388,6 +388,46 @@ def test_wait_wakes_on_poke_from_another_thread(rig):
     assert next(d for d in out["devices"] if d["id"] == "stairs_motion_top")["occupancy"]
 
 
+def test_stop_wakes_a_waiting_poll_and_later_waits_return_at_once(rig):
+    # uvicorn's graceful shutdown waits for in-flight requests: a parked
+    # long-poll must not hold a Casatron restart for up to WAIT_MAX_S.
+    v = rig.version()
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.update(rig.feed.wait(v, WAIT_MAX_S)))
+    t.start()
+    time.sleep(0.05)            # let it park in wait_for
+    assert t.is_alive()
+    start = time.monotonic()
+    rig.feed.stop()
+    t.join(5)
+    assert not t.is_alive()
+    assert time.monotonic() - start < 1
+    assert out["version"] == v  # the current snapshot, nothing changed
+    start = time.monotonic()
+    assert rig.feed.wait(v, WAIT_MAX_S)["version"] == v
+    assert time.monotonic() - start < 1
+
+
+def test_waking_server_wakes_the_feed_at_exit(rig):
+    import signal
+
+    import uvicorn
+
+    from casatron.__main__ import FeedWakingServer
+
+    v = rig.version()
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.update(rig.feed.wait(v, WAIT_MAX_S)))
+    t.start()
+    time.sleep(0.05)
+    server = FeedWakingServer(uvicorn.Config(app=None, log_config=None), rig.feed.stop)
+    server.handle_exit(signal.SIGTERM, None)
+    t.join(5)
+    assert not t.is_alive()
+    assert out["version"] == v
+    assert server.should_exit
+
+
 def test_off_timer_elapsing_bumps_version(rig):
     unit = rig.registry.get(UNIT)
     off_at = rig.clock.now() + timedelta(minutes=30)

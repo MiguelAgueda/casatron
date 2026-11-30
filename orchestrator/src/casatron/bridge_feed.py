@@ -319,6 +319,7 @@ class BridgeFeed:
         self._devices = self._build()
         self._serial = _serialise(self._devices)
         self._stop_event = threading.Event()
+        self._stopped = False   # under _cond: wait() returns at once
         self._thread: threading.Thread | None = None
 
     # -- state ---------------------------------------------------------
@@ -355,10 +356,12 @@ class BridgeFeed:
         """The feed once its version differs from `after`, or after
         `timeout_s` as it stands. A version ahead of this run's counter (a
         client that remembers a run whose clock was ahead) differs too, so it
-        is answered at once."""
+        is answered at once. Once stop() ran (shutdown), it answers at once
+        with the feed as it stands."""
         with self._cond:
             if timeout_s > 0:
-                self._cond.wait_for(lambda: self._version != after, timeout=timeout_s)
+                self._cond.wait_for(lambda: self._stopped or self._version != after,
+                                    timeout=timeout_s)
             return self._snapshot_locked()
 
     def _snapshot_locked(self) -> dict:
@@ -374,7 +377,13 @@ class BridgeFeed:
         self._thread.start()
 
     def stop(self) -> None:
+        """Stop the ticker and wake every waiting long-poll. Called at SIGTERM
+        (FeedWakingServer), before uvicorn's graceful shutdown, which waits
+        for in-flight requests: a parked poll would hold it up to WAIT_MAX_S."""
         self._stop_event.set()
+        with self._cond:
+            self._stopped = True
+            self._cond.notify_all()
 
     def _run(self) -> None:
         while not self._stop_event.is_set():
