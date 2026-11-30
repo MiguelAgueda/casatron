@@ -12,6 +12,8 @@ from datetime import datetime, timedelta
 
 from casatron import suspend
 from casatron.config import (
+    DESIRED_FIELDS,
+    EXTRA_FIELDS,
     TEMP_SOURCE_NODE,
     TEMP_SOURCE_NONE,
     Config,
@@ -59,6 +61,9 @@ class Unit:
         self.last_commanded: dict | None = None
         self.state: dict = {}  # confirmed mirror: mode/target_c/fan/swing
         self.unconfirmed: bool = False
+        # True once the node has published its extras topic: only then does the
+        # verifier await the extra IR fields (older firmware never reports them).
+        self.extras_seen: bool = False
 
     @property
     def id(self) -> str:
@@ -238,6 +243,48 @@ class Unit:
 
     def persist_last_mode(self, mode: str) -> None:
         self._store.set_last_mode(self.id, mode)
+
+    def last_active_mode(self) -> str:
+        """The last non-off mode the AC ran in, else the schedule's mode."""
+        return self._store.get_last_active_mode(self.id) or self.effective_schedule().mode
+
+    def persist_last_active_mode(self, mode: str) -> None:
+        if mode != "off":
+            self._store.set_last_active_mode(self.id, mode)
+
+    def has_feature(self, name: str) -> bool:
+        return name in self.cfg.features
+
+    def full_state(self, payload: dict) -> dict:
+        """Merge a possibly partial command over Casatron's desired state.
+
+        Seeding order when a field has never been recorded: the node's
+        confirmed mirror (the last thing it transmitted, the best available
+        guess on a fresh store), then the unit's configured schedule settings
+        with swing off and every extra flag off. After the first send,
+        Casatron's record wins forever. Fields outside DESIRED_FIELDS (timers,
+        wake_mode, clean_toggle) pass through untouched.
+        """
+        desired = self.desired_state()
+        sched = self.cfg.schedule
+        defaults = {
+            "mode": sched.mode, "target_c": sched.setpoint_c, "fan": sched.fan,
+            "swing": "off", **{f: False for f in EXTRA_FIELDS},
+        }
+        full: dict = {}
+        for field in DESIRED_FIELDS:
+            if field in payload:
+                full[field] = payload[field]
+            elif field in desired:
+                full[field] = desired[field]
+            elif self.state.get(field) is not None:
+                full[field] = self.state[field]
+            else:
+                full[field] = defaults[field]
+        for name, value in payload.items():
+            if name not in DESIRED_FIELDS:
+                full[name] = value
+        return full
 
     def desired_state(self) -> dict:
         """Casatron's own record of the full climate state it last sent."""

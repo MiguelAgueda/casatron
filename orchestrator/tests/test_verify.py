@@ -9,7 +9,11 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
+from casatron.config import EXTRA_FIELDS
 from casatron.verify import CONFIRM_TIMEOUT, TARGET_C_TOLERANCE, Verifier
+
+
+EXTRAS_OFF = dict.fromkeys(EXTRA_FIELDS, False)  # every send carries the extras, seeded off
 
 
 class Recorder:
@@ -31,7 +35,7 @@ def test_full_confirm_single_publish_no_retry(registry, store, clock):
 
     assert len(pub.calls) == 1
     # Full state on every send: swing came from the config default ("off").
-    assert unit.last_commanded == {"mode": "cool", "target_c": 22.0, "fan": "auto", "swing": "off"}
+    assert unit.last_commanded == {"mode": "cool", "target_c": 22.0, "fan": "auto", "swing": "off", **EXTRAS_OFF}
     assert store.get_last_mode("casita-1") == "cool"
 
     v.on_state("casita-1", "mode", "cool")
@@ -289,8 +293,8 @@ def test_send_always_publishes_full_state(registry, store, clock):
 
     v.send(unit, {"target_c": 21.0})
 
-    assert pub.calls == [("casita-1", {"mode": "cool", "target_c": 21.0, "fan": "medium", "swing": "off"})]
-    assert unit.last_commanded == {"mode": "cool", "target_c": 21.0, "fan": "medium", "swing": "off"}
+    assert pub.calls == [("casita-1", {"mode": "cool", "target_c": 21.0, "fan": "medium", "swing": "off", **EXTRAS_OFF})]
+    assert unit.last_commanded == {"mode": "cool", "target_c": 21.0, "fan": "medium", "swing": "off", **EXTRAS_OFF}
 
 
 def test_send_persists_desired_state(registry, store, clock):
@@ -301,7 +305,7 @@ def test_send_persists_desired_state(registry, store, clock):
 
     v.send(unit, {"fan": "high", "off_timer_min": 60})
 
-    assert store.get_desired("casita-1") == {"mode": "cool", "target_c": 23.0, "fan": "high", "swing": "off"}
+    assert store.get_desired("casita-1") == {"mode": "cool", "target_c": 23.0, "fan": "high", "swing": "off", **EXTRAS_OFF}
     sent = pub.calls[0][1]
     assert sent["off_timer_min"] == 60 and sent["fan"] == "high"
 
@@ -316,8 +320,8 @@ def test_send_seeds_desired_from_mirror_when_no_record(registry, store, clock):
 
     v.send(unit, {"mode": "cool"})
 
-    assert pub.calls == [("casita-1", {"mode": "cool", "target_c": 24.0, "fan": "low", "swing": "vertical"})]
-    assert store.get_desired("casita-1") == {"mode": "cool", "target_c": 24.0, "fan": "low", "swing": "vertical"}
+    assert pub.calls == [("casita-1", {"mode": "cool", "target_c": 24.0, "fan": "low", "swing": "vertical", **EXTRAS_OFF})]
+    assert store.get_desired("casita-1") == {"mode": "cool", "target_c": 24.0, "fan": "low", "swing": "vertical", **EXTRAS_OFF}
 
 
 def test_send_seeds_desired_from_config_when_nothing_known(registry, store, clock):
@@ -329,7 +333,7 @@ def test_send_seeds_desired_from_config_when_nothing_known(registry, store, cloc
 
     v.send(unit, {"mode": "off"})
 
-    assert pub.calls == [("casita-1", {"mode": "off", "target_c": 22.0, "fan": "auto", "swing": "off"})]
+    assert pub.calls == [("casita-1", {"mode": "off", "target_c": 22.0, "fan": "auto", "swing": "off", **EXTRAS_OFF})]
 
 
 def test_is_awaiting_only_inside_confirm_window(registry, clock):
@@ -405,3 +409,121 @@ def test_stale_half_degree_desired_state_is_snapped_on_next_send(registry, store
     v.send(unit, {"fan": "high"})
 
     assert pub.calls[-1][1]["target_c"] == 27.0
+
+
+# --- extra IR fields, turbo, last active mode -------------------------------
+
+from casatron.config import DESIRED_FIELDS  # noqa: E402
+
+
+def _confirm_old_fields(v, payload):
+    for field in ("mode", "target_c", "fan", "swing"):
+        v.on_state("casita-1", field, str(payload[field]))
+
+
+def test_send_carries_every_extra_field_seeded_false(registry, store, clock):
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"mode": "cool"})
+
+    published = pub.calls[0][1]
+    assert len(DESIRED_FIELDS) == 11
+    for field in DESIRED_FIELDS:
+        assert field in published
+    for field in EXTRA_FIELDS:
+        assert published[field] is False
+        assert store.get_desired("casita-1")[field] is False
+    assert len(EXTRA_FIELDS) == 7
+
+
+def test_existing_desired_store_seeds_extras_false(registry, store):
+    store.set_desired("casita-1", {
+        "mode": "cool", "target_c": 22.0, "fan": "auto", "swing": "off"})
+    unit = registry.get("casita-1")
+    assert unit.full_state({})["quiet"] is False
+
+
+def test_extras_merge_and_persist(registry, clock):
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"quiet": True})
+    v.send(unit, {"fan": "high"})
+
+    assert pub.calls[1][1]["quiet"] is True
+
+
+def test_extras_not_awaited_until_node_reports_them(registry, clock):
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+    assert unit.extras_seen is False
+
+    v.send(unit, {"quiet": True})
+    _confirm_old_fields(v, pub.calls[0][1])
+    clock.advance(11)
+    v.tick(clock.now())
+
+    assert len(pub.calls) == 1
+    assert unit.unconfirmed is False
+
+
+def test_extras_confirmed_from_state_topic(registry, clock):
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+    unit.extras_seen = True
+
+    v.send(unit, {"sleep": True})
+    _confirm_old_fields(v, pub.calls[0][1])
+    for field in EXTRA_FIELDS:
+        v.on_state("casita-1", field, "true" if field == "sleep" else "false")
+    clock.advance(11)
+    v.tick(clock.now())
+    assert len(pub.calls) == 1
+    assert v.is_awaiting("casita-1") is False
+
+    # Node reports sleep still off: the retry fires once at +10 s.
+    v.send(unit, {"sleep": True})
+    _confirm_old_fields(v, pub.calls[1][1])
+    for field in EXTRA_FIELDS:
+        v.on_state("casita-1", field, "false")
+    clock.advance(11)
+    v.tick(clock.now())
+    assert len(pub.calls) == 3
+
+
+def test_turbo_confirms_on_fan_state(registry, clock):
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"fan": "turbo"})
+    assert "fan" in v._pending["casita-1"].awaiting
+    v.on_state("casita-1", "fan", "turbo")
+    assert "fan" not in v._pending["casita-1"].awaiting
+
+
+def test_last_active_mode(registry, store, clock, cfg):
+    from casatron.registry import Registry
+
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+    assert unit.last_active_mode() == "cool"
+
+    v.send(unit, {"mode": "heat"})
+    v.send(unit, {"mode": "off"})
+    assert unit.last_active_mode() == "heat"
+
+    unit.persist_last_active_mode("dry")
+    assert unit.last_active_mode() == "dry"
+
+    v.send(unit, {"mode": "off", "wake_mode": "fan_only", "on_timer_min": 60})
+    assert unit.last_active_mode() == "fan_only"
+
+    again = Registry(cfg, store).get("casita-1")
+    assert again.last_active_mode() == "fan_only"

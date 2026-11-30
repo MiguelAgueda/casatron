@@ -18,7 +18,7 @@ from typing import Callable
 
 import paho.mqtt.client as paho
 
-from casatron.config import LightGroupConfig, MotionLightConfig, MqttConfig
+from casatron.config import EXTRA_FIELDS, LightGroupConfig, MotionLightConfig, MqttConfig
 from casatron.lights import LightRegistry
 from casatron.registry import Registry, TempReading
 from casatron.sensors import SensorRegistry
@@ -54,6 +54,11 @@ def climate_set_topic(device: str, object_id: str) -> str:
     Payload is JSON, e.g. {"mode": "cool", "target_c": 22.0, "fan": "auto"}.
     """
     return f"{device}/climate/{object_id}/set"
+
+
+def climate_extras_state_topic(device: str, object_id: str) -> str:
+    """Retained JSON of the seven extra IR flags, published after every transmit."""
+    return f"{device}/climate/{object_id}/extras/state"
 
 
 def climate_state_topic(device: str, object_id: str, field: str) -> str:
@@ -288,6 +293,7 @@ def bind_units(client: MqttClient, registry: Registry, verifier, clock, ir_check
                     unit.state[field] = payload
                     if field == "mode":
                         unit.persist_last_mode(payload)
+                        unit.persist_last_active_mode(payload)
                         if payload == "off":
                             # The node flips its climate entity to off when the
                             # AC's own off timer elapses -- the only positive
@@ -305,6 +311,30 @@ def bind_units(client: MqttClient, registry: Registry, verifier, clock, ir_check
             client.subscribe(
                 climate_state_topic(device, unit.cfg.climate_object_id, field), on_field_state
             )
+
+        _bind_extras(client, unit, verifier, clock)
+
+
+def _bind_extras(client: MqttClient, unit, verifier, clock) -> None:
+    def on_extras(topic: str, payload: str) -> None:
+        try:
+            data = json.loads(payload)
+        except ValueError:
+            logger.warning("unit %s: unparseable extras payload %r", unit.id, payload)
+            return
+        if not isinstance(data, dict):
+            logger.warning("unit %s: unexpected extras payload %r", unit.id, payload)
+            return
+        unit.last_seen = clock.now()
+        unit.extras_seen = True
+        for field in EXTRA_FIELDS:
+            value = data.get(field)
+            if isinstance(value, bool):
+                unit.state[field] = value
+                verifier.on_state(unit.id, field, "true" if value else "false")
+
+    client.subscribe(
+        climate_extras_state_topic(unit.cfg.id, unit.cfg.climate_object_id), on_extras)
 
 
 def _parse_z2m_json(what: str, payload: str) -> dict | None:

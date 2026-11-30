@@ -83,3 +83,11 @@ def test_desired_state_roundtrip(store):
     store.set_desired("u1", {"fan": "high"})  # partial update merges
     assert store.get_desired("u1") == {"mode": "cool", "target_c": 23.0, "fan": "high", "swing": "off"}
     assert store.get_desired("u2") == {}
+
+
+def test_last_active_mode_roundtrip(store):
+    assert store.get_last_active_mode("u1") is None
+    store.set_last_active_mode("u1", "heat")
+    store.set_last_active_mode("u1", "dry")
+    assert store.get_last_active_mode("u1") == "dry"
+    assert store.get_last_active_mode("u2") is None

@@ -24,7 +24,22 @@ if TYPE_CHECKING:
 VALID_SCHEDULE_MODES = {"cool", "heat"}
 VALID_COMMAND_MODES = {"off", "cool", "heat", "fan_only", "dry", "auto"}
 VALID_FAN_MODES = {"auto", "low", "medium", "high"}
+# A fan command also accepts turbo; the schedule and wake plan keep VALID_FAN_MODES.
+VALID_COMMAND_FAN_MODES = VALID_FAN_MODES | {"turbo"}
 VALID_SWING_MODES = {"off", "vertical", "horizontal", "both"}
+
+# The climate state every published command carries in full, in this order.
+# Casatron owns it (persisted per unit); the node never fills in a field from
+# its own memory, so a frame can only ever contain what Casatron decided.
+# The last seven are on/off IR flags that seed False.
+EXTRA_FIELDS = ("quiet", "sleep", "powerful", "econo", "breeze", "display", "ion")
+DESIRED_FIELDS = ("mode", "target_c", "fan", "swing") + EXTRA_FIELDS
+# The three IR flags that share one "fan special" field on the wire.
+FAN_SPECIAL_FIELDS = ("powerful", "breeze", "econo")
+# Per-unit capabilities the Matter bridge may expose (units[].features).
+AC_FEATURES = ("turbo", "quiet", "sleep", "powerful", "econo", "breeze", "display",
+               "ion", "clean", "on_timer", "off_timer")
+DEFAULT_AC_FEATURES = ("turbo", "quiet", "sleep", "on_timer", "off_timer")
 SETPOINT_MIN_C = 16.0
 SETPOINT_MAX_C = 30.0
 
@@ -104,6 +119,7 @@ class UnitConfig:
     # "node" | "none" | a tracked sensor id; None = "node" if the unit has a
     # node sensor, else "none" (see Unit.temp_source).
     temp_source: str | None = None
+    features: tuple[str, ...] = DEFAULT_AC_FEATURES
 
 
 @dataclass(frozen=True)
@@ -605,6 +621,14 @@ def load_config(path: str | Path) -> Config:
         temp_source = u.get("temp_source")
         if temp_source is not None and not isinstance(temp_source, str):
             raise ConfigError(f"{ctx}.temp_source: expected a string, got {temp_source!r}")
+        features = u.get("features")
+        if features is None:
+            features = DEFAULT_AC_FEATURES
+        elif (not isinstance(features, list)
+                or any(f not in AC_FEATURES for f in features)):
+            raise ConfigError(
+                f"{ctx}.features: expected a list drawn from {list(AC_FEATURES)}, "
+                f"got {features!r}")
         units.append(UnitConfig(
             id=uid,
             name=u.get("name", uid),
@@ -612,6 +636,7 @@ def load_config(path: str | Path) -> Config:
             temp_sensor_object_id=sensor_obj,
             schedule=schedule,
             temp_source=temp_source,
+            features=tuple(features),
         ))
     # Required once light groups exist; otherwise optional but validated if given.
     location = _location(raw.get("location")) if groups_raw or raw.get("location") else None

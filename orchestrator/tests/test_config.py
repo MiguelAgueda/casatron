@@ -125,3 +125,16 @@ def test_example_config_loads_with_house():
     cfg = load_config(Path(__file__).parent.parent / "config.example.yaml")
     assert cfg.house is not None and len(cfg.house.floors) == 2
     assert {p.ref for p in cfg.house.devices} == {"casita-1", "living-room", "stairs"}
+
+
+def test_features_config(tmp_path):
+    from casatron.config import DEFAULT_AC_FEATURES
+
+    assert load_config(write(tmp_path, BASE)).units[0].features == DEFAULT_AC_FEATURES
+    p = write(tmp_path, BASE.replace('    name: "Bedroom"\n',
+                                     '    name: "Bedroom"\n    features: [quiet]\n'))
+    assert load_config(p).units[0].features == ("quiet",)
+    p = write(tmp_path, BASE.replace('    name: "Bedroom"\n',
+                                     '    name: "Bedroom"\n    features: [beep]\n'))
+    with pytest.raises(ConfigError, match="features"):
+        load_config(p)

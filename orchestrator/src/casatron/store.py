@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS suspensions (
 CREATE TABLE IF NOT EXISTS last_modes (
   unit_id TEXT PRIMARY KEY, mode TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS last_active_modes (
+  unit_id TEXT PRIMARY KEY, mode TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS desired_state (
   unit_id TEXT NOT NULL, field TEXT NOT NULL, value_json TEXT NOT NULL,
   PRIMARY KEY (unit_id, field)
@@ -137,6 +140,21 @@ class Store:
         with self._lock, self._db:
             self._db.execute(
                 "INSERT INTO last_modes (unit_id, mode) VALUES (?, ?) "
+                "ON CONFLICT (unit_id) DO UPDATE SET mode = excluded.mode",
+                (unit_id, mode),
+            )
+
+    def get_last_active_mode(self, unit_id: str) -> str | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT mode FROM last_active_modes WHERE unit_id = ?", (unit_id,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def set_last_active_mode(self, unit_id: str, mode: str) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO last_active_modes (unit_id, mode) VALUES (?, ?) "
                 "ON CONFLICT (unit_id) DO UPDATE SET mode = excluded.mode",
                 (unit_id, mode),
             )
