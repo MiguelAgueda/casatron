@@ -1,12 +1,13 @@
 // What every device module shares: the bridged-node identity of an endpoint,
 // a composed child's TagList, ModeSelect labels, battery PowerSource
-// attributes, the On/Off Plug-in Unit child (sensor LED, "Stairs motion") and
+// attributes, the On/Off Plug-in Unit child (sensor LED, "Stairs motion", the
+// AC's switches), the Mode Select child (light settings, the AC's timers) and
 // the remote-actor guard on `$Changed` listeners (spec 9.1).
 import { CommonNumberTag, Endpoint } from "@matter/main";
-import { BridgedDeviceBasicInformationServer, DescriptorServer } from "@matter/main/behaviors";
-import { OnOffPlugInUnitDevice } from "@matter/main/devices";
+import { BridgedDeviceBasicInformationServer, DescriptorServer, ModeSelectServer } from "@matter/main/behaviors";
+import { ModeSelectDevice, OnOffPlugInUnitDevice } from "@matter/main/devices";
 import { hasRemoteActor } from "@matter/main/protocol";
-import { batteryChargeLevel, batteryToPercent } from "../convert.ts";
+import { batteryChargeLevel, batteryToPercent, type ModeOption } from "../convert.ts";
 import type { EndpointSpec } from "../layout.ts";
 
 /** A stable 32-character-or-shorter id (BasicInformation strings are at most 32). */
@@ -71,7 +72,7 @@ export const batteryInit = (battery: number | null) => ({
   ...batteryAttrs(battery),
 });
 
-// -- an On/Off child (the sensor LED, "Stairs motion") ------------------------------------
+// -- an On/Off child (the sensor LED, "Stairs motion", the AC's switches) ------------------------------------
 
 /** An On/Off Plug-in Unit inside its device, named by a TagList. */
 const OnOffChildDevice = OnOffPlugInUnitDevice.with(DescriptorServer.with("TagList"));
@@ -104,4 +105,44 @@ export async function applyOnOffChild(ep: Endpoint, spec: EndpointSpec, online: 
 /** Call `onChange` with a controller's OnOff change on the child (remote actor only). */
 export function wireOnOffChild(ep: Endpoint, onChange: (on: boolean) => void): void {
   (ep as OnOffChildEp).events.onOff.onOff$Changed.on(remote((v: boolean) => onChange(v)));
+}
+
+// -- a Mode Select child (light settings, the AC's timers) ----------------------------------
+
+/** A Mode Select inside its device, named by a TagList. */
+const ModeChildDevice = ModeSelectDevice.with(DescriptorServer.with("TagList"), ModeSelectServer);
+/** The same as its own bridged node (flat layout). */
+const FlatModeChildDevice = ModeChildDevice.with(BridgedDeviceBasicInformationServer);
+
+type ModeChildEp = Endpoint<typeof FlatModeChildDevice>;
+
+/** A Mode Select child for `spec` showing `mode` of `modes`, tagged `CommonNumberTag` `tag` with `label`. */
+export function buildModeChild(
+  spec: EndpointSpec,
+  opts: { tag: number; label: string; online: boolean | null; description: string; modes: ModeOption[]; mode: number; flat: boolean },
+): Endpoint {
+  return new Endpoint(opts.flat ? FlatModeChildDevice : ModeChildDevice, {
+    id: spec.id,
+    descriptor: { tagList: numberTag(opts.tag, opts.label) },
+    ...(opts.flat ? { bridgedDeviceBasicInformation: bridgedInfo(spec, opts.online, false) } : {}),
+    modeSelect: {
+      description: opts.description,
+      standardNamespace: null,
+      supportedModes: opts.modes.map((m) => ({ ...m, semanticTags: [] })),
+      currentMode: opts.mode,
+    },
+  });
+}
+
+/** Show a Mode Select child's mode (`mode` undefined leaves it). Local `set()` only. */
+export async function applyModeChild(ep: Endpoint, spec: EndpointSpec, online: boolean | null, mode: number | undefined, flat: boolean): Promise<void> {
+  await (ep as ModeChildEp).set({
+    ...(flat ? { bridgedDeviceBasicInformation: bridgedInfo(spec, online, false) } : {}),
+    modeSelect: mode === undefined ? {} : { currentMode: mode },
+  });
+}
+
+/** Call `onChange` with a controller's CurrentMode change on the child (remote actor only). */
+export function wireModeChild(ep: Endpoint, onChange: (mode: number) => void): void {
+  (ep as ModeChildEp).events.modeSelect.currentMode$Changed.on(remote((v: number) => onChange(v)));
 }

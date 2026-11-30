@@ -26,7 +26,16 @@ import {
   takeTransition,
   takeWithOnOff,
 } from "../servers.ts";
-import { bridgedInfo, modeLabel, numberTag, remote, type ActionContext } from "./common.ts";
+import {
+  applyModeChild,
+  bridgedInfo,
+  buildModeChild,
+  modeLabel,
+  numberTag,
+  remote,
+  wireModeChild,
+  type ActionContext,
+} from "./common.ts";
 import type { GradientStyle, LightDevice, LightGroupDevice, MotionLightDevice, PowerOnBehavior } from "../types.ts";
 
 // -- endpoint types ------------------------------------------------------------------
@@ -43,13 +52,10 @@ export const MainLightDevice = ExtendedColorLightDevice.with(
 /** A gradient stop or the effect colour, inside its lamp. */
 const ChildLightDevice = ExtendedColorLightDevice.with(DescriptorServer.with("TagList"), ...LightServers);
 const FlatLightDevice = ChildLightDevice.with(BridgedDeviceBasicInformationServer);
-/** Effect speed, gradient style, scale or offset, inside its lamp. */
-const ChildModeDevice = ModeSelectDevice.with(DescriptorServer.with("TagList"), ModeSelectServer);
-const FlatModeDevice = ChildModeDevice.with(BridgedDeviceBasicInformationServer);
+// Effect speed, gradient style, scale and offset are Mode Select children (common.ts).
 
 type MainEp = Endpoint<typeof MainLightDevice>;
 type ChildLightEp = Endpoint<typeof FlatLightDevice>;
-type ChildModeEp = Endpoint<typeof FlatModeDevice>;
 
 /** Endpoint numbers are kept by matter.js per id; these kinds belong to this module. */
 const MAIN_KINDS = new Set(["light", "light_group", "stairs_light"]);
@@ -231,8 +237,7 @@ function partHex(spec: EndpointSpec, s: LightState): string | null {
 
 const bridged = (spec: EndpointSpec, s: LightState, isMain: boolean) => bridgedInfo(spec, s.online, isMain);
 
-const tagList = (spec: EndpointSpec) =>
-  numberTag(spec.kind === "gradient_stop" ? spec.index ?? 1 : PART_TAG[spec.kind] ?? 0, spec.label);
+const tagNumber = (spec: EndpointSpec): number => (spec.kind === "gradient_stop" ? spec.index ?? 1 : PART_TAG[spec.kind] ?? 0);
 
 // -- build ---------------------------------------------------------------------------------
 
@@ -255,15 +260,12 @@ function levelInit(s: LightState) {
 }
 
 function buildPart(spec: EndpointSpec, s: LightState, flat: boolean): Endpoint {
-  const common = {
-    id: spec.id,
-    descriptor: { tagList: tagList(spec) },
-    ...(flat ? { bridgedDeviceBasicInformation: bridged(spec, s, false) } : {}),
-  };
   if (LIGHT_PART_KINDS.has(spec.kind)) {
     const type = flat ? FlatLightDevice : ChildLightDevice;
     return new Endpoint(type, {
-      ...common,
+      id: spec.id,
+      descriptor: { tagList: numberTag(tagNumber(spec), spec.label) },
+      ...(flat ? { bridgedDeviceBasicInformation: bridged(spec, s, false) } : {}),
       onOff: { onOff: s.on === true },
       levelControl: levelInit(s),
       colorControl: colourInit(s, partHex(spec, s)),
@@ -272,15 +274,14 @@ function buildPart(spec: EndpointSpec, s: LightState, flat: boolean): Endpoint {
   }
   const part = MODE_PARTS[spec.kind];
   if (part === undefined) throw new Error(`not a light part: ${spec.kind}`);
-  const type = flat ? FlatModeDevice : ChildModeDevice;
-  return new Endpoint(type, {
-    ...common,
-    modeSelect: {
-      description: part.description,
-      standardNamespace: null,
-      supportedModes: part.modes().map((m) => ({ ...m, semanticTags: [] })),
-      currentMode: partMode(spec.kind, s) ?? 0,
-    },
+  return buildModeChild(spec, {
+    tag: tagNumber(spec),
+    label: spec.label,
+    online: s.online,
+    description: part.description,
+    modes: part.modes(),
+    mode: partMode(spec.kind, s) ?? 0,
+    flat,
   });
 }
 
@@ -320,15 +321,11 @@ export function buildLight(spec: EndpointSpec, d: LightLike): Endpoint {
 // -- apply (feed → attributes; local set() only) ----------------------------------------------
 
 async function applyPart(ep: Endpoint, spec: EndpointSpec, s: LightState, flat: boolean): Promise<void> {
+  if (!LIGHT_PART_KINDS.has(spec.kind)) return applyModeChild(ep, spec, s.online, partMode(spec.kind, s), flat);
   const info = flat ? { bridgedDeviceBasicInformation: bridged(spec, s, false) } : {};
-  if (LIGHT_PART_KINDS.has(spec.kind)) {
-    const hex = partHex(spec, s);
-    const { onOff, levelControl } = onLevelAttrs(s);
-    await (ep as ChildLightEp).set({ ...info, onOff, levelControl, colorControl: hex === null ? {} : hexAttrs(hex) });
-    return;
-  }
-  const mode = partMode(spec.kind, s);
-  await (ep as ChildModeEp).set({ ...info, modeSelect: mode === undefined ? {} : { currentMode: mode } });
+  const hex = partHex(spec, s);
+  const { onOff, levelControl } = onLevelAttrs(s);
+  await (ep as ChildLightEp).set({ ...info, onOff, levelControl, colorControl: hex === null ? {} : hexAttrs(hex) });
 }
 
 /** Show a feed snapshot (a lamp, the group, or a `LightState` built for the
@@ -489,7 +486,7 @@ function wirePart(ep: Endpoint, spec: EndpointSpec, sink: LightSink): void {
     gradient_offset: "gradientOffsetMode",
   } as const)[spec.kind as "effect_speed" | "gradient_style" | "gradient_scale" | "gradient_offset"];
   if (key === undefined) return;
-  (ep as ChildModeEp).events.modeSelect.currentMode$Changed.on(remote((v: number) => sink.change(spec, { [key]: v })));
+  wireModeChild(ep, (v) => sink.change(spec, { [key]: v }));
 }
 
 /** Wire a light endpoint (and its parts) to a sink: every listener is behind

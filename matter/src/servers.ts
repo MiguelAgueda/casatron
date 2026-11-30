@@ -9,9 +9,13 @@
 // reaches only the attribute changes its own command made: a command that
 // changes nothing leaves nothing for a later change, and a command without a
 // note (Step, Move, Off, ...) carries none (spec 9.1).
-import { ColorControlServer, IdentifyServer, LevelControlServer } from "@matter/main/behaviors";
-import { ColorControl, type Identify, type LevelControl } from "@matter/main/clusters";
+//
+// CasatronFanControl is the exception that adds behaviour: matter.js leaves
+// FanControl's Step command unimplemented (plan decision 4), so it is here.
+import { ColorControlServer, FanControlServer, IdentifyServer, LevelControlServer } from "@matter/main/behaviors";
+import { ColorControl, FanControl, type Identify, type LevelControl } from "@matter/main/clusters";
 import { hasRemoteActor } from "@matter/main/protocol";
+import { fanFromSpeed, fanToAttrs } from "./convert.ts";
 
 interface CommandNote {
   transition?: number;
@@ -165,5 +169,31 @@ export class CasatronIdentify extends IdentifyServer {
     } finally {
       identifyEffects.delete(this.endpoint.id);
     }
+  }
+}
+
+/** FanControl (MultiSpeed, Auto, Step, Rocking, Wind) with the Step command.
+ *  Step moves SpeedSetting by one within 1..SpeedMax (wrapping when asked; from
+ *  auto, which has no speed, it starts at 1) and sets FanMode and
+ *  PercentSetting to match, since matter.js keeps none of them in sync (plan
+ *  decision 5). LowestOff is ignored: the AC has no fan-off. The changes carry
+ *  the invoke's context, so the AC's remote-actor listeners route them; they
+ *  are emitted in attribute order (FanMode, PercentSetting, SpeedSetting), so
+ *  in one coalescing window the speed is the fan value that wins. */
+export class CasatronFanControl extends FanControlServer.with("MultiSpeed", "Auto", "Step", "Rocking", "Wind") {
+  override step({ direction, wrap }: FanControl.StepRequest) {
+    const max = this.state.speedMax >= 4 ? 4 : 3;
+    const current = this.state.speedSetting;
+    let next: number;
+    if (current === null || current < 1) next = 1;
+    else {
+      next = current + (direction === FanControl.StepDirection.Increase ? 1 : -1);
+      if (next > max) next = wrap === true ? 1 : max;
+      if (next < 1) next = wrap === true ? max : 1;
+    }
+    const attrs = fanToAttrs(fanFromSpeed(next, max) ?? "low", max);
+    this.state.fanMode = FanControl.FanMode[attrs.fanMode];
+    this.state.percentSetting = attrs.percentSetting;
+    this.state.speedSetting = attrs.speedSetting;
   }
 }
