@@ -75,12 +75,32 @@ typedef enum {
   SAMSUNG_AQV_SWING_OFF = 7,
 } samsung_aqv_swing_t;
 
+/* FanSpecial, bits 1-3 of the data section's byte 3. One field, so at most
+ * one of powerful/breeze/econo is ever sent. */
+typedef enum {
+  SAMSUNG_AQV_FAN_SPECIAL_OFF = 0,
+  SAMSUNG_AQV_FAN_SPECIAL_POWERFUL = 3,
+  SAMSUNG_AQV_FAN_SPECIAL_BREEZE = 5,
+  SAMSUNG_AQV_FAN_SPECIAL_ECONO = 7,
+} samsung_aqv_fan_special_t;
+
+/* The remote functions after `swing` are trailing on purpose: a zeroed state
+ * (`{0}`, `st{}`) encodes exactly the bytes this unit's remote sends with
+ * none of them on. The encoder couples nothing: quiet does not force fan
+ * auto and powerful does not set the fan; which combinations the unit
+ * accepts is learned from its remote and enforced by Casatron. */
 typedef struct {
   uint8_t power; /* 0 = off, nonzero = on */
   samsung_aqv_mode_t mode;
   uint8_t temp_c; /* clamped to 16..30 */
   samsung_aqv_fan_t fan;
   samsung_aqv_swing_t swing;
+  uint8_t quiet;        /* header byte 5 bit 5 */
+  uint8_t sleep;        /* header byte 5 bit 4, and timer byte 5 bit 3 on an extended frame */
+  uint8_t display;      /* data byte 3 bit 4 (this unit's remote sends 0) */
+  uint8_t ion;          /* data byte 4 bit 0 */
+  uint8_t clean_toggle; /* data byte 3 bit 7 + byte 4 bit 1; a toggle, so one-shot */
+  samsung_aqv_fan_special_t fan_special;
 } samsung_aqv_state_t;
 
 /* Minutes from now. 0 = timer not set. Rounded down to 10-minute steps and
@@ -135,7 +155,7 @@ static inline void samsung_aqv_header_section_(const samsung_aqv_state_t *st, ui
   s[2] = 0x00;
   s[3] = 0x00;
   s[4] = 0x00;
-  s[5] = 0x00; /* bit 4 = sleep, bit 5 = quiet; neither used */
+  s[5] = (uint8_t) ((st->sleep ? 0x10 : 0x00) | (st->quiet ? 0x20 : 0x00));
   s[6] = samsung_aqv_power_byte_(st->power);
   samsung_aqv_checksum_section_(s);
 }
@@ -145,7 +165,8 @@ static inline uint16_t samsung_aqv_timer_clamp_(uint16_t minutes) {
   return (uint16_t) ((minutes / 10) * 10);
 }
 
-static inline void samsung_aqv_timer_section_(const samsung_aqv_timers_t *tm, uint8_t *s) {
+static inline void samsung_aqv_timer_section_(const samsung_aqv_state_t *st, const samsung_aqv_timers_t *tm,
+                                              uint8_t *s) {
   uint16_t off = samsung_aqv_timer_clamp_(tm->off_min);
   uint16_t on = samsung_aqv_timer_clamp_(tm->on_min);
   uint8_t off_day = off >= SAMSUNG_AQV_MAX_TIMER_MIN;
@@ -158,8 +179,8 @@ static inline void samsung_aqv_timer_section_(const samsung_aqv_timers_t *tm, ui
   if (off_day) flags |= 0x01;
   if (on) flags |= 0x02;  /* OnTimerEnable */
   if (off) flags |= 0x04; /* OffTimerEnable */
-  /* bit 3 = Sleep12, bit 4 = OnTimeDay */
-  if (on_day) flags |= 0x10;
+  if (st->sleep) flags |= 0x08; /* Sleep12 */
+  if (on_day) flags |= 0x10;    /* OnTimeDay */
 
   s[0] = 0x01;
   s[1] = 0x02;
@@ -187,9 +208,12 @@ static inline void samsung_aqv_data_section_(const samsung_aqv_state_t *st, uint
   /* IRremoteESP8266 captures from other units show 0x71 here (display bit
    * plus two undocumented bits). The OEM remote for THIS unit sends 0x01,
    * captured 2026-09-02 with the node's TSOP, and tonia/HeatpumpIR also sent
-   * 0x01 when this unit was first proven. Match the unit's own remote. */
-  s[3] = 0x01;
-  s[4] = (uint8_t) ((temp - SAMSUNG_AQV_MIN_TEMP_C) << 4);
+   * 0x01 when this unit was first proven. Match the unit's own remote: 0x01
+   * with display, FanSpecial and clean all off. */
+  s[3] = (uint8_t) (0x01 | (((uint8_t) st->fan_special & 0x07) << 1) | (st->display ? 0x10 : 0x00) |
+                    (st->clean_toggle ? 0x80 : 0x00));
+  s[4] = (uint8_t) (((temp - SAMSUNG_AQV_MIN_TEMP_C) << 4) | (st->ion ? 0x01 : 0x00) |
+                    (st->clean_toggle ? 0x02 : 0x00));
   /* Bit 0 is undocumented: set in third-party captures and by HeatpumpIR,
    * clear on this unit's own remote (same 2026-09-02 capture). Match the
    * remote. */
@@ -209,7 +233,7 @@ static inline size_t samsung_aqv_encode_short(const samsung_aqv_state_t *st, uin
 static inline size_t samsung_aqv_encode_extended(const samsung_aqv_state_t *st,
                                                  const samsung_aqv_timers_t *tm, uint8_t *out) {
   samsung_aqv_header_section_(st, out);
-  samsung_aqv_timer_section_(tm, out + SAMSUNG_AQV_SECTION_LEN);
+  samsung_aqv_timer_section_(st, tm, out + SAMSUNG_AQV_SECTION_LEN);
   samsung_aqv_data_section_(st, out + 2 * SAMSUNG_AQV_SECTION_LEN);
   return SAMSUNG_AQV_EXT_LEN;
 }

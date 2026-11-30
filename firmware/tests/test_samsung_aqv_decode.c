@@ -58,8 +58,9 @@ int main(void) {
 
   /* Encoder -> emitted durations -> decoder round-trips for every shape. */
   {
-    samsung_aqv_state_t st = {1, SAMSUNG_AQV_MODE_COOL, 23, SAMSUNG_AQV_FAN_MED, SAMSUNG_AQV_SWING_OFF};
-    samsung_aqv_timers_t tm = {30, 0};
+    samsung_aqv_state_t st = {.power = 1, .mode = SAMSUNG_AQV_MODE_COOL, .temp_c = 23,
+                              .fan = SAMSUNG_AQV_FAN_MED, .swing = SAMSUNG_AQV_SWING_OFF};
+    samsung_aqv_timers_t tm = {.off_min = 30, .on_min = 0};
     uint8_t frame[SAMSUNG_AQV_EXT_LEN];
     int32_t d[SAMSUNG_AQV_MAX_DURATIONS];
     size_t n = samsung_aqv_encode_extended(&st, &tm, frame);

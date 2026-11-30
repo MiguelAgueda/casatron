@@ -48,3 +48,5 @@ firmware-test:
 	firmware/tests/.build/test_samsung_aqv_frame
 	$(CC) -std=c11 -Wall -Wextra -Werror -o firmware/tests/.build/test_samsung_aqv_decode firmware/tests/test_samsung_aqv_decode.c
 	firmware/tests/.build/test_samsung_aqv_decode
+	$(CC) -std=c11 -Wall -Wextra -Werror -o firmware/tests/.build/test_samsung_aqv_captures firmware/tests/test_samsung_aqv_captures.c
+	firmware/tests/.build/test_samsung_aqv_captures
