@@ -1,0 +1,245 @@
+{
+  "version": 1,
+  "layout": "composed",
+  "events": [],
+  "devices": [
+    {
+      "id": "living-room/play_left",
+      "kind": "light",
+      "group": "living-room",
+      "name": "Play Left",
+      "online": true,
+      "on": true,
+      "brightness_pct": 50,
+      "hex": "#ffaa00",
+      "kelvin": null,
+      "effect": "none",
+      "effects": [
+        "candle"
+      ],
+      "gradient": null,
+      "gradient_stops": null,
+      "gradient_capable": false,
+      "power_on_behavior": "previous",
+      "power_on_brightness_pct": null,
+      "power_on_kelvin": null,
+      "effect_speed": 0.5,
+      "effect_color": "#ff0000",
+      "gradient_style": null,
+      "gradient_scale": null,
+      "gradient_offset": null,
+      "mired_min": 153,
+      "mired_max": 500
+    },
+    {
+      "id": "living-room/play_right",
+      "kind": "light",
+      "group": "living-room",
+      "name": "Play Right",
+      "online": true,
+      "on": true,
+      "brightness_pct": 50,
+      "hex": "#ffaa00",
+      "kelvin": null,
+      "effect": "none",
+      "effects": [
+        "candle"
+      ],
+      "gradient": null,
+      "gradient_stops": null,
+      "gradient_capable": false,
+      "power_on_behavior": "previous",
+      "power_on_brightness_pct": null,
+      "power_on_kelvin": null,
+      "effect_speed": 0.5,
+      "effect_color": "#ff0000",
+      "gradient_style": null,
+      "gradient_scale": null,
+      "gradient_offset": null,
+      "mired_min": 153,
+      "mired_max": 500
+    },
+    {
+      "id": "living-room/floor_lamp",
+      "kind": "light",
+      "group": "living-room",
+      "name": "Floor Lamp",
+      "online": true,
+      "on": true,
+      "brightness_pct": 50,
+      "hex": "#ffaa00",
+      "kelvin": null,
+      "effect": "none",
+      "effects": [
+        "candle"
+      ],
+      "gradient": null,
+      "gradient_stops": 5,
+      "gradient_capable": true,
+      "power_on_behavior": "previous",
+      "power_on_brightness_pct": null,
+      "power_on_kelvin": null,
+      "effect_speed": 0.5,
+      "effect_color": "#ff0000",
+      "gradient_style": "linear",
+      "gradient_scale": 1,
+      "gradient_offset": 0,
+      "mired_min": 153,
+      "mired_max": 500
+    },
+    {
+      "id": "living-room",
+      "kind": "light_group",
+      "name": "Living Room",
+      "online": true,
+      "on": true,
+      "brightness_pct": 50,
+      "hex": "#ffaa00",
+      "kelvin": null,
+      "effect": "none",
+      "effects": [
+        "candle"
+      ],
+      "gradient": null,
+      "gradient_stops": null,
+      "gradient_capable": false,
+      "power_on_behavior": "previous",
+      "power_on_brightness_pct": null,
+      "power_on_kelvin": null,
+      "effect_speed": 0.5,
+      "effect_color": "#ff0000",
+      "gradient_style": null,
+      "gradient_scale": null,
+      "gradient_offset": null,
+      "mired_min": 153,
+      "mired_max": 500
+    },
+    {
+      "id": "stairs",
+      "kind": "motion_light",
+      "name": "Stairs",
+      "online": true,
+      "mode": "auto",
+      "lit": false,
+      "effects": [
+        "candle"
+      ],
+      "lock_look": null,
+      "motion_look": null,
+      "shown": null,
+      "gradient_capable": true,
+      "gradient_stops": 5,
+      "mired_min": 50,
+      "mired_max": 1000,
+      "strip": {
+        "effect_speed": null,
+        "effect_color": null,
+        "gradient_style": null,
+        "gradient_scale": null,
+        "gradient_offset": null,
+        "power_on_behavior": null
+      }
+    },
+    {
+      "id": "stairs_motion_top",
+      "kind": "sensor",
+      "name": "Stairs Motion Top",
+      "online": true,
+      "occupancy": false,
+      "lux": 10,
+      "temp_c": 20.5,
+      "battery": 90,
+      "occupancy_timeout": 0,
+      "motion_sensitivity": "medium",
+      "led_indication": true,
+      "motion_sensitivities": [
+        "low",
+        "medium",
+        "high",
+        "very_high",
+        "max"
+      ]
+    },
+    {
+      "id": "stairs_motion_bottom",
+      "kind": "sensor",
+      "name": "Stairs Motion Bottom",
+      "online": true,
+      "occupancy": false,
+      "lux": 10,
+      "temp_c": 20.5,
+      "battery": 90,
+      "occupancy_timeout": 0,
+      "motion_sensitivity": "medium",
+      "led_indication": true,
+      "motion_sensitivities": [
+        "low",
+        "medium",
+        "high",
+        "very_high",
+        "max"
+      ]
+    },
+    {
+      "id": "living_room_dimmer",
+      "kind": "remote",
+      "name": "Living Room Dimmer",
+      "online": true,
+      "battery": 80,
+      "buttons": [
+        "on",
+        "up",
+        "down",
+        "off"
+      ]
+    },
+    {
+      "id": "casita-1",
+      "kind": "ac",
+      "name": "Bedroom",
+      "online": true,
+      "features": [
+        "turbo",
+        "quiet",
+        "sleep",
+        "on_timer",
+        "off_timer"
+      ],
+      "state": {
+        "mode": null,
+        "target_c": null,
+        "fan": null,
+        "swing": null,
+        "quiet": null,
+        "sleep": null,
+        "powerful": null,
+        "econo": null,
+        "breeze": null,
+        "display": null,
+        "ion": null
+      },
+      "desired": {
+        "mode": null,
+        "target_c": null,
+        "fan": null,
+        "swing": null,
+        "quiet": null,
+        "sleep": null,
+        "powerful": null,
+        "econo": null,
+        "breeze": null,
+        "display": null,
+        "ion": null
+      },
+      "awaiting": false,
+      "last_active_mode": "cool",
+      "temp_c": 24.0,
+      "off_timer": null,
+      "on_timer": null,
+      "off_timer_presets_min": [
+        120
+      ],
+      "extras_seen": true
+    }
+  ]
+}
