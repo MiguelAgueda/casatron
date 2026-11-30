@@ -191,6 +191,11 @@ class LightGroupConfig:
     # every Hue light, so this is measured, not discovered).
     gradient_lights: tuple[str, ...] = ()
     effects: dict[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
+    # Per-light colour temperature range in mireds (default 153..500).
+    color_temp_ranges: dict[str, tuple[int, int]] = field(default_factory=dict, hash=False)
+
+    def mired_range(self, light: str) -> tuple[int, int]:
+        return self.color_temp_ranges.get(light, DEFAULT_MIRED_RANGE)
 
     def runs_effect(self, light: str, effect: str) -> bool:
         return effect in self.effects.get(light, ())
@@ -199,6 +204,23 @@ class LightGroupConfig:
         if light in self.light_names:
             return self.light_names[light]
         return pretty_name(light)
+
+
+DEFAULT_MIRED_RANGE = (153, 500)
+MIRED_ABS_MIN = 50
+MIRED_ABS_MAX = 1000
+
+
+def _mired_range(raw: object, ctx: str) -> tuple[int, int]:
+    """A `color_temp_range: [min, max]` in mireds."""
+    if (not isinstance(raw, (list, tuple)) or len(raw) != 2
+            or not all(isinstance(x, int) and not isinstance(x, bool) for x in raw)):
+        raise ConfigError(f"{ctx}: expected [min, max] mireds, got {raw!r}")
+    lo, hi = raw
+    if not MIRED_ABS_MIN <= lo < hi <= MIRED_ABS_MAX:
+        raise ConfigError(f"{ctx}: need {MIRED_ABS_MIN} <= min < max <= {MIRED_ABS_MAX}, "
+                          f"got {raw!r}")
+    return (lo, hi)
 
 
 def pretty_name(friendly: str) -> str:
@@ -252,6 +274,10 @@ class MotionLightConfig:
     dark_below_lux: int = 10
     # The Hue effects the strip really runs (offered for both looks).
     effects: tuple[str, ...] = field(default_factory=_all_hue_effects)
+    color_temp_range: tuple[int, int] | None = None
+
+    def mired_range(self) -> tuple[int, int]:
+        return self.color_temp_range or DEFAULT_MIRED_RANGE
 
 
 MATTER_LAYOUTS = ("composed", "flat")
@@ -473,6 +499,14 @@ def _light_groups(raw_groups: list, unit_ids: set[str]) -> list[LightGroupConfig
                 if e not in HUE_EFFECTS:
                     raise ConfigError(f"{ctx}: effects.{key}: unknown effect {e!r} "
                                       f"(known: {', '.join(HUE_EFFECTS)})")
+        ranges_raw = g.get("color_temp_range") or {}
+        if not isinstance(ranges_raw, dict):
+            raise ConfigError(f"{ctx}: color_temp_range must be a map of light -> [min, max]")
+        ranges = {}
+        for key, rng in ranges_raw.items():
+            if key not in lights:
+                raise ConfigError(f"{ctx}: color_temp_range has unknown light {key!r}")
+            ranges[str(key)] = _mired_range(rng, f"{ctx}.color_temp_range.{key}")
         groups.append(LightGroupConfig(
             id=gid,
             name=g.get("name", gid),
@@ -485,6 +519,7 @@ def _light_groups(raw_groups: list, unit_ids: set[str]) -> list[LightGroupConfig
             light_names={str(k): str(v) for k, v in light_names.items()},
             gradient_lights=tuple(gradient_lights),
             effects={str(k): tuple(v) for k, v in effects.items()},
+            color_temp_ranges=ranges,
         ))
     return groups
 
@@ -595,6 +630,8 @@ def _motion_lights(raw_list: object, taken: set[str]) -> list[MotionLightConfig]
             dark_below_lux=validate_motion_setting("dark_below_lux",
                                                    m.get("dark_below_lux", 10), (), ctx),
             effects=_motion_effects(m.get("effects"), ctx),
+            color_temp_range=(_mired_range(m["color_temp_range"], f"{ctx}.color_temp_range")
+                              if m.get("color_temp_range") is not None else None),
         ))
     return out
 

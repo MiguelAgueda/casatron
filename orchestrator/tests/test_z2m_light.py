@@ -38,6 +38,7 @@ class FakeHueLight:
         self.brightness = 254
         self.color: str | int | None = None    # hex, or mireds
         self.effect: str | None = None
+        self.effect_speed: float | None = None
         self._effect_at: datetime | None = None
 
     def apply(self, payload: dict, at: datetime) -> None:
@@ -58,6 +59,8 @@ class FakeHueLight:
                 self.color = v["hex"]
             elif k == "color_temp":
                 self.color = v
+            elif k == "effect_speed":
+                self.effect_speed = v    # no state key: the effect keeps running
             elif k == "effect":
                 if v == "stop_hue_effect":
                     self.effect = None
@@ -80,6 +83,55 @@ def test_brightness_and_mired():
     assert z2m_light.to_brightness(100) == 254
     assert z2m_light.to_mired(4000) == 250
     assert z2m_light.to_mired(1500) == 500 and z2m_light.to_mired(9000) == 153
+
+
+def test_power_on_payloads():
+    assert z2m_light.power_on("previous") == {"power_on_behavior": "previous"}
+    p = z2m_light.power_on("on", brightness_pct=50, kelvin=2700)
+    assert p["hue_power_on_behavior"] == "on"
+    assert p["hue_power_on_brightness"] == 127
+    assert p["hue_power_on_color_temperature"] == 370
+    assert z2m_light.POWER_ON_BEHAVIORS == ("off", "on", "toggle", "previous")
+
+
+def test_identify_payloads():
+    assert z2m_light.identify() == {"identify": "identify"}
+    assert z2m_light.identify_effect("okay") == {"effect": "okay"}
+    with pytest.raises(ValueError):
+        z2m_light.identify_effect("candle")
+
+
+def test_effect_speed_color_and_gradient_settings():
+    assert z2m_light.effect_speed(0.456) == {"effect_speed": 0.46}
+    assert z2m_light.effect_color(Color(rgb=(255, 0, 0))) == {"effect_color": "#ff0000"}
+    assert z2m_light.gradient_settings() == {}
+    assert z2m_light.gradient_settings(style="mirrored", scale=1.5, offset=31) == {
+        "gradient_style": "mirrored", "gradient_scale": 1.5, "gradient_offset": 31}
+    assert set(z2m_light.gradient_settings(scale=0.125)) == {"gradient_scale"}
+    with pytest.raises(ValueError):
+        z2m_light.gradient_settings(scale=0.3)
+    with pytest.raises(ValueError):
+        z2m_light.gradient_settings(offset=32)
+    with pytest.raises(ValueError):
+        z2m_light.gradient_settings(style="wavy")
+
+
+def test_mired_range_clamps_per_light():
+    assert z2m_light.to_mired(1000, (50, 1000)) == 1000
+    assert z2m_light.to_mired(1000) == 500
+    assert z2m_light.color(Color(kelvin=20000), 50, 0.4,
+                           mired_range=(50, 1000))["color_temp"] == 50
+    assert z2m_light.kelvin_bounds() == (2000, 6536)
+    assert z2m_light.kelvin_bounds((50, 1000)) == (1000, 20000)
+
+
+def test_effect_speed_alone_keeps_effect_running():
+    # Z2M philips.ts: effect_speed rides manuSpecificPhilips2 without a state
+    # key (2.14.3 source); checked on the real light at go-live.
+    lamp = FakeHueLight()
+    lamp.apply({"state": "ON", "effect": "candle"}, T0)
+    lamp.apply(z2m_light.effect_speed(0.5), T0 + timedelta(seconds=5))
+    assert lamp.effect == "candle" and lamp.effect_speed == 0.5
 
 
 # -- the motion light against the fake ----------------------------------
@@ -202,9 +254,12 @@ motion_lights:
 # -- guard: nobody else builds a light payload ------------------------------
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "casatron"
-PAYLOAD_KEYS = {"effect", "brightness", "color_temp", "gradient", "transition"}
+PAYLOAD_KEYS = {"effect", "brightness", "color_temp", "gradient", "transition",
+                "power_on_behavior", "hue_power_on_behavior", "effect_speed",
+                "effect_color", "gradient_style", "gradient_scale", "gradient_offset"}
 # config.py maps look kinds to field names ({"effect": "effect"}); it never publishes.
-NOT_PAYLOADS = {"z2m_light.py", "config.py"}
+# bridge_feed.py (Task 7) builds feed state for the Matter bridge, not Z2M payloads.
+NOT_PAYLOADS = {"z2m_light.py", "config.py", "bridge_feed.py"}
 
 
 def _payload_dicts(path: Path) -> list[int]:
@@ -235,4 +290,7 @@ def test_guard_sees_a_payload():
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
         f.write('x = {"state": "ON", "brightness": 3}\n')
+    assert _payload_dicts(Path(f.name)) == [1]
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+        f.write('x = {"effect_speed": 1}\n')
     assert _payload_dicts(Path(f.name)) == [1]
