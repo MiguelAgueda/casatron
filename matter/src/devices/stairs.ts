@@ -11,23 +11,13 @@
 // Loop safety (spec 9): `applyStairs` only calls `endpoint.set()` (through
 // `applyLight`) and has no router. `wireStairs` reaches `router.stairs` only
 // from remote-actor listeners; the light's off gate applies here too.
-import { Endpoint } from "@matter/main";
-import { BridgedDeviceBasicInformationServer, DescriptorServer } from "@matter/main/behaviors";
-import { OnOffPlugInUnitDevice } from "@matter/main/devices";
+import type { Endpoint } from "@matter/main";
 import { stairsAttrs } from "../convert.ts";
 import type { IntentRouter, StairsView } from "../intents.ts";
 import type { EndpointSpec } from "../layout.ts";
 import type { Look, MotionLightDevice } from "../types.ts";
-import { bridgedInfo, numberTag, remote } from "./common.ts";
+import { applyOnOffChild, buildOnOffChild, wireOnOffChild } from "./common.ts";
 import { applyLight, buildLight, wireLightWith, type LightSink, type LightState } from "./light.ts";
-
-// -- endpoint types ------------------------------------------------------------------
-
-/** "Stairs motion", inside the stairs light. */
-const MotionSwitchDevice = OnOffPlugInUnitDevice.with(DescriptorServer.with("TagList"));
-const FlatMotionSwitchDevice = MotionSwitchDevice.with(BridgedDeviceBasicInformationServer);
-
-type MotionSwitchEp = Endpoint<typeof FlatMotionSwitchDevice>;
 
 /** TagList number of the motion switch (the light's own parts use 1..14). */
 const MOTION_TAG = 15;
@@ -87,15 +77,11 @@ function lightState(d: MotionLightDevice, on: boolean): LightState {
 
 // -- build ---------------------------------------------------------------------------------
 
+/** "Stairs motion": an On/Off child of the light, or its own bridged node (flat). */
 function buildMotionSwitch(spec: EndpointSpec, d: MotionLightDevice, flat: boolean): Endpoint {
   // Composed, the part's label is "motion"; flat, it is already "Stairs motion".
   const label = flat ? spec.label : `${d.name} ${spec.label}`;
-  return new Endpoint(flat ? FlatMotionSwitchDevice : MotionSwitchDevice, {
-    id: spec.id,
-    descriptor: { tagList: numberTag(MOTION_TAG, label) },
-    ...(flat ? { bridgedDeviceBasicInformation: bridgedInfo(spec, d.online, false) } : {}),
-    onOff: { onOff: stairsAttrs(d.mode, d.lit).switchOn },
-  });
+  return buildOnOffChild(spec, { tag: MOTION_TAG, label, online: d.online, on: stairsAttrs(d.mode, d.lit).switchOn, flat });
 }
 
 /** The endpoint for a stairs spec: the "Stairs" light (with gradient stops when
@@ -112,12 +98,8 @@ export function buildStairs(spec: EndpointSpec, d: MotionLightDevice): Endpoint 
 
 // -- apply (feed → attributes; local set() only) ----------------------------------------------
 
-async function applyMotionSwitch(ep: Endpoint, spec: EndpointSpec, d: MotionLightDevice, flat: boolean): Promise<void> {
-  await (ep as MotionSwitchEp).set({
-    ...(flat ? { bridgedDeviceBasicInformation: bridgedInfo(spec, d.online, false) } : {}),
-    onOff: { onOff: stairsAttrs(d.mode, d.lit).switchOn },
-  });
-}
+const applyMotionSwitch = (ep: Endpoint, spec: EndpointSpec, d: MotionLightDevice, flat: boolean): Promise<void> =>
+  applyOnOffChild(ep, spec, d.online, stairsAttrs(d.mode, d.lit).switchOn, flat);
 
 /** Show a stairs snapshot: mode and `lit` on the two OnOffs (spec 6.2 table),
  *  and the look shown on the light. Local `set()` only (spec 9.2). */
@@ -133,9 +115,8 @@ export async function applyStairs(ep: Endpoint, spec: EndpointSpec, d: MotionLig
 
 // -- wire (controller → router; remote actor only) ----------------------------------------------
 
-function wireMotionSwitch(ep: Endpoint, spec: EndpointSpec, router: IntentRouter, view: () => StairsView): void {
-  (ep as MotionSwitchEp).events.onOff.onOff$Changed.on(remote((v: boolean) => router.stairs(spec, { motionSwitch: v }, view())));
-}
+const wireMotionSwitch = (ep: Endpoint, spec: EndpointSpec, router: IntentRouter, view: () => StairsView): void =>
+  wireOnOffChild(ep, (motionSwitch) => router.stairs(spec, { motionSwitch }, view()));
 
 /** Wire a stairs endpoint (and its parts) to `router.stairs`: the light as any
  *  light (light On/Off = lock on/off; level, colour, effect = the lock look),

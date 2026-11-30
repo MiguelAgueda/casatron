@@ -9,6 +9,7 @@ import { applyStairs, buildStairs, wireStairs } from "../src/devices/stairs.ts";
 import { hexToHs } from "../src/convert.ts";
 import { EchoGuard, IntentRouter, type StairsView } from "../src/intents.ts";
 import { planEndpoints, type EndpointSpec } from "../src/layout.ts";
+import { noteIdentifyEffect } from "../src/servers.ts";
 import type { Feed, MotionLightDevice, RemoteDevice, SensorDevice } from "../src/types.ts";
 import { FakeTimers } from "./fake-timers.ts";
 import { actAsController, closeTestNode, makeTestNode, type TestNode } from "./helpers.ts";
@@ -223,16 +224,32 @@ test("test_sensor_remote_writes_route", async () => {
     { method: "sensor", spec: SENSOR_ID, change: { identify: true } },
   ]);
 
+  // A controller's ChangeToMode on the sensitivity ModeSelect (a real command handler).
+  rr.calls.length = 0;
+  await actAsController(ep, (a) => a.modeSelect.changeToMode({ newMode: 4 }));
+  assert.equal(ep.state.modeSelect.currentMode, 4);
+  assert.deepEqual(rr.calls, [{ method: "sensor", spec: SENSOR_ID, change: { sensitivityMode: 4 } }]);
+
+  // Identify.TriggerEffect: a local one routes nothing; a controller's (noted by
+  // CasatronIdentify, then the event) asks the sensor to identify.
+  rr.calls.length = 0;
+  await ep.act((a: any) => a.identify.triggerEffect({ effectIdentifier: 0, effectVariant: 0 }));
+  assert.deepEqual(rr.calls, []);
+  noteIdentifyEffect(SENSOR_ID, 1);
+  ep.events.identify.effectTriggered.emit({ effectIdentifier: 1, effectVariant: 0 });
+  assert.deepEqual(rr.calls, [{ method: "sensor", spec: SENSOR_ID, change: { identify: true } }]);
+
   // Through the real router: one settings call with every field.
   const real = realRouter();
   wireSensor(ep, spec!, real.router);
   ep.events.occupancySensing.holdTime$Changed.emit(60, 1, remoteCtx);
   ep.events.modeSelect.currentMode$Changed.emit(3, 1, remoteCtx);
   led.events.onOff.onOff$Changed.emit(false, true, remoteCtx);
+  ep.events.identify.identifyTime$Changed.emit(5, 0, remoteCtx);
   real.timers.advance(50);
   await settle();
   assert.deepEqual(real.bodies, [
-    { kind: "sensor", id: SENSOR, body: { occupancy_timeout: 60, motion_sensitivity: "very_high", led_indication: false } },
+    { kind: "sensor", id: SENSOR, body: { occupancy_timeout: 60, motion_sensitivity: "very_high", led_indication: false, identify: true } },
   ]);
 });
 
@@ -291,7 +308,13 @@ test("test_switch_events_sequence", async () => {
   const seen = recordSwitchEvents(buttons);
   const emitter = new SwitchEmitter(buttons);
 
-  for (const a of ["up_press", "up_hold", "up_hold", "up_hold_release"]) await emitter.onAction(a);
+  // CurrentPosition is 1 from the press to the release, then 0.
+  const positions: number[] = [];
+  for (const a of ["up_press", "up_hold", "up_hold", "up_hold_release"]) {
+    await emitter.onAction(a);
+    positions.push(buttons[1].state.switch.currentPosition);
+  }
+  assert.deepEqual(positions, [1, 1, 1, 0]);
   assert.deepEqual(seen, [
     [2, "initialPress", { newPosition: 1 }],
     [2, "longPress", { newPosition: 1 }],
@@ -309,10 +332,15 @@ test("test_press_release_emits_short_and_multi_complete", async () => {
   const seen = recordSwitchEvents(buttons);
   const emitter = new SwitchEmitter(buttons);
 
-  await emitter.onAction("on_press");
-  await emitter.onAction("on_press_release");
-  await emitter.onAction("off_press");
-  await emitter.onAction("off_press_release");
+  const positions: number[] = [];
+  for (const [a, b] of [["on_press", 0], ["on_press_release", 0], ["off_press", 3], ["off_press_release", 3]] as const) {
+    await emitter.onAction(a);
+    positions.push(buttons[b].state.switch.currentPosition);
+  }
+  assert.deepEqual(positions, [1, 0, 1, 0]);
+  // Longer than matter.js's SwitchServer multi-press delay (300 ms): no event
+  // of its own follows a position change (the button uses the plain behavior).
+  await new Promise((r) => setTimeout(r, 350));
   assert.deepEqual(seen, [
     [1, "initialPress", { newPosition: 1 }],
     [1, "shortRelease", { previousPosition: 1 }],
@@ -321,8 +349,6 @@ test("test_press_release_emits_short_and_multi_complete", async () => {
     [4, "shortRelease", { previousPosition: 1 }],
     [4, "multiPressComplete", { previousPosition: 1, totalNumberOfPressesCounted: 1 }],
   ]);
-  // Positions are not touched: matter.js would derive its own events from them.
-  assert.ok(buttons.every((b) => b.state.switch.currentPosition === 0));
 });
 
 test("test_recall_action_ignored", async () => {

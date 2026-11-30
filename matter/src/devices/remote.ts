@@ -12,24 +12,26 @@ import {
   DescriptorServer,
   FixedLabelServer,
   PowerSourceServer,
-  SwitchServer,
+  SwitchBehavior,
 } from "@matter/main/behaviors";
 import { GenericSwitchDevice } from "@matter/main/devices";
 import { BridgedNodeEndpoint } from "@matter/main/endpoints";
-import { actionToSwitch, batteryChargeLevel, batteryToPercent } from "../convert.ts";
+import { actionToSwitch } from "../convert.ts";
 import type { IntentRouter } from "../intents.ts";
 import type { EndpointSpec } from "../layout.ts";
 import type { RemoteDevice } from "../types.ts";
-import { bridgedInfo } from "./common.ts";
+import { batteryAttrs, batteryInit, bridgedInfo } from "./common.ts";
 
 // -- endpoint types ------------------------------------------------------------------
 
 /** The remote itself: a bridged node with its battery; the buttons are its parts. */
 export const RemoteDeviceType = BridgedNodeEndpoint.with(BridgedDeviceBasicInformationServer, PowerSourceServer.with("Battery"));
-/** One button: momentary, with release, long press and multi-press. */
+/** One button: momentary, with release, long press and multi-press. The plain
+ *  Switch behavior, not SwitchServer: SwitchServer derives events of its own (on
+ *  its own timers) from CurrentPosition, and here the remote's actions decide them. */
 export const ButtonDevice = GenericSwitchDevice.with(
   DescriptorServer.with("TagList"),
-  SwitchServer.with("MomentarySwitch", "MomentarySwitchRelease", "MomentarySwitchLongPress", "MomentarySwitchMultiPress"),
+  SwitchBehavior.with("MomentarySwitch", "MomentarySwitchRelease", "MomentarySwitchLongPress", "MomentarySwitchMultiPress"),
   FixedLabelServer,
 );
 const FlatButtonDevice = ButtonDevice.with(BridgedDeviceBasicInformationServer);
@@ -40,10 +42,9 @@ type FlatButtonEp = Endpoint<typeof FlatButtonDevice>;
 
 // -- constants -----------------------------------------------------------------------
 
-const POWER_SOURCE_ACTIVE = 1;
-const BAT_REPLACEABILITY_UNSPECIFIED = 0;
-/** The position a button is pressed to (0 is released). */
+/** The position a button is pressed to. */
 const PRESSED = 1;
+const RELEASED = 0;
 
 /** Each button's Switches tag and name, by the layout's `field`. */
 const BUTTONS = {
@@ -52,9 +53,6 @@ const BUTTONS = {
   dimmer: { tag: SwitchesTag.Down, name: "Dimmer" },
   hue: { tag: SwitchesTag.Custom, name: "Hue" },
 } as const;
-
-const batteryAttrs = (d: RemoteDevice) =>
-  d.battery === null ? {} : { batPercentRemaining: batteryToPercent(d.battery), batChargeLevel: batteryChargeLevel(d.battery) };
 
 // -- build ---------------------------------------------------------------------------------
 
@@ -65,7 +63,7 @@ function buildButton(spec: EndpointSpec, d: RemoteDevice, flat: boolean): Endpoi
     id: spec.id,
     descriptor: { tagList: [{ ...button.tag, label: button.name }] },
     ...(flat ? { bridgedDeviceBasicInformation: bridgedInfo(spec, d.online, false) } : {}),
-    switch: { numberOfPositions: 2, currentPosition: 0, multiPressMax: 2 },
+    switch: { numberOfPositions: 2, currentPosition: RELEASED, multiPressMax: 2 },
     fixedLabel: { labelList: [{ label: "Button", value: button.name }] },
   });
 }
@@ -77,16 +75,7 @@ export function buildRemote(spec: EndpointSpec, d: RemoteDevice): Endpoint {
   return new Endpoint(RemoteDeviceType, {
     id: spec.id,
     bridgedDeviceBasicInformation: bridgedInfo(spec, d.online, true),
-    powerSource: {
-      status: POWER_SOURCE_ACTIVE,
-      order: 0,
-      description: "Battery",
-      batReplaceability: BAT_REPLACEABILITY_UNSPECIFIED,
-      batChargeLevel: 0,
-      batReplacementNeeded: false,
-      batPercentRemaining: null,
-      ...batteryAttrs(d),
-    },
+    powerSource: batteryInit(d.battery),
     parts: spec.children.filter((c) => c.kind === "button").map((c) => buildButton(c, d, false)),
   });
 }
@@ -99,7 +88,7 @@ export async function applyRemote(ep: Endpoint, spec: EndpointSpec, d: RemoteDev
     await (ep as FlatButtonEp).set({ bridgedDeviceBasicInformation: bridgedInfo(spec, d.online, false) });
     return;
   }
-  await (ep as RemoteEp).set({ bridgedDeviceBasicInformation: bridgedInfo(spec, d.online, true), powerSource: batteryAttrs(d) });
+  await (ep as RemoteEp).set({ bridgedDeviceBasicInformation: bridgedInfo(spec, d.online, true), powerSource: batteryAttrs(d.battery) });
 }
 
 // -- wire ---------------------------------------------------------------------------------------
@@ -112,9 +101,7 @@ export function wireRemote(_ep: Endpoint, _spec: EndpointSpec, _router: IntentRo
 
 /** Turns the remote's raw Zigbee2MQTT actions into Matter Switch events on its
  *  buttons (spec 6.4). `buttons` are in physical order: power, brighter, dimmer, Hue.
- *
- *  CurrentPosition is left at 0: matter.js derives events of its own (on its own
- *  timers) from a position change, so only the events are emitted. */
+ *  CurrentPosition follows: 1 from a press (or hold) to its release, else 0. */
 export class SwitchEmitter {
   #buttons: Endpoint[];
   #log: (msg: string) => void;
@@ -135,26 +122,31 @@ export class SwitchEmitter {
     }
     const { button, kind } = sw;
     await ep.act((agent) => {
-      const events = agent.switch.events;
+      const sw = agent.switch;
+      const events = sw.events;
       const ctx = agent.context;
       switch (kind) {
         case "press":
           this.#holding.delete(button);
+          sw.state.currentPosition = PRESSED;
           events.initialPress.emit({ newPosition: PRESSED }, ctx);
           break;
         case "hold":
           // Zigbee2MQTT repeats `hold` while the button is held; LongPress is once.
           if (this.#holding.has(button)) break;
           this.#holding.add(button);
+          sw.state.currentPosition = PRESSED;
           events.longPress.emit({ newPosition: PRESSED }, ctx);
           break;
         case "press_release":
           this.#holding.delete(button);
+          sw.state.currentPosition = RELEASED;
           events.shortRelease.emit({ previousPosition: PRESSED }, ctx);
           events.multiPressComplete.emit({ previousPosition: PRESSED, totalNumberOfPressesCounted: 1 }, ctx);
           break;
         case "hold_release":
           this.#holding.delete(button);
+          sw.state.currentPosition = RELEASED;
           events.longRelease.emit({ previousPosition: PRESSED }, ctx);
           break;
       }

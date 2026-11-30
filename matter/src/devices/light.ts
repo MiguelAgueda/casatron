@@ -26,7 +26,7 @@ import {
   takeTransition,
   takeWithOnOff,
 } from "../servers.ts";
-import { bridgedInfo, numberTag, remote, type ActionContext } from "./common.ts";
+import { bridgedInfo, modeLabel, numberTag, remote, type ActionContext } from "./common.ts";
 import type { GradientStyle, LightDevice, LightGroupDevice, MotionLightDevice, PowerOnBehavior } from "../types.ts";
 
 // -- endpoint types ------------------------------------------------------------------
@@ -76,11 +76,6 @@ const PART_TAG: Record<string, number> = {
   gradient_style: 12,
   gradient_scale: 13,
   gradient_offset: 14,
-};
-
-const modeLabel = (s: string): string => {
-  const t = s.replace(/_/g, " ");
-  return t.charAt(0).toUpperCase() + t.slice(1);
 };
 
 const fmtStep = (v: number): string => String(v);

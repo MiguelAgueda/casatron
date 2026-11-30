@@ -16,13 +16,22 @@ import {
   PowerSourceServer,
   TemperatureMeasurementServer,
 } from "@matter/main/behaviors";
-import { LightSensorDevice, OccupancySensorDevice, OnOffPlugInUnitDevice, TemperatureSensorDevice } from "@matter/main/devices";
-import { batteryChargeLevel, batteryToPercent, luxToMeasured, MOTION_SENSITIVITIES, tempToMeasured } from "../convert.ts";
+import { LightSensorDevice, OccupancySensorDevice, TemperatureSensorDevice } from "@matter/main/devices";
+import { luxToMeasured, MOTION_SENSITIVITIES, tempToMeasured } from "../convert.ts";
 import type { IntentRouter } from "../intents.ts";
 import type { EndpointSpec } from "../layout.ts";
-import { CasatronIdentify } from "../servers.ts";
+import { CasatronIdentify, takeIdentifyEffect } from "../servers.ts";
 import type { SensorDevice } from "../types.ts";
-import { bridgedInfo, numberTag, remote } from "./common.ts";
+import {
+  applyOnOffChild,
+  batteryAttrs,
+  batteryInit,
+  bridgedInfo,
+  buildOnOffChild,
+  modeLabel,
+  remote,
+  wireOnOffChild,
+} from "./common.ts";
 
 // -- endpoint types ------------------------------------------------------------------
 
@@ -37,28 +46,17 @@ export const MotionSensorDevice = OccupancySensorDevice.with(
   ModeSelectServer,
   CasatronIdentify,
 );
-/** The indicator LED, inside its sensor. */
-const LedDevice = OnOffPlugInUnitDevice.with(DescriptorServer.with("TagList"));
-const FlatLedDevice = LedDevice.with(BridgedDeviceBasicInformationServer);
 
 type SensorEp = Endpoint<typeof MotionSensorDevice>;
-type LedEp = Endpoint<typeof FlatLedDevice>;
 
 // -- constants -----------------------------------------------------------------------
 
 const OCCUPANCY_SENSOR_TYPE_PIR = 0;
 const IDENTIFY_VISIBLE_INDICATOR = 2;
-const POWER_SOURCE_ACTIVE = 1;
-const BAT_REPLACEABILITY_UNSPECIFIED = 0;
 /** HoldTime 0 must not be used (strict refuses it): a timeout of 0 shows as 1 (plan decision 2). */
 const HOLD_TIME_MIN = 1;
 const HOLD_TIME_MAX = 65535;
 const LED_TAG = 1;
-
-const modeLabel = (s: string): string => {
-  const t = s.replace(/_/g, " ");
-  return t.charAt(0).toUpperCase() + t.slice(1);
-};
 
 const holdTimeOf = (timeout: number): number => Math.min(HOLD_TIME_MAX, Math.max(HOLD_TIME_MIN, Math.round(timeout)));
 
@@ -76,23 +74,16 @@ function sensorAttrs(d: SensorDevice) {
     },
     illuminanceMeasurement: { measuredValue: d.lux === null ? null : luxToMeasured(d.lux) },
     temperatureMeasurement: { measuredValue: tempToMeasured(d.temp_c) },
-    powerSource: d.battery === null
-      ? {}
-      : { batPercentRemaining: batteryToPercent(d.battery), batChargeLevel: batteryChargeLevel(d.battery) },
+    powerSource: batteryAttrs(d.battery),
     modeSelect: sensitivity < 0 ? {} : { currentMode: sensitivity },
   };
 }
 
 // -- build ---------------------------------------------------------------------------------
 
-function buildLed(spec: EndpointSpec, d: SensorDevice, flat: boolean): Endpoint {
-  return new Endpoint(flat ? FlatLedDevice : LedDevice, {
-    id: spec.id,
-    descriptor: { tagList: numberTag(LED_TAG, spec.label) },
-    ...(flat ? { bridgedDeviceBasicInformation: bridgedInfo(spec, d.online, false) } : {}),
-    onOff: { onOff: d.led_indication === true },
-  });
-}
+/** The indicator LED: an On/Off child inside its sensor, or its own bridged node (flat). */
+const buildLed = (spec: EndpointSpec, d: SensorDevice, flat: boolean): Endpoint =>
+  buildOnOffChild(spec, { tag: LED_TAG, label: spec.label, online: d.online, on: d.led_indication === true, flat });
 
 /** The endpoint for a sensor spec: the sensor with its LED (composed), or the
  *  LED on its own (flat layout). */
@@ -118,16 +109,7 @@ export function buildSensor(spec: EndpointSpec, d: SensorDevice): Endpoint {
     },
     illuminanceMeasurement: { minMeasuredValue: 1, maxMeasuredValue: 0xfffe, ...a.illuminanceMeasurement },
     temperatureMeasurement: { minMeasuredValue: -4000, maxMeasuredValue: 8500, ...a.temperatureMeasurement },
-    powerSource: {
-      status: POWER_SOURCE_ACTIVE,
-      order: 0,
-      description: "Battery",
-      batReplaceability: BAT_REPLACEABILITY_UNSPECIFIED,
-      batChargeLevel: 0,
-      batReplacementNeeded: false,
-      batPercentRemaining: null,
-      ...a.powerSource,
-    },
+    powerSource: batteryInit(d.battery),
     modeSelect: {
       description: "Motion sensitivity",
       standardNamespace: null,
@@ -142,12 +124,8 @@ export function buildSensor(spec: EndpointSpec, d: SensorDevice): Endpoint {
 
 // -- apply (feed → attributes; local set() only) ----------------------------------------------
 
-async function applyLed(ep: Endpoint, spec: EndpointSpec, d: SensorDevice, flat: boolean): Promise<void> {
-  await (ep as LedEp).set({
-    ...(flat ? { bridgedDeviceBasicInformation: bridgedInfo(spec, d.online, false) } : {}),
-    onOff: d.led_indication === null ? {} : { onOff: d.led_indication },
-  });
-}
+const applyLed = (ep: Endpoint, spec: EndpointSpec, d: SensorDevice, flat: boolean): Promise<void> =>
+  applyOnOffChild(ep, spec, d.online, d.led_indication, flat);
 
 /** Show a sensor snapshot on its endpoint and LED. Local `set()` only: it
  *  never reaches the router (spec 9.2). */
@@ -162,22 +140,28 @@ export async function applySensor(ep: Endpoint, spec: EndpointSpec, d: SensorDev
 
 // -- wire (controller → router; remote actor only) ----------------------------------------------
 
-function wireLed(ep: Endpoint, spec: EndpointSpec, router: IntentRouter): void {
-  (ep as LedEp).events.onOff.onOff$Changed.on(remote((v: boolean) => router.sensor(spec, { led: v })));
-}
+const wireLed = (ep: Endpoint, spec: EndpointSpec, router: IntentRouter): void =>
+  wireOnOffChild(ep, (led) => router.sensor(spec, { led }));
 
 /** Wire a sensor endpoint (and its LED) to `router.sensor`: hold time,
  *  sensitivity, LED and identify. Every listener is behind `hasRemoteActor`. */
 export function wireSensor(ep: Endpoint, spec: EndpointSpec, router: IntentRouter): void {
   if (spec.kind === "sensor_led") return wireLed(ep, spec, router);
   const ev = (ep as SensorEp).events;
-  ev.occupancySensing.holdTime$Changed?.on(remote((v: number | undefined) => {
+  // HoldTime is optional in the cluster; every sensor endpoint sets it at build.
+  ev.occupancySensing.holdTime$Changed!.on(remote((v: number | undefined) => {
     if (v !== undefined) router.sensor(spec, { holdTime: v });
   }));
   ev.modeSelect.currentMode$Changed.on(remote((v: number) => router.sensor(spec, { sensitivityMode: v })));
   ev.identify.identifyTime$Changed.on(remote((v: number) => {
     if (v > 0) router.sensor(spec, { identify: true });
   }));
+  // TriggerEffect changes no attribute: CasatronIdentify notes a controller's
+  // effect and the event carries it here. A sensor has one Identify: any effect
+  // asks it to identify (spec 6.3).
+  ev.identify.effectTriggered.on(() => {
+    if (takeIdentifyEffect(spec.id) !== undefined) router.sensor(spec, { identify: true });
+  });
   for (const c of spec.children) {
     const led = ep.parts.get(c.id);
     if (led !== undefined && c.kind === "sensor_led") wireLed(led, c, router);
