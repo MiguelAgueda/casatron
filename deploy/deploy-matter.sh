@@ -44,8 +44,9 @@ ssh "$HOST" "sudo mkdir -p '$MATTER_DIR' && sudo chown -R '$REMOTE_USER:$REMOTE_
 
 echo "==> Syncing matter/"
 rsync -av --delete \
-  --exclude 'node_modules' \
-  --exclude 'test' \
+  --exclude '/node_modules' \
+  --exclude '/test' \
+  --exclude '/.lock.sha256' \
   "$REPO_ROOT/matter/" "$HOST:$MATTER_DIR/"
 
 echo "==> Installing dependencies if the lock file changed"
@@ -71,6 +72,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable casatron-matter
 sudo systemctl restart casatron-matter
 EOF
+
+sleep 2  # let the service start before the smoke check
 
 echo "==> Service status (smoke check)"
 ssh "$HOST" "sudo systemctl status casatron-matter --no-pager | head -20"

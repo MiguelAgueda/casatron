@@ -64,14 +64,19 @@ deploy-matter:
 
 # Read-only: fetches the bridge's status JSON and prints the manual code.
 matter-pair:
-	ssh $(PI_HOST) curl -s http://127.0.0.1:8484/status.json | grep -o '"manualCode": *"[^"]*"'
+	@out=$$(ssh $(PI_HOST) curl -sf http://127.0.0.1:8484/status.json) || { echo "Bridge unreachable (ssh or status page failed)"; exit 1; }; \
+	code=$$(printf '%s' "$$out" | sed -n 's/.*"manualCode": *"\([^"]*\)".*/\1/p'); \
+	if [ -n "$$code" ]; then echo "$$code"; else echo "No pairing code: already commissioned (run make matter-reset to re-pair)"; fi
 
 # The storage holds fabric keys; backups/ is gitignored.
 matter-backup:
-	mkdir -p backups && ssh $(PI_HOST) sudo tar -C /var/lib -czf - casatron-matter > backups/casatron-matter-$$(date +%F-%H%M).tar.gz
+	@umask 077; mkdir -p backups; f=backups/casatron-matter-$$(date +%F-%H%M).tar.gz; \
+	if ssh $(PI_HOST) sudo tar -C /var/lib -czf - casatron-matter > "$$f.part"; then \
+	mv "$$f.part" "$$f" && echo "Wrote $$f"; \
+	else echo "Backup failed; partial $$f.part left behind, not a valid backup"; exit 1; fi
 
 matter-reset:
 	@read -r -p "Type RESET to erase the Matter pairing: " ans; \
 	if [ "$$ans" != "RESET" ]; then echo "Aborted."; exit 1; fi; \
-	ssh $(PI_HOST) 'sudo systemctl stop casatron-matter && sudo find /var/lib/casatron-matter -mindepth 1 -delete && sudo systemctl start casatron-matter'; \
+	ssh $(PI_HOST) 'sudo systemctl stop casatron-matter; sudo find /var/lib/casatron-matter -mindepth 1 -delete; rc=$$?; sudo systemctl start casatron-matter; exit $$rc' || { echo "Reset failed"; exit 1; }; \
 	echo "Now delete the Casatron bridge in SmartThings, then pair again."
