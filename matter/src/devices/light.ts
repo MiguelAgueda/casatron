@@ -23,6 +23,7 @@ import {
   CasatronIdentify,
   CasatronLevelControl,
   takeIdentifyEffect,
+  takeLoopStopped,
   takeTransition,
   takeWithOnOff,
 } from "../servers.ts";
@@ -421,9 +422,10 @@ const COLOUR_ATTRS = ["currentHue", "enhancedCurrentHue", "currentSaturation", "
 
 type ActionContext = Parameters<typeof hasRemoteActor>[0];
 
-/** A `$Changed` listener that runs only for a controller's change (a remote actor). */
-const remote = <V>(fn: (value: V) => void) => (value: V, _old: V, context?: ActionContext): void => {
-  if (hasRemoteActor(context)) fn(value);
+/** A `$Changed` listener that runs only for a controller's change (a remote actor).
+ *  `context` carries the command's transaction, which holds its notes. */
+const remote = <V>(fn: (value: V, context: ActionContext) => void) => (value: V, _old: V, context?: ActionContext): void => {
+  if (hasRemoteActor(context)) fn(value, context);
 };
 
 /** Withhold a look change made while the light is off, unless a *WithOnOff
@@ -431,7 +433,6 @@ const remote = <V>(fn: (value: V) => void) => (value: V, _old: V, context?: Acti
  *  (Matter ExecuteIfOff), so the feed's values are put back instead. */
 function offGate(ep: ChildLightEp | MainEp, sink: LightSink, id: string, send: () => void, viaWithOnOff = false): void {
   if (ep.state.onOff.onOff === false && !viaWithOnOff) {
-    takeTransition(id);
     sink.restoreOnly(id);
     return;
   }
@@ -450,29 +451,29 @@ function wireLightServers(
   opts: { onOffLevel: "lamp" | "restore"; colour: (c: LightColor) => LightChange; gated: boolean },
 ): void {
   const id = spec.id;
-  const send = (change: LightChange) => {
-    const t = takeTransition(id);
+  const send = (change: LightChange, context: ActionContext) => {
+    const t = takeTransition(id, context);
     sink.change(spec, t === undefined ? change : { ...change, transitionDs: t });
   };
   const ev = ep.events;
 
-  ev.onOff.onOff$Changed.on(remote((v: boolean) => {
+  ev.onOff.onOff$Changed.on(remote((v: boolean, context) => {
     if (opts.onOffLevel === "restore") return sink.restoreOnly(id);
-    send({ onOff: v });
+    send({ onOff: v }, context);
   }));
-  ev.levelControl.currentLevel$Changed.on(remote((v: number | null) => {
-    const withOnOff = takeWithOnOff(id);
+  ev.levelControl.currentLevel$Changed.on(remote((v: number | null, context) => {
     if (v === null) return;
     if (opts.onOffLevel === "restore") return sink.restoreOnly(id);
-    offGate(ep, sink, id, () => send({ level: v }), withOnOff);
+    offGate(ep, sink, id, () => send({ level: v }, context), takeWithOnOff(id, context));
   }));
-  const onColour = remote(() => {
+  const onColour = remote((_v: unknown, context) => {
     const c = ep.state.colorControl as ColourState;
-    // A running colour loop moves the hue itself; that is not a colour choice.
-    if (c.colorLoopActive === LOOP_ACTIVE) return;
+    // A running colour loop moves the hue itself, and stopping one puts the
+    // stored hue back: neither is a colour anyone chose.
+    if (c.colorLoopActive === LOOP_ACTIVE || takeLoopStopped(id, context)) return;
     const colour = colourOf(c);
     if (colour === null) return;
-    const go = () => send(opts.colour(colour));
+    const go = () => send(opts.colour(colour), context);
     if (opts.gated) offGate(ep, sink, id, go);
     else go();
   });

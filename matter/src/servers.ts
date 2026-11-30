@@ -1,40 +1,66 @@
 // Matter servers specialised for the bridge. They change no behaviour; they only
-// note, per endpoint, what a controller's command carried that no attribute
-// keeps: the TransitionTime of a level or colour command, whether a level
-// command was a *WithOnOff variant, and the effect id of Identify.TriggerEffect.
-// The endpoint wiring (devices/*.ts) reads each note once, from the remote-actor
-// path that the same command triggers (spec 9.1).
+// note what a controller's command carried that no attribute keeps: the
+// TransitionTime of a level or colour command, whether a level command was a
+// *WithOnOff variant, that a ColorLoopSet stopped the loop, and the effect id of
+// Identify.TriggerEffect.
+//
+// Command notes belong to the command's transaction, which matter.js hands to
+// every `$Changed` listener of that command as `context.transaction`. So a note
+// reaches only the attribute changes its own command made: a command that
+// changes nothing leaves nothing for a later change, and a command without a
+// note (Step, Move, Off, ...) carries none (spec 9.1).
 import { ColorControlServer, IdentifyServer, LevelControlServer } from "@matter/main/behaviors";
-import type { ColorControl, Identify, LevelControl } from "@matter/main/clusters";
+import { ColorControl, type Identify, type LevelControl } from "@matter/main/clusters";
 import { hasRemoteActor } from "@matter/main/protocol";
 
-const transitions = new Map<string, number>();
-const withOnOff = new Set<string>();
+interface CommandNote {
+  transition?: number;
+  withOnOff?: boolean;
+  loopStopped?: boolean;
+}
+
+/** Per transaction (weakly held), per endpoint id. */
+const notes = new WeakMap<object, Map<string, CommandNote>>();
 const identifyEffects = new Map<string, number>();
+/** Set while ColorControl follows the level (CoupleColorTempToLevel). */
+let coupling = false;
 
-/** Note a command's TransitionTime (tenths of a second) for `endpointId`. Each
- *  command replaces the last note, so a null one clears it. */
-export function noteTransition(endpointId: string, transitionTime: number | null | undefined): void {
-  if (typeof transitionTime === "number") transitions.set(endpointId, transitionTime);
-  else transitions.delete(endpointId);
+const transactionOf = (context: unknown): object | undefined => {
+  const tx = (context as { transaction?: unknown } | undefined)?.transaction;
+  return typeof tx === "object" && tx !== null ? tx : undefined;
+};
+
+function note(context: unknown, endpointId: string, values: CommandNote): void {
+  const tx = transactionOf(context);
+  if (tx === undefined) return;
+  let byEndpoint = notes.get(tx);
+  if (byEndpoint === undefined) notes.set(tx, (byEndpoint = new Map()));
+  byEndpoint.set(endpointId, { ...byEndpoint.get(endpointId), ...values });
 }
 
-/** The TransitionTime last noted for `endpointId`, read once. */
-export function takeTransition(endpointId: string): number | undefined {
-  const t = transitions.get(endpointId);
-  transitions.delete(endpointId);
-  return t;
+const noteOf = (endpointId: string, context: unknown): CommandNote => {
+  const tx = transactionOf(context);
+  return (tx === undefined ? undefined : notes.get(tx)?.get(endpointId)) ?? {};
+};
+
+/** Note a command's TransitionTime (tenths of a second) in its transaction. */
+export function noteTransition(context: unknown, endpointId: string, transitionTime: number | null | undefined): void {
+  note(context, endpointId, { transition: typeof transitionTime === "number" ? transitionTime : undefined });
 }
 
-/** Note whether the last level command on `endpointId` was a *WithOnOff variant. */
-export function noteWithOnOff(endpointId: string, viaWithOnOff: boolean): void {
-  if (viaWithOnOff) withOnOff.add(endpointId);
-  else withOnOff.delete(endpointId);
+/** The TransitionTime of the command whose change a listener got `context` with. */
+export function takeTransition(endpointId: string, context: unknown): number | undefined {
+  return noteOf(endpointId, context).transition;
 }
 
-/** Whether the last level command on `endpointId` was a *WithOnOff variant, read once. */
-export function takeWithOnOff(endpointId: string): boolean {
-  return withOnOff.delete(endpointId);
+/** Whether the command whose change a listener got `context` with was a level *WithOnOff variant. */
+export function takeWithOnOff(endpointId: string, context: unknown): boolean {
+  return noteOf(endpointId, context).withOnOff === true;
+}
+
+/** Whether the command whose change a listener got `context` with stopped a colour loop. */
+export function takeLoopStopped(endpointId: string, context: unknown): boolean {
+  return noteOf(endpointId, context).loopStopped === true;
 }
 
 /** Note the effect id of a controller's Identify.TriggerEffect on `endpointId`. */
@@ -42,7 +68,7 @@ export function noteIdentifyEffect(endpointId: string, effectIdentifier: number)
   identifyEffects.set(endpointId, effectIdentifier);
 }
 
-/** The TriggerEffect effect id last noted for `endpointId`, read once. */
+/** The TriggerEffect effect id noted for `endpointId`, read once. */
 export function takeIdentifyEffect(endpointId: string): number | undefined {
   const e = identifyEffects.get(endpointId);
   identifyEffects.delete(endpointId);
@@ -52,13 +78,13 @@ export function takeIdentifyEffect(endpointId: string): number | undefined {
 /** LevelControl (OnOff + Lighting) that notes each command's TransitionTime and *WithOnOff. */
 export class CasatronLevelControl extends LevelControlServer.with("OnOff", "Lighting") {
   override moveToLevelLogic(level: number, transitionTime: number | null, withOnOff: boolean, options?: LevelControl.Options) {
-    noteTransition(this.endpoint.id, transitionTime);
-    noteWithOnOff(this.endpoint.id, withOnOff);
+    noteTransition(this.context, this.endpoint.id, transitionTime);
+    note(this.context, this.endpoint.id, { withOnOff });
     return super.moveToLevelLogic(level, transitionTime, withOnOff, options);
   }
 
   override moveLogic(moveMode: LevelControl.MoveMode, rate: number | null, withOnOff: boolean, options?: LevelControl.Options) {
-    noteWithOnOff(this.endpoint.id, withOnOff);
+    note(this.context, this.endpoint.id, { withOnOff });
     return super.moveLogic(moveMode, rate, withOnOff, options);
   }
 
@@ -69,8 +95,8 @@ export class CasatronLevelControl extends LevelControlServer.with("OnOff", "Ligh
     withOnOff: boolean,
     options?: LevelControl.Options,
   ) {
-    noteTransition(this.endpoint.id, transitionTime);
-    noteWithOnOff(this.endpoint.id, withOnOff);
+    noteTransition(this.context, this.endpoint.id, transitionTime);
+    note(this.context, this.endpoint.id, { withOnOff });
     return super.stepLogic(stepMode, stepSize, transitionTime, withOnOff, options);
   }
 }
@@ -79,40 +105,65 @@ export class CasatronLevelControl extends LevelControlServer.with("OnOff", "Ligh
  *  that notes each MoveTo command's TransitionTime. */
 export class CasatronColorControl extends ColorControlServer.with("HueSaturation", "EnhancedHue", "Xy", "ColorTemperature", "ColorLoop") {
   override moveToHueAndSaturationLogic(targetHue: number, targetSaturation: number, transitionTime: number) {
-    noteTransition(this.endpoint.id, transitionTime);
+    noteTransition(this.context, this.endpoint.id, transitionTime);
     return super.moveToHueAndSaturationLogic(targetHue, targetSaturation, transitionTime);
   }
 
   override moveToEnhancedHueAndSaturationLogic(targetEnhancedHue: number, targetSaturation: number, transitionTime: number) {
-    noteTransition(this.endpoint.id, transitionTime);
+    noteTransition(this.context, this.endpoint.id, transitionTime);
     return super.moveToEnhancedHueAndSaturationLogic(targetEnhancedHue, targetSaturation, transitionTime);
   }
 
   override moveToColorLogic(targetX: number, targetY: number, transitionTime: number) {
-    noteTransition(this.endpoint.id, transitionTime);
+    noteTransition(this.context, this.endpoint.id, transitionTime);
     return super.moveToColorLogic(targetX, targetY, transitionTime);
   }
 
   override moveToColorTemperatureLogic(targetMireds: number, transitionTime: number) {
-    noteTransition(this.endpoint.id, transitionTime);
+    // The level command's own transition stands for a colour temperature that follows the level.
+    if (!coupling) noteTransition(this.context, this.endpoint.id, transitionTime);
     return super.moveToColorTemperatureLogic(targetMireds, transitionTime);
   }
 
   override moveToHueLogic(targetHue: number, direction: ColorControl.Direction, transitionTime: number, isEnhancedHue = false) {
-    noteTransition(this.endpoint.id, transitionTime);
+    noteTransition(this.context, this.endpoint.id, transitionTime);
     return super.moveToHueLogic(targetHue, direction, transitionTime, isEnhancedHue);
   }
 
   override moveToSaturationLogic(targetSaturation: number, transitionTime: number) {
-    noteTransition(this.endpoint.id, transitionTime);
+    noteTransition(this.context, this.endpoint.id, transitionTime);
     return super.moveToSaturationLogic(targetSaturation, transitionTime);
+  }
+
+  override syncColorTemperatureWithLevelLogic(level: number) {
+    coupling = true;
+    try {
+      return super.syncColorTemperatureWithLevelLogic(level);
+    } finally {
+      coupling = false;
+    }
+  }
+
+  /** On deactivate, matter.js puts the stored hue back in the same transaction;
+   *  that is the loop ending, not a colour anyone chose. */
+  override colorLoopSet(req: ColorControl.ColorLoopSetRequest) {
+    if (req.updateFlags.updateAction && req.action === ColorControl.ColorLoopAction.Deactivate) {
+      note(this.context, this.endpoint.id, { loopStopped: true });
+    }
+    return super.colorLoopSet(req);
   }
 }
 
 /** Identify that notes a controller's TriggerEffect, then emits `effectTriggered` as usual. */
 export class CasatronIdentify extends IdentifyServer {
   override triggerEffect(req: Identify.TriggerEffectRequest) {
-    if (hasRemoteActor(this.context)) noteIdentifyEffect(this.endpoint.id, req.effectIdentifier);
-    return super.triggerEffect(req);
+    if (!hasRemoteActor(this.context)) return super.triggerEffect(req);
+    // `effectTriggered` is emitted synchronously; the note never outlives it.
+    noteIdentifyEffect(this.endpoint.id, req.effectIdentifier);
+    try {
+      return super.triggerEffect(req);
+    } finally {
+      identifyEffects.delete(this.endpoint.id);
+    }
   }
 }

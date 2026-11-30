@@ -16,7 +16,7 @@ export interface TestNode {
 
 let macSeq = 0;
 
-/** A started node in its own environment. `dir` is the storage directory; a fresh
+/** A node (not started: endpoints add and validate without it) in its own environment. `dir` is the storage directory; a fresh
  *  `mkdtemp` one when omitted (removed again by `closeTestNode`). */
 export async function makeTestNode(dir?: string): Promise<TestNode> {
   Logger.level = LogLevel.ERROR;
@@ -40,4 +40,48 @@ export async function makeTestNode(dir?: string): Promise<TestNode> {
 export async function closeTestNode(t: TestNode): Promise<void> {
   await t.node.close();
   if (t.ownsDir) await rm(t.dir, { recursive: true, force: true });
+}
+
+/** The `$Changed` events `actAsController` replays, per cluster. */
+export const CONTROLLER_EVENTS: Record<string, string[]> = {
+  onOff: ["onOff", "startUpOnOff"],
+  levelControl: ["currentLevel", "startUpCurrentLevel"],
+  colorControl: [
+    "currentHue", "enhancedCurrentHue", "currentSaturation", "currentX", "currentY",
+    "colorTemperatureMireds", "colorLoopActive", "startUpColorTemperatureMireds",
+  ],
+  modeSelect: ["currentMode"],
+  identify: ["identifyTime"],
+};
+
+type Changed = { on(fn: (...a: unknown[]) => void): void; off(fn: (...a: unknown[]) => void): void; emit(...a: unknown[]): void };
+
+/** Run a command as a controller would: the real handler runs in a local `act`
+ *  (whose own events carry no remote actor), then every attribute change it made
+ *  is emitted again, in order, with the same action context plus a remote
+ *  `subject`, so it keeps the command's transaction and its notes. A real remote
+ *  invoke needs a commissioned controller (a go-live check). */
+export async function actAsController(
+  ep: Endpoint,
+  fn: (agent: any) => unknown,
+  events: Record<string, string[]> = CONTROLLER_EVENTS,
+): Promise<void> {
+  const seen: [Changed, unknown, unknown, object][] = [];
+  const off: (() => void)[] = [];
+  for (const [cluster, attrs] of Object.entries(events)) {
+    if (!(ep.behaviors.supported as Record<string, unknown>)[cluster]) continue;
+    for (const attr of attrs) {
+      const obs = (ep.events as unknown as Record<string, Record<string, Changed>>)[cluster]?.[`${attr}$Changed`];
+      if (obs === undefined) continue;
+      const h = (v: unknown, old: unknown, ctx: unknown) => void seen.push([obs, v, old, (ctx ?? {}) as object]);
+      obs.on(h);
+      off.push(() => obs.off(h));
+    }
+  }
+  try {
+    await ep.act(fn as never);
+  } finally {
+    for (const f of off) f();
+  }
+  for (const [obs, v, old, ctx] of seen) obs.emit(v, old, Object.create(ctx, { subject: { value: 1 } }));
 }
