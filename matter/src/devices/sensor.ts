@@ -85,6 +85,9 @@ function sensorAttrs(d: SensorDevice) {
 const buildLed = (spec: EndpointSpec, d: SensorDevice, flat: boolean): Endpoint =>
   buildOnOffChild(spec, { tag: LED_TAG, label: spec.label, online: d.online, on: d.led_indication === true, flat });
 
+/** The LED inside its sensor, for an LED added to a sensor already in place. */
+export const buildSensorPart = (spec: EndpointSpec, d: SensorDevice): Endpoint => buildLed(spec, d, false);
+
 /** The endpoint for a sensor spec: the sensor with its LED (composed), or the
  *  LED on its own (flat layout). */
 export function buildSensor(spec: EndpointSpec, d: SensorDevice): Endpoint {

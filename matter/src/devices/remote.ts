@@ -68,6 +68,10 @@ function buildButton(spec: EndpointSpec, d: RemoteDevice, flat: boolean): Endpoi
   });
 }
 
+/** One button inside its remote, for a button added to a remote already in place
+ *  (the layout switched back to composed). */
+export const buildRemotePart = (spec: EndpointSpec, d: RemoteDevice): Endpoint => buildButton(spec, d, false);
+
 /** The endpoint for a remote spec: the remote with its buttons (composed), or
  *  one button on its own (flat layout). */
 export function buildRemote(spec: EndpointSpec, d: RemoteDevice): Endpoint {

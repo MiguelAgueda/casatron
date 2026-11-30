@@ -16,17 +16,24 @@ export interface TestNode {
 
 let macSeq = 0;
 
-/** A node (not started: endpoints add and validate without it) in its own environment. `dir` is the storage directory; a fresh
- *  `mkdtemp` one when omitted (removed again by `closeTestNode`). */
-export async function makeTestNode(dir?: string): Promise<TestNode> {
+/** An environment (child of the default) with MockNetwork (no real sockets),
+ *  strict endpoint validation and storage in `storage`. */
+export function makeTestEnvironment(storage: string): Environment {
   Logger.level = LogLevel.ERROR;
-  const ownsDir = dir === undefined;
-  const storage = dir ?? (await mkdtemp(join(tmpdir(), "casatron-matter-test-")));
   const env = new Environment("test", Environment.default);
   const mac = `00:11:22:33:44:${(++macSeq % 256).toString(16).padStart(2, "0")}`;
   env.set(Network, new MockNetwork(new NetworkSimulator(), mac, ["10.10.10.1"]));
   env.vars.set("storage.path", storage);
   env.vars.set("endpoint.validation", "strict");
+  return env;
+}
+
+/** A node (not started: endpoints add and validate without it) in its own environment. `dir` is the storage directory; a fresh
+ *  `mkdtemp` one when omitted (removed again by `closeTestNode`). */
+export async function makeTestNode(dir?: string): Promise<TestNode> {
+  const ownsDir = dir === undefined;
+  const storage = dir ?? (await mkdtemp(join(tmpdir(), "casatron-matter-test-")));
+  const env = makeTestEnvironment(storage);
   const node = await ServerNode.create({
     id: "casatron-test",
     environment: env,

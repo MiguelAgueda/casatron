@@ -17,7 +17,7 @@ import type { IntentRouter, StairsView } from "../intents.ts";
 import type { EndpointSpec } from "../layout.ts";
 import type { Look, MotionLightDevice } from "../types.ts";
 import { applyOnOffChild, buildOnOffChild, wireOnOffChild } from "./common.ts";
-import { applyLight, buildLight, wireLightWith, type LightSink, type LightState } from "./light.ts";
+import { applyLight, buildLight, buildLightPart, stopCount, viewOf, wireLightWith, type LightSink, type LightState } from "./light.ts";
 
 /** TagList number of the motion switch (the light's own parts use 1..14). */
 const MOTION_TAG = 15;
@@ -94,6 +94,18 @@ export function buildStairs(spec: EndpointSpec, d: MotionLightDevice): Endpoint 
     for (const c of spec.children) if (c.kind === "stairs_motion") ep.parts.add(buildMotionSwitch(c, d, false));
   }
   return ep;
+}
+
+/** One part of the stairs light (the motion switch, a stop or a setting)
+ *  inside it, for a part added to a strip already in place. */
+export function buildStairsPart(spec: EndpointSpec, d: MotionLightDevice): Endpoint {
+  return spec.kind === "stairs_motion" ? buildMotionSwitch(spec, d, false) : buildLightPart(spec, d);
+}
+
+/** What the stairs light shows, for the router: the look shown, and the lock
+ *  look a controller's edit starts from. `level` is the light's CurrentLevel. */
+export function stairsView(d: MotionLightDevice, level: number | null): StairsView {
+  return { ...viewOf(lightState(d, true), { lightName: null, stops: stopCount(d), level }), lockLook: d.lock_look ?? {} };
 }
 
 // -- apply (feed → attributes; local set() only) ----------------------------------------------

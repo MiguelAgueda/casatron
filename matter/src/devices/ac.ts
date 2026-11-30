@@ -168,6 +168,12 @@ function buildPart(spec: EndpointSpec, d: AcDevice, now: number, flat: boolean):
   return buildOnOffChild(spec, { tag: partTag(spec), label, online: d.online, on: value === true, flat });
 }
 
+/** One part (a switch, clean, a timer or a preset) inside its AC, for a part
+ *  added to an AC already in place. */
+export function buildAcPart(spec: EndpointSpec, d: AcDevice, now: number): Endpoint {
+  return buildPart(spec, d, now, false);
+}
+
 /** The endpoint for an AC spec: the Room Air Conditioner with its parts
  *  (composed), or one part on its own (flat layout). `now` (ms) decides
  *  whether a timer has elapsed. */

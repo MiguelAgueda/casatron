@@ -285,6 +285,17 @@ function buildPart(spec: EndpointSpec, s: LightState, flat: boolean): Endpoint {
   });
 }
 
+/** The "Effect" ModeSelect's modes: None, then each effect in the feed's order. */
+export function effectModes(effects: string[]): { label: string; mode: number; semanticTags: [] }[] {
+  return [{ label: "None", mode: 0, semanticTags: [] }, ...effects.map((e, i) => ({ label: modeLabel(e), mode: i + 1, semanticTags: [] as [] }))];
+}
+
+/** One light part (a gradient stop, the effect colour or a Mode Select
+ *  setting) inside its lamp, for a part added to a lamp already in place. */
+export function buildLightPart(spec: EndpointSpec, d: LightLike): Endpoint {
+  return buildPart(spec, stateOf(d), false);
+}
+
 /** The endpoint for a light spec: a lamp, the group or the stairs light with its
  *  light parts (composed), or one part on its own (flat layout). Children of other
  *  kinds (the stairs motion switch) are left to their own module. */
@@ -310,7 +321,7 @@ export function buildLight(spec: EndpointSpec, d: LightLike): Endpoint {
     modeSelect: {
       description: "Effect",
       standardNamespace: null,
-      supportedModes: [{ label: "None", mode: 0, semanticTags: [] }, ...s.effects.map((e, i) => ({ label: modeLabel(e), mode: i + 1, semanticTags: [] }))],
+      supportedModes: effectModes(s.effects),
       currentMode: effectMode(s),
     },
     identify: { identifyType: IDENTIFY_LIGHT_OUTPUT },
@@ -350,6 +361,31 @@ export async function applyLight(ep: Endpoint, spec: EndpointSpec, s: LightState
     const child = ep.parts.get(c.id);
     if (child !== undefined && (LIGHT_PART_KINDS.has(c.kind) || MODE_PART_KINDS.has(c.kind))) await applyPart(child, c, s, false);
   }
+}
+
+// -- the view a controller's change is completed from ---------------------------------------------
+
+/** What a light endpoint shows, for the router: `level` is the endpoint's
+ *  CurrentLevel (null: from the feed), `stops` the number of gradient stops. */
+export function viewOf(s: LightState, opts: { lightName: string | null; stops: number; level: number | null }): LightView {
+  return {
+    lightName: opts.lightName,
+    effects: s.effects,
+    level: opts.level ?? pctToLevel(s.brightness_pct ?? 100),
+    stopColors: Array.from({ length: opts.stops }, (_, i) => stopHex(s, i + 1) ?? ""),
+    plainHex: s.hex,
+    plainKelvin: s.kelvin,
+  };
+}
+
+/** How many gradient stops a lamp or the strip has (none unless gradient-capable). */
+export const stopCount = (d: { gradient_capable: boolean; gradient_stops: number | null }): number =>
+  d.gradient_capable && d.gradient_stops !== null ? d.gradient_stops : 0;
+
+/** The view of a lamp (its name in the group: the id after "/") or the group (null). */
+export function lightView(d: LightDevice | LightGroupDevice, level: number | null): LightView {
+  const lightName = d.kind === "light_group" ? null : d.id.slice(d.id.indexOf("/") + 1);
+  return viewOf(d, { lightName, stops: stopCount(d), level });
 }
 
 // -- wire (controller → router; remote actor only) ----------------------------------------------
