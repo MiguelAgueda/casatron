@@ -6,7 +6,7 @@
 // Loop safety (spec 9): `applyLight` only ever calls `endpoint.set()` and has no
 // router. `wireLight` reaches the router only from listeners whose action context
 // has a remote actor, which a local `set()` never has.
-import { CommonNumberTag, Endpoint } from "@matter/main";
+import { Endpoint } from "@matter/main";
 import {
   BridgedDeviceBasicInformationServer,
   DescriptorServer,
@@ -14,7 +14,6 @@ import {
   OnOffServer,
 } from "@matter/main/behaviors";
 import { ExtendedColorLightDevice, ModeSelectDevice } from "@matter/main/devices";
-import { hasRemoteActor } from "@matter/main/protocol";
 import { hexToHs, hexToXy, kelvinToHex, kelvinToMireds, pctToLevel, stepModes, type ModeOption } from "../convert.ts";
 import type { IntentRouter, LightChange, LightColor, LightView } from "../intents.ts";
 import type { EndpointSpec } from "../layout.ts";
@@ -27,6 +26,7 @@ import {
   takeTransition,
   takeWithOnOff,
 } from "../servers.ts";
+import { bridgedInfo, numberTag, remote, type ActionContext } from "./common.ts";
 import type { GradientStyle, LightDevice, LightGroupDevice, MotionLightDevice, PowerOnBehavior } from "../types.ts";
 
 // -- endpoint types ------------------------------------------------------------------
@@ -234,31 +234,10 @@ function partHex(spec: EndpointSpec, s: LightState): string | null {
 
 // -- bridged node identity -------------------------------------------------------------------
 
-/** A stable 32-character-or-shorter id (BasicInformation strings are at most 32). */
-function idField(s: string): string {
-  if (s.length <= 32) return s;
-  let h = 0x811c9dc5;
-  for (const ch of s) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
-  return `${s.slice(0, 23)}-${h.toString(16).padStart(8, "0")}`;
-}
+const bridged = (spec: EndpointSpec, s: LightState, isMain: boolean) => bridgedInfo(spec, s.online, isMain);
 
-const nodeLabel = (spec: EndpointSpec): string => spec.label.slice(0, 32);
-
-function bridged(spec: EndpointSpec, s: LightState, isMain: boolean) {
-  return {
-    nodeLabel: nodeLabel(spec),
-    reachable: s.online !== false,
-    serialNumber: idField(spec.deviceId),
-    uniqueId: idField(isMain ? spec.deviceId : spec.id),
-  };
-}
-
-function tagList(spec: EndpointSpec) {
-  const n = spec.kind === "gradient_stop" ? spec.index ?? 1 : PART_TAG[spec.kind] ?? 0;
-  const tag = Object.values(CommonNumberTag).find((t) => t.tag === n);
-  if (tag === undefined) throw new Error(`no CommonNumberTag ${n}`);
-  return [{ ...tag, label: spec.label.slice(0, 64) }];
-}
+const tagList = (spec: EndpointSpec) =>
+  numberTag(spec.kind === "gradient_stop" ? spec.index ?? 1 : PART_TAG[spec.kind] ?? 0, spec.label);
 
 // -- build ---------------------------------------------------------------------------------
 
@@ -419,14 +398,6 @@ function colourOf(c: ColourState): LightColor | null {
 }
 
 const COLOUR_ATTRS = ["currentHue", "enhancedCurrentHue", "currentSaturation", "currentX", "currentY", "colorTemperatureMireds"] as const;
-
-type ActionContext = Parameters<typeof hasRemoteActor>[0];
-
-/** A `$Changed` listener that runs only for a controller's change (a remote actor).
- *  `context` carries the command's transaction, which holds its notes. */
-const remote = <V>(fn: (value: V, context: ActionContext) => void) => (value: V, _old: V, context?: ActionContext): void => {
-  if (hasRemoteActor(context)) fn(value, context);
-};
 
 /** Withhold a look change made while the light is off, unless a *WithOnOff
  *  command turned it on or off: Casatron cannot pre-stage a look on an off lamp

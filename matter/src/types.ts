@@ -8,13 +8,16 @@ export type PowerOnBehavior = "off" | "on" | "toggle" | "previous";
 export type GradientStyle = "linear" | "scattered" | "mirrored";
 export type IdentifyEffect = "blink" | "breathe" | "okay" | "channel_change" | "finish_effect" | "stop_effect";
 
-/** A light look: white, colour or effect (kinds that already exist in Casatron). */
+/** A motion light look (config.py `Look.to_json`): white `kelvin`, colour
+ *  `color`, effect `effect` or gradient `colors`, at `brightness_pct`. */
 export interface Look {
-  kind: "white" | "colour" | "color" | "effect";
+  kind: "white" | "colour" | "color" | "effect" | "gradient";
   brightness_pct?: number;
   kelvin?: number;
   hex?: string;
+  color?: string;
   effect?: string;
+  colors?: string[];
   [key: string]: unknown;
 }
 
@@ -79,7 +82,7 @@ export interface MotionLightDevice {
   strip: StripSettings;
 }
 
-export type MotionSensitivity = "low" | "medium" | "high";
+export type MotionSensitivity = "low" | "medium" | "high" | "very_high" | "max";
 
 export interface SensorDevice {
   id: string;

@@ -116,6 +116,9 @@ export const batteryToPercent = (pct: number): number => clamp(Math.round(pct * 
 /** PowerSource BatChargeLevel: 0 Ok, 1 Warning, 2 Critical. */
 export const batteryChargeLevel = (pct: number): 0 | 1 | 2 => (pct > 20 ? 0 : pct > 10 ? 1 : 2);
 
+/** Motion sensitivity, in ModeSelect mode order (mode n is the n-th). */
+export const MOTION_SENSITIVITIES = ["low", "medium", "high", "very_high", "max"] as const;
+
 // -- AC fan, swing, mode, setpoint ----------------------------------------------
 
 export type Fan = "auto" | "low" | "medium" | "high" | "turbo";

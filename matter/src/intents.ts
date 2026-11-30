@@ -24,6 +24,7 @@ import {
   kelvinToHex,
   levelToPct,
   miredsToKelvin,
+  MOTION_SENSITIVITIES,
   rockToSwing,
   systemModeToMode,
   xyToHex,
@@ -130,7 +131,6 @@ const IDENTIFY_EFFECTS: Record<number, IdentifyEffect> = {
   255: "stop_effect",
 };
 const GRADIENT_STYLES: GradientStyle[] = ["linear", "scattered", "mirrored"];
-const MOTION_SENSITIVITIES = ["low", "medium", "high", "very_high", "max"] as const;
 const AC_SWITCH_FIELDS = ["quiet", "sleep", "powerful", "econo", "breeze", "display", "ion"] as const;
 
 /** Matter Identify effect id to Casatron's `identify_effect`, or null. */
