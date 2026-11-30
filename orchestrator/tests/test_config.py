@@ -127,6 +127,15 @@ def test_example_config_loads_with_house():
     assert {p.ref for p in cfg.house.devices} == {"casita-1", "living-room", "stairs"}
 
 
+def test_example_config_loads():
+    from pathlib import Path
+    cfg = load_config(Path(__file__).parent.parent / "config.example.yaml")
+    assert cfg.matter.enabled is False
+    stairs = next(m for m in cfg.motion_lights if m.id == "stairs")
+    assert stairs.mired_range() == (50, 1000)
+    assert stairs.gradient is True
+
+
 def test_features_config(tmp_path):
     from casatron.config import DEFAULT_AC_FEATURES
 

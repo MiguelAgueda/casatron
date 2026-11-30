@@ -192,6 +192,32 @@ curl -s http://<pi-host>:8080/api/state | python3 -m json.tool
 whether the whole UI → orchestrator → MQTT → node path is healthy, without
 touching a scope.
 
+## Remote functions (spec 7.3)
+
+Each IR function the Matter bridge can expose is encoded in the firmware
+(`samsung_aqv_frame.h`) from IRremoteESP8266's bit map, but nothing is exposed
+until a capture of the OEM remote confirms it and the unit reacts. Fill a row
+in once all four columns are checked, then add the name to the unit's
+`features:` in `/etc/casatron/config.yaml`. A function the remote lacks, or
+the unit ignores, stays out of `features:`.
+
+| Function | Capture file | Frame bytes | Encoder matches | Unit response | Exposed |
+|---|---|---|---|---|---|
+| turbo | | | | | pending (go-live) |
+| quiet | | | | | pending (go-live) |
+| sleep | | | | | pending (go-live) |
+| powerful | | | | | pending (go-live) |
+| econo | | | | | pending (go-live) |
+| breeze | | | | | pending (go-live) |
+| display | | | | | pending (go-live) |
+| ion | | | | | pending (go-live) |
+| clean | | | | | pending (go-live) |
+| on timer alone | | | | | pending (go-live) |
+| swing vertical | | | | | pending (go-live) |
+| swing horizontal | | | | | pending (go-live) |
+| swing both | | | | | pending (go-live) |
+| data byte 5 bit 0 | | | | | pending (go-live) |
+
 ## Troubleshooting: no response from the AC
 
 Work outward from the pad, since everything upstream is cheap to verify.
