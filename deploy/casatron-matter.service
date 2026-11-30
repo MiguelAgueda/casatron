@@ -1,6 +1,8 @@
 [Unit]
 Description=Casatron Matter bridge (SmartThings)
-# time-sync.target: the Pi has no RTC; start only once the clock is right.
+# time-sync.target: the Pi has no RTC. systemd-time-wait-sync is disabled on
+# the Pi, so this target does not wait for NTP: by then the clock has only been
+# restored from its last save (systemd-timesyncd) and can be behind until NTP syncs.
 After=network-online.target casatron.service time-sync.target
 Wants=network-online.target casatron.service time-sync.target
 

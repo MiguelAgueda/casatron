@@ -1,7 +1,9 @@
 [Unit]
 Description=Casatron home-automation orchestrator
-# time-sync.target: the Pi has no RTC and feed version/seq are seeded from the
-# wall clock, so starting before time sync could make them go backwards.
+# time-sync.target: the Pi has no RTC. systemd-time-wait-sync is disabled on
+# the Pi, so this target does not wait for NTP: by then the clock has only been
+# restored from its last save (systemd-timesyncd) and can be behind until NTP
+# syncs. The feed's version/seq are seeded from that clock.
 After=network-online.target mosquitto.service time-sync.target
 Wants=network-online.target time-sync.target
 
