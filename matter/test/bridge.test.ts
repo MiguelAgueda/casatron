@@ -342,6 +342,79 @@ test("test_start_from_cache_keeps_the_flat_layout", async () => {
   }
 });
 
+test("test_restart_keeps_missing_device_unreachable", async () => {
+  const dir = tempDir();
+  let a: Harness | undefined;
+  let b: Harness | undefined;
+  try {
+    a = await setup({ dir });
+    await a.bridge.applyFeed(FEED);
+    const before = numbers(a);
+    a.timers.advance(1000);
+    await a.bridge.applyFeed(feedWith({ remove: [SENSOR] }));
+    await a.t.node.close();
+    a = undefined;
+
+    // A normal start (Casatron up) whose first feed still lacks the sensor.
+    b = await setup({ dir });
+    b.timers.advance(5000);
+    await b.bridge.applyFeed(feedWith({ remove: [SENSOR] }));
+    const sensor = find(b, SENSOR_ID);
+    assert.ok(sensor, "the missing sensor keeps its endpoint across the restart");
+    assert.equal(sensor.state.bridgedDeviceBasicInformation.reachable, false);
+    assert.equal(numbers(b)[SENSOR_ID], before[SENSOR_ID]);
+    assert.equal(numbers(b)[`${SENSOR_ID}-led`], before[`${SENSOR_ID}-led`]);
+    assert.equal(b.cache.load()[SENSOR]!.missingSince, 1000, "the 24 h clock keeps running from before the restart");
+
+    // Removed once 24 h from when it went missing are up, not 24 h from the restart.
+    b.timers.advance(DAY - 5000 - 1);
+    await b.bridge.applyFeed(feedWith({ remove: [SENSOR] }));
+    assert.ok(find(b, SENSOR_ID));
+    b.timers.advance(1001);
+    await b.bridge.applyFeed(feedWith({ remove: [SENSOR] }));
+    assert.equal(find(b, SENSOR_ID), undefined);
+    assert.equal(b.cache.load()[SENSOR], undefined);
+  } finally {
+    await cleanup(dir, a, b);
+  }
+});
+
+test("test_stale_stored_effect_mode_is_retried_and_keeps_the_number", async () => {
+  const dir = tempDir();
+  let a: Harness | undefined;
+  let b: Harness | undefined;
+  try {
+    // An earlier run showed effect 3 of 3; matter.js stored CurrentMode 3.
+    a = await setup({ dir });
+    const lamp = dev<LightDevice>(LAMP);
+    const three = { ...lamp, effects: ["candle", "prism", "sparkle"] };
+    await a.bridge.applyFeed(feedWith({ replace: [{ ...three, effect: "none" }] }));
+    await a.bridge.applyFeed(feedWith({ replace: [{ ...three, effect: "sparkle" }] }));
+    assert.equal(find(a, LAMP_ID).state.modeSelect.currentMode, 3);
+    const before = numbers(a);
+    await a.t.node.close();
+    a = undefined;
+
+    // Now the lamp has one effect: the first add fails on the stored mode, the rebuild takes.
+    b = await setup({ dir });
+    Logger.level = LogLevel.FATAL;
+    try {
+      await b.bridge.applyFeed(FEED);
+    } finally {
+      Logger.level = LogLevel.ERROR;
+    }
+    assert.ok(b.logs.some((l) => l === `adding ${LAMP_ID} failed; trying once more`), b.logs.join("\n"));
+    const ep = find(b, LAMP_ID);
+    assert.ok(ep);
+    assert.deepEqual(ep.state.modeSelect.supportedModes.map((m: { label: string }) => m.label), ["None", "Candle"]);
+    assert.equal(ep.state.modeSelect.currentMode, 0);
+    assert.equal(numbers(b)[LAMP_ID], before[LAMP_ID]);
+    assert.equal(numbers(b)[`${LAMP_ID}-gradient-1`], before[`${LAMP_ID}-gradient-1`]);
+  } finally {
+    await cleanup(dir, a, b);
+  }
+});
+
 // -- remote events ------------------------------------------------------------------------
 
 test("test_events_before_start_are_ignored", async () => {
@@ -489,11 +562,20 @@ test("test_ac_without_turbo_is_rebuilt_with_its_new_shape", async () => {
   try {
     await h.bridge.applyFeed(FEED);
     assert.equal(find(h, AC_ID).state.fanControl.speedMax, 4);
+    const before = numbers(h);
     await h.bridge.applyFeed(feedWith({ replace: [acWith({ features: ["quiet", "on_timer", "off_timer"] })] }));
     const ac = find(h, AC_ID);
     assert.equal(ac.state.fanControl.speedMax, 3);
     assert.equal(ac.state.fanControl.windSupport, undefined);
     assert.equal(ac.state.thermostat.systemMode, 4);
+    // Rebuilt under the same ids: the AC and its parts keep their endpoint numbers.
+    const after = numbers(h);
+    for (const id of [AC_ID, `${AC_ID}-quiet`, `${AC_ID}-off-timer`, `${AC_ID}-on-timer`]) assert.equal(after[id], before[id], id);
+    assert.equal(after[`${AC_ID}-off-in-120`], before[`${AC_ID}-off-in-120`]);
+    // And back (turbo and sleep again): still the same number.
+    await h.bridge.applyFeed(FEED);
+    assert.equal(find(h, AC_ID).state.fanControl.speedMax, 4);
+    assert.equal(numbers(h)[AC_ID], before[AC_ID]);
   } finally {
     await closeTestNode(h.t);
   }
@@ -671,7 +753,7 @@ test("test_bridge_node_identity", async () => {
   try {
     const { node, aggregator } = await createBridgeNode({
       port: 5540,
-      pairing: { passcode: 20202021, discriminator: 3840 },
+      pairing: { passcode: 24681357, discriminator: 3840 },
       environment: makeTestEnvironment(dir),
     });
     try {
@@ -686,7 +768,7 @@ test("test_bridge_node_identity", async () => {
       assert.equal(bi.serialNumber, "casatron-bridge");
       assert.equal(bi.uniqueId, "casatron");
       const c = (node.state as any).commissioning;
-      assert.equal(c.passcode, 20202021);
+      assert.equal(c.passcode, 24681357);
       assert.equal(c.discriminator, 3840);
       assert.match(c.pairingCodes.manualPairingCode, /^\d{11}$/);
       assert.equal((node.state as any).network.port, 5540);

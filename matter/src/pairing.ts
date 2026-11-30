@@ -11,9 +11,11 @@ export interface Pairing {
   discriminator: number;
 }
 
-/** Passcodes the Matter core spec (5.1.7.1) forbids: all one digit, 12345678, 87654321. */
+/** Passcodes the Matter core spec (5.1.7.1) forbids (all one digit, 12345678,
+ *  87654321), plus 20202021, the matter.js example default (global constraint). */
 const FORBIDDEN = new Set([
   0, 11111111, 22222222, 33333333, 44444444, 55555555, 66666666, 77777777, 88888888, 99999999, 12345678, 87654321,
+  20202021,
 ]);
 
 export const isValidPasscode = (p: number): boolean => Number.isInteger(p) && p >= 1 && p <= 99999998 && !FORBIDDEN.has(p);

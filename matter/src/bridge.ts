@@ -85,6 +85,7 @@ export class Bridge {
   #lastSeq = 0;
   #lastFeedAt: number | null = null;
   #saved = "";
+  #seeded = false;
   #queue: Promise<void> = Promise.resolve();
 
   constructor(deps: BridgeDeps) {
@@ -120,13 +121,9 @@ export class Bridge {
    *  all unreachable, until the feed returns (Review Focus 2). Makes no call. */
   startFromCache(): Promise<void> {
     return this.#serial(async () => {
-      const entries = this.#cache.load();
       this.#layout = this.#cache.loadLayout() ?? "composed";
       this.#casatronReachable = false;
-      for (const [id, e] of Object.entries(entries)) {
-        this.#devices.set(id, e.device);
-        if (e.missingSince !== null) this.#missing.set(id, e.missingSince);
-      }
+      this.#seed();
       await this.#reconcile();
       this.#saved = this.#fingerprint();
       this.#log(`started from the cache: ${this.#devices.size} devices, unreachable until Casatron answers`);
@@ -200,6 +197,8 @@ export class Bridge {
     // Ruling P8: every AC snapshot is seen before any held check, so an AC hold
     // ends on the first `awaiting: false` after its call answered.
     for (const d of feed.devices) if (d.kind === "ac") this.#router.acFeedSeen(d.id, d.awaiting);
+    // A device missing at this start keeps its endpoint and its 24 h clock (spec 11).
+    this.#seed();
 
     const listed = new Set<string>();
     for (const d of feed.devices) {
@@ -224,6 +223,17 @@ export class Bridge {
     this.#save();
   }
 
+  /** Once per start: the devices `known-devices.json` lists, with their missing clocks. */
+  #seed(): void {
+    if (this.#seeded) return;
+    this.#seeded = true;
+    for (const [id, e] of Object.entries(this.#cache.load())) {
+      if (this.#devices.has(id)) continue;
+      this.#devices.set(id, e.device);
+      if (e.missingSince !== null) this.#missing.set(id, e.missingSince);
+    }
+  }
+
   // -- the tree ---------------------------------------------------------------------------
 
   /** Make the endpoints match the plan of the known devices, then show each tree. */
@@ -231,7 +241,7 @@ export class Bridge {
     const plan = planEndpoints({ version: 0, layout: this.#layout, devices: [...this.#devices.values()], events: [] });
     const planned = new Set(plan.map((s) => s.id));
     for (const [id, t] of [...this.#trees]) {
-      if (!planned.has(id)) await this.#deleteTree(t, "no longer planned");
+      if (!planned.has(id)) await this.#removeTree(t, "no longer planned", "delete");
     }
     for (const spec of plan) {
       const d = this.#devices.get(spec.deviceId);
@@ -249,7 +259,9 @@ export class Bridge {
     const shape = shapeOf(spec, d);
     let t = this.#trees.get(spec.id);
     if (t !== undefined && t.shape !== shape) {
-      await this.#deleteTree(t, "its endpoint type changed (rebuilt)");
+      // close(), not delete(): delete() erases the stored endpoint numbers, and the
+      // rebuild under the same ids must keep them (the controller's devices stay).
+      if (!(await this.#removeTree(t, "its endpoint type changed (rebuilt)", "close"))) return;
       t = undefined;
     }
     if (t === undefined) {
@@ -284,10 +296,19 @@ export class Bridge {
     this.#trees.set(spec.id, { spec, ep, shape });
   }
 
-  async #deleteTree(t: Tree, why: string): Promise<void> {
-    this.#trees.delete(t.spec.id);
+  /** Take a tree away: `delete` erases its stored state (gone for good: 24 h
+   *  missing, or no longer planned); `close` keeps it, numbers included, for a
+   *  rebuild under the same ids. The tree is forgotten only once that worked. */
+  async #removeTree(t: Tree, why: string, how: "delete" | "close"): Promise<boolean> {
     this.#log(`removing ${t.spec.id}: ${why}`);
-    await this.#guard(t.spec.id, () => t.ep.delete());
+    try {
+      await (how === "delete" ? t.ep.delete() : t.ep.close());
+    } catch (err) {
+      this.#log(`removing ${t.spec.id} failed; kept for now`, err);
+      return false;
+    }
+    this.#trees.delete(t.spec.id);
+    return true;
   }
 
   /** Children added or removed by id (stops, AC features, the sensor LED), and

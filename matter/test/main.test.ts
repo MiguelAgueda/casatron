@@ -99,7 +99,7 @@ function service(dir: string, fetchFn: typeof fetch) {
     fetch: fetchFn,
     log: (msg) => void logs.push(msg),
     onFatal: (err) => void fatal.push(err),
-    createNode: () => createBridgeNode({ port: 5540, pairing: { passcode: 20202021, discriminator: 3840 }, environment: makeTestEnvironment(dir) }),
+    createNode: () => createBridgeNode({ port: 5540, pairing: { passcode: 24681357, discriminator: 3840 }, environment: makeTestEnvironment(dir) }),
   });
   return { svc, timers, logs, fatal };
 }
