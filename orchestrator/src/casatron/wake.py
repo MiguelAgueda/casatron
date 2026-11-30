@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from casatron.config import OFF_TIMER_MAX_MIN, OFF_TIMER_MIN_MIN, OFF_TIMER_STEP_MIN
+from casatron.config import OFF_TIMER_MAX_MIN, OFF_TIMER_MIN_MIN, round_timer_min
 
 DEFAULT_ON_TIME = "05:00"
 DEFAULT_OFF_TIME = "09:00"
@@ -27,6 +27,11 @@ class WakePlan:
 
     def started(self, now: datetime) -> bool:
         return now >= self.on_at
+
+    @property
+    def has_off_time(self) -> bool:
+        """False for an on timer by itself: it is recorded with off_at == on_at."""
+        return self.off_at > self.on_at
 
 
 def _next_after(t: dtime, after: datetime, tz: ZoneInfo) -> datetime:
@@ -45,8 +50,7 @@ def _steps(delta: timedelta) -> int:
     The AC floors whatever it is sent, so a value is always a whole step;
     rounding to the nearest keeps the effective time as close as possible to
     the one asked for (05:00 asked at 23:37 becomes 04:57, not 04:47)."""
-    step_s = OFF_TIMER_STEP_MIN * 60
-    return int((delta.total_seconds() + step_s / 2) // step_s) * OFF_TIMER_STEP_MIN
+    return round_timer_min(delta.total_seconds() / 60)
 
 
 def plan_minutes(on_t: dtime, off_t: dtime, now: datetime, tz: ZoneInfo) -> tuple[int, int]:

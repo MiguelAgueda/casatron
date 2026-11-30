@@ -83,3 +83,25 @@ def test_desired_state_roundtrip(store):
     store.set_desired("u1", {"fan": "high"})  # partial update merges
     assert store.get_desired("u1") == {"mode": "cool", "target_c": 23.0, "fan": "high", "swing": "off"}
     assert store.get_desired("u2") == {}
+
+
+def test_last_active_mode_roundtrip(store):
+    assert store.get_last_active_mode("u1") is None
+    store.set_last_active_mode("u1", "heat")
+    store.set_last_active_mode("u1", "dry")
+    assert store.get_last_active_mode("u1") == "dry"
+    assert store.get_last_active_mode("u2") is None
+
+
+def test_timer_minutes_roundtrip(store):
+    assert store.get_timer_minutes("u1", "off") is None
+    store.set_timer_minutes("u1", "off", 120)
+    store.set_timer_minutes("u1", "on", 60)
+    store.set_timer_minutes("u1", "off", 90)
+    assert (store.get_timer_minutes("u1", "off"), store.get_timer_minutes("u1", "on")) == (90, 60)
+    store.clear_timer_minutes("u1", "off")
+    assert store.get_timer_minutes("u1", "off") is None
+    assert store.get_timer_minutes("u1", "on") == 60
+    assert store.get_timer_minutes("u2", "on") is None
+    with pytest.raises(ValueError):
+        store.set_timer_minutes("u1", "later", 10)

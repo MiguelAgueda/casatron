@@ -80,6 +80,14 @@ def test_topics():
     assert z2m_get_topic("living_room") == "zigbee2mqtt/living_room/get"
 
 
+def test_group_state_keeps_the_raw_message(rig):
+    client, g, ctrl = rig
+    assert g.group_state == {}
+    msg = {"state": "ON", "brightness": 200, "effect": "candle", "linkquality": 9}
+    client.dispatch(GROUP_TOPIC, json.dumps(msg))
+    assert g.group_state == msg
+
+
 def test_group_state_routes_on_and_reported_values(rig):
     client, g, ctrl = rig
     client.dispatch(GROUP_TOPIC, json.dumps(

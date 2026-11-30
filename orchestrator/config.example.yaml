@@ -24,6 +24,13 @@ units:
     # doing so is rejected at startup, since a gate with no sensor could
     # never pass. Omitting the key entirely keeps the default below.
     temp_sensor_object_id: room_temperature
+    # Which IR functions the Matter bridge exposes for this unit. Names:
+    # turbo, quiet, sleep, powerful, econo, breeze, display, ion, clean,
+    # on_timer, off_timer. Default (when the key is absent):
+    # [turbo, quiet, sleep, on_timer, off_timer]. powerful, econo, breeze,
+    # display, ion and clean are encoded in the frames but stay off this list
+    # until a capture confirms the remote has them (docs/wiring.md).
+    # features: [turbo, quiet, sleep, on_timer, off_timer]
     # temp_source: node     # where the schedule's temp gate reads from: node (this
     #                       # casita's sensor), none, or a Zigbee sensor id from
     #                       # `sensors:` / motion_lights. The web page can change it.
@@ -37,6 +44,15 @@ units:
       temp_gate:           # fire only if room temp is beyond threshold
         enabled: true
         above_c: 24.5      # mode=cool: fire if temp > value; mode=heat: fire if temp < value
+# SmartThings Matter bridge (optional; see README "SmartThings (Matter bridge)").
+# Off by default: without `enabled: true` the /api/bridge/* routes return 404
+# and the bridge idles.
+matter:
+  enabled: false
+  # exclude: []                   # Casatron ids to keep out of SmartThings
+  # layout: composed              # or flat; switching later re-creates the devices once
+  # gradient_stops: 5             # per gradient lamp, 2..9
+  # ac_off_timer_presets_min: []  # optional extra one-tap off-timer switches
 # Zigbee ambient lights (optional; sunset only needs a city-level location).
 location: { lat: 40.71, lon: -74.01 }
 light_groups:
@@ -87,6 +103,8 @@ motion_lights:
     lock_kelvin: 2700
     dark_only: false       # only turn on for motion when the sensor that saw it reads
     dark_below_lux: 10     #   below this many lux
+    color_temp_range: [50, 1000]   # mireds the strip accepts (default [153, 500]; limits 50..1000)
+    gradient: true         # the strip is a Hue gradient lamp (gradient looks, stops in SmartThings)
     effects: [candle, fireplace, colorloop, sparkle, opal, glisten, underwater, cosmos, sunbeam, enchant]
 # The dollhouse home screen's floor plan (optional; without it the page shows
 # a plain list). Plan units are arbitrary.

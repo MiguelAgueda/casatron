@@ -12,9 +12,12 @@ import logging
 import logging.handlers
 import sys
 from pathlib import Path
+from types import FrameType
+from typing import Callable
 
 import uvicorn
 
+from casatron.bridge_feed import BridgeFeed
 from casatron.clock import SystemClock
 from casatron.config import load_config
 from casatron.heartbeat import Heartbeat
@@ -30,6 +33,7 @@ from casatron.mqtt import (
     bind_units,
     climate_set_topic,
     publish_light_command,
+    publish_sensor_settings,
     request_light_group_states,
     z2m_set_topic,
 )
@@ -39,6 +43,39 @@ from casatron.sensors import SensorRegistry
 from casatron.store import Store
 from casatron.verify import Verifier
 from casatron.web import create_app
+
+STARTUP_FAILURE = 3   # uvicorn.run's exit code when the server never started
+
+
+class FeedWakingServer(uvicorn.Server):
+    """uvicorn's Server, calling `on_exit` when a signal asks it to stop.
+
+    uvicorn's graceful shutdown waits for in-flight requests, and the Matter
+    bridge's long-poll (GET /api/bridge/devices) parks for up to WAIT_MAX_S.
+    `on_exit` (BridgeFeed.stop) wakes it, so a restart is not held up."""
+
+    def __init__(self, config: uvicorn.Config, on_exit: Callable[[], None]) -> None:
+        super().__init__(config)
+        self._on_exit = on_exit
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        try:
+            self._on_exit()
+        except Exception:
+            log.exception("waking the bridge feed at exit failed")
+        super().handle_exit(sig, frame)
+
+
+def serve(app, host: str, port: int, on_exit: Callable[[], None]) -> None:
+    """uvicorn.run(app, host=, port=, log_config=None) with FeedWakingServer."""
+    server = FeedWakingServer(uvicorn.Config(app, host=host, port=port, log_config=None), on_exit)
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        sys.exit(STARTUP_FAILURE)
+
 
 log = logging.getLogger("casatron")
 
@@ -93,7 +130,6 @@ def main() -> None:
         light_controller = LightController(
             light_registry, publish_light, clock, cfg.timezone, cfg.location
         )
-        bind_light_groups(client, light_registry, light_controller, clock)
 
     motion = None
     if cfg.motion_lights:
@@ -104,6 +140,18 @@ def main() -> None:
 
         motion = MotionController(cfg.motion_lights, publish_motion, clock, store=store,
                                   sensor_names={sid: sensors.get(sid).name for sid in sensors.ids})
+
+    # The Matter bridge's feed reads the controllers; MQTT dispatch, mutating
+    # requests and its own ticker poke it.
+    feed = None
+    if cfg.matter.enabled:
+        feed = BridgeFeed(cfg, registry, verifier, clock, light_registry=light_registry,
+                          lights=light_controller, sensors=sensors, motion=motion)
+        client.add_listener(feed.poke)
+
+    if light_controller is not None:
+        bind_light_groups(client, light_registry, light_controller, clock, feed=feed)
+    if motion is not None:
         bind_motion_lights(client, cfg.motion_lights, motion, clock)
 
     client.connect()
@@ -119,6 +167,9 @@ def main() -> None:
     if motion is not None:
         motion.start()
 
+    if feed is not None:
+        feed.start()
+
     heartbeat = Heartbeat(client.publish, clock)
     heartbeat.start()
 
@@ -126,11 +177,15 @@ def main() -> None:
         cfg, registry, verifier, scheduler, clock,
         light_registry=light_registry, lights=light_controller, sensors=sensors,
         motion=motion,
+        sensor_publish=lambda sid, ch: publish_sensor_settings(client, sid, ch),
+        feed=feed,
     )
-    uvicorn.run(app, host=cfg.web.bind, port=cfg.web.port, log_config=None)
+    serve(app, cfg.web.bind, cfg.web.port, feed.stop if feed is not None else lambda: None)
 
     log.info("shutting down")
     heartbeat.stop()
+    if feed is not None:
+        feed.stop()
     scheduler.stop()
     if light_controller is not None:
         light_controller.stop()

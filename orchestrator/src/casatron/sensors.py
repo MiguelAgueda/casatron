@@ -30,6 +30,35 @@ ZIGBEE_TEMP_MAX_AGE = timedelta(minutes=70)
 # default 1 °C reporting (e.g. after a re-pair).
 UNCHANGED_WARN_AFTER = timedelta(hours=6)
 
+# What the Hue motion sensors (SML003) expose through Z2M.
+MOTION_SENSITIVITIES = ("low", "medium", "high", "very_high", "max")
+OCCUPANCY_TIMEOUT_MAX = 65535
+
+
+def validate_sensor_settings(changes: dict) -> dict:
+    """Check a sensor settings body; return the validated copy. ValueError on
+    an empty body, an unknown key or a value the sensor does not accept."""
+    if not isinstance(changes, dict) or not changes:
+        raise ValueError("sensor settings must be a non-empty object")
+    out: dict = {}
+    for key, v in changes.items():
+        if key == "occupancy_timeout":
+            if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= OCCUPANCY_TIMEOUT_MAX:
+                raise ValueError(f"occupancy_timeout must be a whole number 0..{OCCUPANCY_TIMEOUT_MAX}")
+        elif key == "motion_sensitivity":
+            if v not in MOTION_SENSITIVITIES:
+                raise ValueError("motion_sensitivity must be one of " + ", ".join(MOTION_SENSITIVITIES))
+        elif key == "led_indication":
+            if not isinstance(v, bool):
+                raise ValueError("led_indication must be true or false")
+        elif key == "identify":
+            if v is not True:
+                raise ValueError("identify must be true")
+        else:
+            raise ValueError(f"unknown sensor setting {key!r}")
+        out[key] = v
+    return out
+
 
 @dataclass(frozen=True)
 class TempReading:
@@ -49,6 +78,11 @@ class SensorState:
     last_motion_at: datetime | None = None
     battery: int | None = None
     online: bool | None = None
+    # Settings as the sensor last reported them (retained replays count:
+    # they are settings, not events).
+    occupancy_timeout: int | None = None
+    motion_sensitivity: str | None = None
+    led_indication: bool | None = None
 
     def live_temperature(self) -> TempReading | None:
         """The temperature if it came from a live message and the sensor is
@@ -56,6 +90,12 @@ class SensorState:
         if self.temperature_live and self.online is not False:
             return self.temperature
         return None
+
+    def temperature_stale(self, now: datetime) -> bool:
+        """True unless the temperature is live and younger than
+        ZIGBEE_TEMP_MAX_AGE: what the page greys out and the feed nulls."""
+        t = self.live_temperature()
+        return t is None or now - t.at > ZIGBEE_TEMP_MAX_AGE
 
 
 def _num(v: object) -> float | None:
@@ -106,6 +146,15 @@ class SensorRegistry:
         battery = _num(data.get("battery"))
         if battery is not None:
             s.battery = int(battery)
+        timeout = data.get("occupancy_timeout")
+        if isinstance(timeout, int) and not isinstance(timeout, bool):
+            s.occupancy_timeout = timeout
+        sensitivity = data.get("motion_sensitivity")
+        if sensitivity in MOTION_SENSITIVITIES:
+            s.motion_sensitivity = sensitivity
+        led = data.get("led_indication")
+        if isinstance(led, bool):
+            s.led_indication = led
 
     def on_availability(self, sensor_id: str, online: bool) -> None:
         s = self._by_id[sensor_id]

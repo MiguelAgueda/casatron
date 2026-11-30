@@ -125,3 +125,60 @@ def test_example_config_loads_with_house():
     cfg = load_config(Path(__file__).parent.parent / "config.example.yaml")
     assert cfg.house is not None and len(cfg.house.floors) == 2
     assert {p.ref for p in cfg.house.devices} == {"casita-1", "living-room", "stairs"}
+
+
+def test_example_config_loads():
+    from pathlib import Path
+    cfg = load_config(Path(__file__).parent.parent / "config.example.yaml")
+    assert cfg.matter.enabled is False
+    stairs = next(m for m in cfg.motion_lights if m.id == "stairs")
+    assert stairs.mired_range() == (50, 1000)
+    assert stairs.gradient is True
+
+
+def test_features_config(tmp_path):
+    from casatron.config import DEFAULT_AC_FEATURES
+
+    assert load_config(write(tmp_path, BASE)).units[0].features == DEFAULT_AC_FEATURES
+    p = write(tmp_path, BASE.replace('    name: "Bedroom"\n',
+                                     '    name: "Bedroom"\n    features: [quiet]\n'))
+    assert load_config(p).units[0].features == ("quiet",)
+    p = write(tmp_path, BASE.replace('    name: "Bedroom"\n',
+                                     '    name: "Bedroom"\n    features: [beep]\n'))
+    with pytest.raises(ConfigError, match="features"):
+        load_config(p)
+
+
+def test_matter_config_defaults_to_disabled(tmp_path):
+    from casatron.config import MatterConfig
+
+    m = load_config(write(tmp_path, BASE)).matter
+    assert m == MatterConfig()
+    assert (m.enabled, m.exclude, m.layout, m.gradient_stops, m.ac_off_timer_presets_min) == (
+        False, (), "composed", 5, ())
+
+
+def test_matter_config_block(tmp_path):
+    m = load_config(write(tmp_path, BASE + (
+        "matter:\n  enabled: true\n  exclude: [stairs]\n  layout: flat\n"
+        "  gradient_stops: 9\n  ac_off_timer_presets_min: [120, 60]\n"))).matter
+    assert (m.enabled, m.exclude, m.layout, m.gradient_stops, m.ac_off_timer_presets_min) == (
+        True, ("stairs",), "flat", 9, (120, 60))
+
+
+@pytest.mark.parametrize("block", [
+    "matter: {enabled: 1}",
+    "matter: {layout: tiles}",
+    "matter: {gradient_stops: 1}",
+    "matter: {gradient_stops: 10}",
+    "matter: {ac_off_timer_presets_min: [15]}",
+    "matter: {ac_off_timer_presets_min: [0]}",
+    "matter: {ac_off_timer_presets_min: [1450]}",
+    "matter: {exclude: stairs}",
+    "matter: {exclude: [\"\"]}",
+    "matter: {enable: true}",
+    "matter: [enabled]",
+])
+def test_matter_config_rejects(tmp_path, block):
+    with pytest.raises(ConfigError, match="matter"):
+        load_config(write(tmp_path, BASE + block + "\n"))

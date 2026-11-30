@@ -401,3 +401,47 @@ def test_incoming_mode_off_ends_a_started_wake_plan(bound_client, registry, cloc
     assert unit.wake_plan(clock.now()) is not None
     bound_client.dispatch("casita-1/climate/ac/mode/state", "off")
     assert unit.wake_plan(clock.now()) is None
+
+
+# --- extras topic and last active mode ---------------------------------------
+
+
+EXTRAS_TOPIC = "casita-1/climate/ac/extras/state"
+
+
+def test_climate_extras_state_topic():
+    from casatron.mqtt import climate_extras_state_topic
+
+    assert climate_extras_state_topic("casita-1", "ac") == EXTRAS_TOPIC
+
+
+def test_extras_payload_updates_state_and_verifier(bound_client, registry, verifier):
+    unit = registry.get("casita-1")
+    payload = {"quiet": True, "sleep": False, "powerful": False, "econo": False,
+               "breeze": False, "display": False, "ion": False}
+
+    bound_client.dispatch(EXTRAS_TOPIC, json.dumps(payload))
+
+    assert unit.extras_seen is True
+    assert unit.state["quiet"] is True and unit.state["sleep"] is False
+    assert ("casita-1", "quiet", "true") in verifier.calls
+    assert ("casita-1", "sleep", "false") in verifier.calls
+
+
+def test_extras_payload_malformed_ignored(bound_client, registry, verifier):
+    unit = registry.get("casita-1")
+
+    bound_client.dispatch(EXTRAS_TOPIC, "nope")
+    bound_client.dispatch(EXTRAS_TOPIC, "[1]")
+
+    assert unit.extras_seen is False
+    assert verifier.calls == []
+
+
+def test_mode_state_records_last_active_mode(bound_client, registry):
+    unit = registry.get("casita-1")
+
+    bound_client.dispatch("casita-1/climate/ac/mode/state", "dry")
+    bound_client.dispatch("casita-1/climate/ac/mode/state", "off")
+
+    assert unit.last_active_mode() == "dry"

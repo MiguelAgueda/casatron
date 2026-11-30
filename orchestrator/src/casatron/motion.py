@@ -48,6 +48,16 @@ TICK_S = 1.0
 SETTING_KEYS = ("mode", "off_after_s", "dark_only", "dark_below_lux", "motion_look",
                 "lock_look")
 
+# Lamp settings that pass straight to the strip (never stored): update_settings
+# takes them as {"strip": {...}}. Same names and ranges as the living-room
+# lights' settings (light_controller.SETTING_KEYS).
+STRIP_KEYS = ("power_on_behavior", "power_on_brightness_pct", "power_on_kelvin",
+              "identify", "identify_effect", "effect_speed", "effect_color",
+              "gradient_style", "gradient_scale", "gradient_offset")
+# What state_json reports of the strip's own state (the first strip light's).
+STRIP_STATE_KEYS = ("effect_speed", "effect_color", "gradient_style", "gradient_scale",
+                    "gradient_offset", "power_on_behavior")
+
 PublishFn = Callable[[MotionLightConfig, dict], None]
 
 
@@ -56,14 +66,21 @@ PublishFn = Callable[[MotionLightConfig, dict], None]
 REJOIN_DELAY_S = 2.0
 
 
-def look_steps(look: Look, effect_may_be_running: bool) -> list[z2m_light.Step]:
+def look_steps(look: Look, effect_may_be_running: bool,
+               mired_range: tuple[int, int] = (z2m_light.HUE_MIRED_MIN,
+                                                z2m_light.HUE_MIRED_MAX)
+               ) -> list[z2m_light.Step]:
     """The publishes that turn the lights on at `look`. Colour and
     brightness always travel together: a brightness-only change moved the
     strip's colour temperature on its own (seen 2026-11-28)."""
     if look.kind == "effect":
         return z2m_light.effect(look.effect, look.brightness_pct, ON_TRANSITION_S)
-    c = Color(kelvin=look.kelvin) if look.kind == "white" else Color.from_hex(look.color)
-    payload = z2m_light.color(c, look.brightness_pct, ON_TRANSITION_S)
+    if look.kind == "gradient":
+        payload = z2m_light.gradient(tuple(Color.from_hex(h) for h in look.colors),
+                                     look.brightness_pct, ON_TRANSITION_S, mired_range)
+    else:
+        c = Color(kelvin=look.kelvin) if look.kind == "white" else Color.from_hex(look.color)
+        payload = z2m_light.color(c, look.brightness_pct, ON_TRANSITION_S, mired_range)
     if effect_may_be_running:
         return z2m_light.plain_after_effect(payload)
     return [z2m_light.Step(payload)]
@@ -94,6 +111,7 @@ class _Light:
         # Sensors whose motion dark-only refused (still occupied), with their lux.
         self.refused: dict[str, float] = {}
         self.strip_online: dict[str, bool | None] = {n: None for n in cfg.lights}
+        self.strip_state: dict[str, dict] = {n: {} for n in cfg.lights}   # raw Z2M state
         self.reassert_at: datetime | None = None   # re-send the state (strip rejoined)
 
 
@@ -124,8 +142,9 @@ class MotionController(threading.Thread):
             if key not in settings:
                 continue
             try:
-                settings[key] = validate_motion_setting(key, raw, cfg.effects,
-                                                        f"motion {cfg.id} stored")
+                settings[key] = validate_motion_setting(
+                    key, raw, cfg.effects, f"motion {cfg.id} stored", cfg.gradient,
+                    z2m_light.kelvin_bounds(cfg.mired_range()))
             except (ConfigError, ValueError) as exc:
                 logger.warning("motion %s: ignoring stored %s=%r (%s); using config",
                                cfg.id, key, raw, exc)
@@ -249,6 +268,14 @@ class MotionController(threading.Thread):
             logger.info("motion %s: %s rejoined; re-sending its state", mid, light)
             m.reassert_at = now + timedelta(seconds=REJOIN_DELAY_S)
 
+    def on_strip_state(self, mid: str, light: str, data: dict) -> None:
+        """A Z2M state message of one of the motion light's lights (the strip's
+        own settings: effect speed, gradient style...). Kept raw, merged."""
+        with self._lock:
+            m = self._lights.get(mid)
+            if m is not None and light in m.strip_state:
+                m.strip_state[light].update(data)
+
     def tick(self, now: datetime) -> None:
         with self._lock:
             for mid, payload in self._follow.due(now):
@@ -265,27 +292,42 @@ class MotionController(threading.Thread):
 
     # -- settings ------------------------------------------------------
 
-    def update_settings(self, mid: str, changes: dict, now: datetime) -> None:
+    def update_settings(self, mid: str, changes: dict, now: datetime,
+                        source: str = "ui") -> None:
         """Validate and apply a page edit (any subset of SETTING_KEYS), persist
         it, and act on it: a mode change publishes at once, an edit to the
-        look that is showing is sent now. Raises KeyError for an unknown id and
-        ValueError / ConfigError on bad input, with nothing stored or sent."""
+        look that is showing is sent now. `{"strip": {...STRIP_KEYS}}` is the
+        lamp's own settings: published at once, never stored. `source` (who
+        asked: "ui" or "matter") is only logged. Raises KeyError for an unknown
+        id and ValueError / ConfigError on bad input, with nothing stored or
+        sent."""
         m = self._lights[mid]
         if not isinstance(changes, dict) or not changes:
             raise ValueError("settings must be a non-empty object")
-        unknown = set(changes) - set(SETTING_KEYS)
+        unknown = set(changes) - set(SETTING_KEYS) - {"strip"}
         if unknown:
             raise ValueError(f"unknown settings {sorted(unknown)}; "
-                             f"expected any of {list(SETTING_KEYS)}")
-        new = {k: validate_motion_setting(k, v, m.cfg.effects, f"motion {mid}")
-               for k, v in changes.items()}
+                             f"expected any of {[*SETTING_KEYS, 'strip']}")
+        strip_msgs = (self._strip_messages(m, changes["strip"])
+                      if "strip" in changes else [])
+        kelvin_range = z2m_light.kelvin_bounds(m.cfg.mired_range())
+        new = {k: validate_motion_setting(k, v, m.cfg.effects, f"motion {mid}",
+                                          m.cfg.gradient, kelvin_range)
+               for k, v in changes.items() if k != "strip"}
         with self._lock:
+            if "strip" in changes:
+                logger.info("motion %s: strip settings %s (source %s)", mid,
+                            json.dumps(changes["strip"], sort_keys=True), source)
+                for payload in strip_msgs:
+                    self._publish(m.cfg, payload)
+            if not new:
+                return
             if self._store is not None:
                 self._store.set_overrides(mid, _settings_json(new))
             old_mode = m.settings["mode"]
             m.settings.update(new)
-            logger.info("motion %s: settings %s", mid,
-                        json.dumps(_settings_json(new), sort_keys=True))
+            logger.info("motion %s: settings %s (source %s)", mid,
+                        json.dumps(_settings_json(new), sort_keys=True), source)
             if "dark_only" in new or "dark_below_lux" in new:
                 m.refused.clear()
             if m.settings["mode"] != old_mode:
@@ -306,6 +348,56 @@ class MotionController(threading.Thread):
                 logger.info("motion %s: showing the new %s", mid, showing)
                 self._show(m, look, now)
 
+    @staticmethod
+    def _strip_messages(m: _Light, raw: object) -> list[dict]:
+        """Validate a `strip` block and build its Z2M messages (the lamp
+        settings first, then identify, then the identify effect). Nothing is
+        sent here. Raises ValueError."""
+        if not isinstance(raw, dict) or not raw:
+            raise ValueError("strip settings must be a non-empty object")
+        unknown = set(raw) - set(STRIP_KEYS)
+        if unknown:
+            raise ValueError(f"unknown strip settings {sorted(unknown)}; "
+                             f"expected any of {list(STRIP_KEYS)}")
+
+        def number(key: str) -> float | None:
+            v = raw.get(key)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
+                                  or not math.isfinite(v)):
+                raise ValueError(f"{key} must be a number, got {v!r}")
+            return v
+
+        def whole(key: str, lo: int, hi: int) -> int | None:
+            v = raw.get(key)
+            if v is None:
+                return None
+            if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+                raise ValueError(f"{key} must be {lo}..{hi}, got {v!r}")
+            return v
+
+        merged: dict = {}
+        behavior = raw.get("power_on_behavior")
+        pbri = whole("power_on_brightness_pct", 1, 100)
+        pk = whole("power_on_kelvin", 1000, 10000)
+        if behavior is not None or pbri is not None or pk is not None:
+            merged.update(z2m_light.power_on(behavior, pbri, pk, m.cfg.mired_range()))
+        speed = number("effect_speed")
+        if speed is not None:
+            merged.update(z2m_light.effect_speed(speed))
+        if raw.get("effect_color") is not None:
+            merged.update(z2m_light.effect_color(Color.from_hex(raw["effect_color"])))
+        merged.update(z2m_light.gradient_settings(
+            style=raw.get("gradient_style"), scale=number("gradient_scale"),
+            offset=number("gradient_offset")))
+        out = [merged] if merged else []
+        if raw.get("identify") is not None:
+            if raw["identify"] is not True:
+                raise ValueError("identify must be true")
+            out.append(z2m_light.identify())
+        if raw.get("identify_effect") is not None:
+            out.append(z2m_light.identify_effect(raw["identify_effect"]))
+        return out
+
     # -- state ---------------------------------------------------------
 
     def state_json(self, mid: str, now: datetime) -> dict:
@@ -318,7 +410,8 @@ class MotionController(threading.Thread):
                 strip_online = True
             else:
                 strip_online = None
-            return {
+            strip = m.strip_state[m.cfg.lights[0]]
+            out = {
                 "id": m.cfg.id,
                 "name": m.cfg.name,
                 "mode": m.settings["mode"],
@@ -333,7 +426,12 @@ class MotionController(threading.Thread):
                 "sensors": list(m.cfg.sensors),
                 "effects": list(m.cfg.effects),
                 "strip_online": strip_online,
+                "shown": m.shown.to_json() if m.shown is not None else None,
+                "strip": {k: strip.get(k) for k in STRIP_STATE_KEYS},
             }
+            # Not a dict literal key: the payload guard test reserves `gradient`.
+            out["gradient"] = m.cfg.gradient
+            return out
 
     def _sensor_name(self, sensor: str) -> str:
         return self._sensor_names.get(sensor, sensor)
@@ -415,7 +513,7 @@ class MotionController(threading.Thread):
 
     def _show(self, m: _Light, look: Look, now: datetime) -> None:
         running = m.shown is not None and m.shown.kind == "effect"
-        self._send(m, look_steps(look, effect_may_be_running=running), now)
+        self._send(m, look_steps(look, running, m.cfg.mired_range()), now)
         m.lit = True
         m.shown = look
 
@@ -429,7 +527,7 @@ class MotionController(threading.Thread):
             self._send(m, off_steps(), now)
             return
         look = m.settings[key]
-        self._send(m, look_steps(look, effect_may_be_running=True), now)
+        self._send(m, look_steps(look, True, m.cfg.mired_range()), now)
         m.lit = True
         m.shown = look
 

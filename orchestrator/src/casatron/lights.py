@@ -56,6 +56,9 @@ class LightGroup:
         self.reported_color_temp: int | None = None
         self.device_online: dict[str, bool | None] = {n: None for n in cfg.lights}
         self.light_state: dict[str, dict] = {n: {} for n in cfg.lights}
+        # The group's raw Z2M state message (the bridge reads more than the
+        # three fields above).
+        self.group_state: dict = {}
         self.color_names: dict[str, str | None] = {n: None for n in cfg.lights}
         self.remote_online: bool | None = None
         self.remote_battery: int | None = None

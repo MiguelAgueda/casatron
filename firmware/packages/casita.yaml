@@ -108,6 +108,17 @@ mqtt:
                 else if (w == "dry") id(ac_unit).set_wake_mode(CLIMATE_MODE_DRY);
                 else if (w == "auto") id(ac_unit).set_wake_mode(CLIMATE_MODE_HEAT_COOL);
               }
+              // The remote's on/off functions. Casatron sends all seven on
+              // every publish, so a missing key reads as false. The node keeps
+              // them in memory (false after boot) for this and later frames,
+              // and echoes them on climate/ac/extras/state after the transmit.
+              // "fan": "turbo" needs nothing here: it is a custom fan mode.
+              auto flag = [&root](const char *k) -> bool { return root[k].is<bool>() && root[k].as<bool>(); };
+              id(ac_unit).set_extras(flag("quiet"), flag("sleep"), flag("powerful"), flag("econo"),
+                                     flag("breeze"), flag("display"), flag("ion"));
+              // One-shot: the clean bit is a toggle on the unit, so it rides
+              // on this frame only and is never echoed as state.
+              if (flag("clean_toggle")) id(ac_unit).trigger_clean_toggle();
               call.perform();
               return true;
             });

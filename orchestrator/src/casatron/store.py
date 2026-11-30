@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS suspensions (
 CREATE TABLE IF NOT EXISTS last_modes (
   unit_id TEXT PRIMARY KEY, mode TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS last_active_modes (
+  unit_id TEXT PRIMARY KEY, mode TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS desired_state (
   unit_id TEXT NOT NULL, field TEXT NOT NULL, value_json TEXT NOT NULL,
   PRIMARY KEY (unit_id, field)
@@ -36,7 +39,14 @@ CREATE TABLE IF NOT EXISTS off_timers (
 CREATE TABLE IF NOT EXISTS wake_plans (
   unit_id TEXT PRIMARY KEY, on_at_utc TEXT NOT NULL, off_at_utc TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS timer_minutes (
+  unit_id TEXT NOT NULL, kind TEXT NOT NULL, minutes INTEGER NOT NULL,
+  PRIMARY KEY (unit_id, kind)
+);
 """
+
+# The AC's two timers, as Store.*_timer_minutes names them.
+TIMER_KINDS = ("off", "on")
 
 
 class Store:
@@ -141,6 +151,21 @@ class Store:
                 (unit_id, mode),
             )
 
+    def get_last_active_mode(self, unit_id: str) -> str | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT mode FROM last_active_modes WHERE unit_id = ?", (unit_id,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def set_last_active_mode(self, unit_id: str, mode: str) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO last_active_modes (unit_id, mode) VALUES (?, ?) "
+                "ON CONFLICT (unit_id) DO UPDATE SET mode = excluded.mode",
+                (unit_id, mode),
+            )
+
     def get_off_timer(self, unit_id: str) -> datetime | None:
         with self._lock:
             row = self._db.execute(
@@ -184,6 +209,31 @@ class Store:
     def clear_wake_plan(self, unit_id: str) -> None:
         with self._lock, self._db:
             self._db.execute("DELETE FROM wake_plans WHERE unit_id = ?", (unit_id,))
+
+    def get_timer_minutes(self, unit_id: str, kind: str) -> int | None:
+        """The duration a timer was last armed with ("off" or "on")."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT minutes FROM timer_minutes WHERE unit_id = ? AND kind = ?",
+                (unit_id, kind),
+            ).fetchone()
+        return row[0] if row else None
+
+    def set_timer_minutes(self, unit_id: str, kind: str, minutes: int) -> None:
+        if kind not in TIMER_KINDS:
+            raise ValueError(f"timer kind must be one of {TIMER_KINDS}, got {kind!r}")
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO timer_minutes (unit_id, kind, minutes) VALUES (?, ?, ?) "
+                "ON CONFLICT (unit_id, kind) DO UPDATE SET minutes = excluded.minutes",
+                (unit_id, kind, int(minutes)),
+            )
+
+    def clear_timer_minutes(self, unit_id: str, kind: str) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "DELETE FROM timer_minutes WHERE unit_id = ? AND kind = ?", (unit_id, kind)
+            )
 
     def close(self) -> None:
         self._db.close()

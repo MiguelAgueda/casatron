@@ -84,6 +84,17 @@ POWER_DEBOUNCE_S = 0.5
 # Semantic remote actions on_remote accepts; mqtt.REMOTE_ACTIONS maps Z2M names onto these.
 SEMANTIC_ACTIONS = {"power", "up", "down", "resume"}
 
+# Keys of set_lights(settings=...).
+SETTING_KEYS = ("power_on_behavior", "power_on_brightness_pct", "power_on_kelvin",
+                "identify", "identify_effect", "effect_speed", "effect_color",
+                "gradient_style", "gradient_scale", "gradient_offset")
+
+
+def effect_pattern(name: str) -> patterns.Pattern | None:
+    """The built-in pattern that runs the Hue effect `name` (its fallback colour
+    is what lamps that cannot run the effect show)."""
+    return next((p for p in patterns.all_patterns() if p.effect == name), None)
+
 
 class ClockLike(Protocol):
     def now(self) -> datetime: ...
@@ -146,6 +157,11 @@ class LightController(threading.Thread):
         self._effect_sent: dict[str, set[str]] = {}
         # Delayed steps (an effect's brightness), keyed (group id, light).
         self._follow = z2m_light.FollowUps()
+        # Per lamp, set through set_lights: the effect running and the gradient
+        # last shown, and the power-on brightness / kelvin last sent.
+        self._lamp_effect: dict[tuple[str, str], str] = {}
+        self._lamp_gradient: dict[tuple[str, str], tuple[str, ...]] = {}
+        self._power_on: dict[tuple[str, str], dict] = {}
         # remote_power: pi debounce: when each group's last power press was accepted.
         self._last_power: dict[str, datetime] = {}
         self._lock = threading.Lock()
@@ -219,11 +235,22 @@ class LightController(threading.Thread):
     def set_lights(self, group_id: str, now: datetime, *,
                    lights: tuple[str, ...] | None = None, state: str | None = None,
                    color: Color | None = None, brightness_pct: int | None = None,
-                   color_name: str | None = None) -> None:
-        """Per-light UI command (source "ui"). lights None means all.
+                   color_name: str | None = None, effect: str | None = None,
+                   gradient: tuple[Color, ...] | None = None,
+                   transition_s: float | None = None, settings: dict | None = None,
+                   source: str = "ui") -> None:
+        """Per-light command. lights None means all. `source` is "ui" or "matter".
 
-        A color or brightness stops any pattern. state "off" stops it only
-        when no light is left on; state "on" alone keeps it (the light rejoins).
+        A color, brightness, effect or gradient enters manual with `source` and
+        stops any pattern. A plain state on/off keeps a running pattern (the
+        light rejoins; off stops it only when no light is left on). A call with
+        only `settings` leaves mode and pattern alone and publishes raw.
+
+        A plain color, white, gradient or off on a lamp whose recorded effect is
+        not "none" stops that effect first. A brightness alone keeps it (a
+        brightness-only message does not end a Hue effect). `effect` is a Hue
+        effect name or "none"; lamps that cannot run it get the effect's
+        fallback color. `gradient` is only for gradient lights.
         """
         now = now.astimezone(timezone.utc)
         with self._lock:
@@ -235,8 +262,12 @@ class LightController(threading.Thread):
                 unknown = [n for n in lights if n not in g.cfg.lights]
                 if unknown:
                     raise ValueError(f"unknown lights {unknown}")
-            if state is None and color is None and brightness_pct is None:
-                raise ValueError("one of state, color, brightness_pct is required")
+            settings = dict(settings) if settings else {}
+            visual = (color is not None or brightness_pct is not None
+                      or effect is not None or gradient is not None)
+            if state is None and not visual and not settings:
+                raise ValueError("one of state, color, brightness_pct, effect, gradient "
+                                 "or a setting is required")
             if state not in (None, "on", "off"):
                 raise ValueError(f"state must be 'on' or 'off', got {state!r}")
             if color is not None and not isinstance(color, Color):
@@ -247,26 +278,80 @@ class LightController(threading.Thread):
                 or not 1 <= brightness_pct <= 100
             ):
                 raise ValueError(f"brightness_pct must be 1..100, got {brightness_pct!r}")
-            if state == "off" and (color is not None or brightness_pct is not None):
-                raise ValueError("state 'off' cannot carry a color or brightness")
-            targets = lights if lights is not None else g.cfg.lights
-            if color is not None or brightness_pct is not None:
-                self._enter_manual_locked(g, "ui", now)
-                self._publish_lights_locked(
-                    g, z2m_light.color(color, brightness_pct, STEP_TRANSITION_S), lights, now)
+            if state == "off" and visual:
+                raise ValueError("state 'off' cannot carry a color, brightness, effect "
+                                 "or gradient")
+            if transition_s is not None and (
+                    isinstance(transition_s, bool)
+                    or not isinstance(transition_s, (int, float))
+                    or not 0 <= transition_s <= 300):
+                raise ValueError(f"transition_s must be 0..300, got {transition_s!r}")
+            if effect is not None:
+                if color is not None or gradient is not None:
+                    raise ValueError("effect cannot be combined with color or gradient")
+                if effect == "none":
+                    if brightness_pct is not None:
+                        raise ValueError("effect 'none' cannot carry a brightness")
+                elif effect_pattern(effect) is None:
+                    raise ValueError(f"unknown effect {effect!r}")
+            if gradient is not None:
                 if color is not None:
-                    for n in targets:
-                        g.color_names[n] = color_name
-            else:
-                # Spec 5.2: the source stays "pattern" while one still plays.
-                source = "pattern" if g.pattern is not None else "ui"
-                self._enter_manual_locked(g, source, now, keep_pattern=True)
-                if state == "off":
-                    self._publish_lights_locked(g, z2m_light.off(), lights, now)
-                    if not any(self._lights_on_locked(g).values()):
-                        self._clear_pattern_locked(g, "every light off", "ui")
+                    raise ValueError("gradient cannot be combined with color")
+                gradient = tuple(gradient)
+                if not (2 <= len(gradient) <= patterns.GRADIENT_MAX
+                        and all(isinstance(c, Color) for c in gradient)):
+                    raise ValueError(f"gradient must be 2..{patterns.GRADIENT_MAX} colors")
+            targets = lights if lights is not None else g.cfg.lights
+            if gradient is not None:
+                bad = [n for n in targets if n not in g.cfg.gradient_lights]
+                if bad:
+                    raise ValueError(f"not gradient lights: {bad}")
+            setting_msgs = self._setting_messages(g, settings, targets)  # validates
+            t = STEP_TRANSITION_S if transition_s is None else transition_s
+
+            if visual:
+                self._enter_manual_locked(g, source, now)
+                if effect is not None:
+                    self._set_effect_locked(g, effect, targets, brightness_pct, t, now)
                 else:
-                    self._publish_lights_locked(g, z2m_light.on(), lights, now)
+                    self._set_look_locked(g, lights, targets, color, brightness_pct,
+                                          gradient, t, now)
+                    if color is not None:
+                        for n in targets:
+                            g.color_names[n] = color_name
+            elif state is not None:
+                # Spec 5.2: the source stays "pattern" while one still plays.
+                src = "pattern" if g.pattern is not None else source
+                self._enter_manual_locked(g, src, now, keep_pattern=True)
+                if state == "off":
+                    self._publish_with_effect_stop_locked(
+                        g, z2m_light.off(transition_s), lights, targets, now)
+                    self._clear_records(g, targets, effect=True, gradient=True)
+                    if not any(self._lights_on_locked(g).values()):
+                        self._clear_pattern_locked(g, "every light off", source)
+                else:
+                    self._publish_lights_locked(g, z2m_light.on(transition_s), lights, now)
+            # Lamp settings go out raw: no on/off bookkeeping, and they must not
+            # cancel an effect's pending brightness step.
+            for msg_lights, payload in setting_msgs:
+                self._publish_fn(g, payload, msg_lights)
+
+    def lamp_effect(self, group_id: str, light: str) -> str:
+        """The Hue effect last started on this lamp through set_lights ("none" if none)."""
+        with self._lock:
+            return self._lamp_effect.get((group_id, light), "none")
+
+    def lamp_gradient(self, group_id: str, light: str) -> tuple[str, ...] | None:
+        """The gradient (hex colours) last sent to this lamp, or None."""
+        with self._lock:
+            return self._lamp_gradient.get((group_id, light))
+
+    def power_on_record(self, group_id: str, light: str) -> dict:
+        """The power-on brightness and kelvin last sent to this lamp (None if never)."""
+        with self._lock:
+            rec = self._power_on.get((group_id, light), {})
+            return {"brightness_pct": rec.get("brightness_pct"),
+                    "kelvin": rec.get("kelvin")}
 
     def start_pattern(self, group_id: str, pattern_id: str, now: datetime) -> None:
         """Start (or replace) a pattern. KeyError for an unknown id; ValueError
@@ -281,6 +366,7 @@ class LightController(threading.Thread):
                     g.cfg.runs_effect(n, pattern.effect) for n in g.cfg.lights):
                 raise ValueError(f"no light in {g.id} runs the Hue effect {pattern.effect!r}")
             self._enter_manual_locked(g, "pattern", now, keep_pattern=True)
+            self._end_lamp_effects_locked(g)
             logger.info("%s: pattern %s started (was %s)", g.id, pattern.id, g.pattern)
             if pattern.effect is None:
                 # Leaving an effect for frames: stop it explicitly first.
@@ -545,6 +631,153 @@ class LightController(threading.Thread):
                                      patterns.dimmed(patterns.FALLBACK_BRIGHTNESS_PCT, dim),
                                      STEP_TRANSITION_S), (light,), now)
 
+    def _end_lamp_effects_locked(self, g: LightGroup) -> None:
+        """A ladder white, off or scripted frames are about to replace what the
+        lamps show: stop the Hue effect on lamps set_lights started one on, and
+        forget those effects and gradients."""
+        running = tuple(n for n in g.cfg.lights
+                        if self._lamp_effect.get((g.id, n), "none") != "none")
+        if running:
+            logger.info("%s: stopping Hue effect on %s", g.id, ", ".join(running))
+            self._raw_publish_locked(g, z2m_light.stop_effect(), running)
+        self._clear_records(g, g.cfg.lights, effect=True, gradient=True)
+
+    def _clear_records(self, g: LightGroup, targets, *, effect: bool, gradient: bool) -> None:
+        for n in targets:
+            if effect:
+                self._lamp_effect.pop((g.id, n), None)
+            if gradient:
+                self._lamp_gradient.pop((g.id, n), None)
+
+    def _publish_steps_locked(self, g: LightGroup, steps: list[z2m_light.Step],
+                              light: str, now: datetime) -> None:
+        """Send one lamp's steps. A step carrying a state is a look (on/off
+        bookkeeping); one without (stop_effect) goes out raw."""
+        def publish(p: dict) -> None:
+            if "state" in p:
+                self._publish_lights_locked(g, p, (light,), now)
+            else:
+                self._raw_publish_locked(g, p, (light,))
+        z2m_light.send(steps, (g.id, light), now, publish, self._follow)
+
+    def _publish_with_effect_stop_locked(self, g: LightGroup, payload: dict,
+                                         lights: tuple[str, ...] | None,
+                                         targets: tuple[str, ...], now: datetime) -> None:
+        """`payload` to the targets; lamps with a recorded effect get a
+        stop_hue_effect first. One publish when none has an effect."""
+        running = tuple(n for n in targets if self._lamp_effect.get((g.id, n), "none") != "none")
+        if not running:
+            self._publish_lights_locked(g, payload, lights, now)
+            return
+        for n in targets:
+            steps = (z2m_light.plain_after_effect(payload) if n in running
+                     else [z2m_light.Step(payload)])
+            self._publish_steps_locked(g, steps, n, now)
+
+    def _set_look_locked(self, g: LightGroup, lights, targets, color, brightness_pct,
+                         gradient, t: float, now: datetime) -> None:
+        """A colour, white, level or gradient. Lamps are grouped by mired range
+        so a plain command is still one publish when the ranges agree."""
+        def payload(n: str) -> dict:
+            mr = g.cfg.mired_range(n)
+            if gradient is not None:
+                return z2m_light.gradient(gradient, brightness_pct, t, mr)
+            return z2m_light.color(color, brightness_pct, t, mr)
+
+        # A level alone keeps a running effect; anything else ends it.
+        stops = color is not None or gradient is not None
+        buckets: dict[tuple, list[str]] = {}
+        for n in targets:
+            running = stops and self._lamp_effect.get((g.id, n), "none") != "none"
+            buckets.setdefault((g.cfg.mired_range(n), running), []).append(n)
+        for (mr, running), names in buckets.items():
+            dest = lights if len(buckets) == 1 else tuple(names)
+            if running:
+                self._raw_publish_locked(g, z2m_light.stop_effect(), tuple(names))
+            self._publish_lights_locked(g, payload(names[0]), dest, now)
+        if stops:
+            self._clear_records(g, targets, effect=True, gradient=gradient is None)
+        if gradient is not None:
+            for n in targets:
+                self._lamp_gradient[(g.id, n)] = tuple(c.hex for c in gradient)
+                g.color_names[n] = None
+
+    def _set_effect_locked(self, g: LightGroup, name: str, targets, brightness_pct,
+                           t: float, now: datetime) -> None:
+        if name == "none":
+            self._raw_publish_locked(g, z2m_light.stop_effect(), tuple(targets))
+            self._clear_records(g, targets, effect=True, gradient=False)
+            return
+        pattern = effect_pattern(name)
+        for n in targets:
+            if g.cfg.runs_effect(n, name):
+                steps = z2m_light.effect(name, brightness_pct, t)
+                self._lamp_effect[(g.id, n)] = name
+            else:
+                pct = (patterns.FALLBACK_BRIGHTNESS_PCT if brightness_pct is None
+                       else brightness_pct)
+                look = z2m_light.color(pattern.fallback, pct, t, g.cfg.mired_range(n))
+                steps = (z2m_light.plain_after_effect(look)
+                         if self._lamp_effect.get((g.id, n), "none") != "none"
+                         else [z2m_light.Step(look)])
+                self._lamp_effect.pop((g.id, n), None)
+            self._publish_steps_locked(g, steps, n, now)
+            self._lamp_gradient.pop((g.id, n), None)
+            g.color_names[n] = None
+
+    def _setting_messages(self, g: LightGroup, settings: dict, targets) -> list:
+        """Validate `settings`, record the power-on values and build the messages
+        as (lights, payload). Nothing is sent here."""
+        if not settings:
+            return []
+        unknown = set(settings) - set(SETTING_KEYS)
+        if unknown:
+            raise ValueError(f"unknown settings {sorted(unknown)}")
+        out: list[tuple[tuple[str, ...], dict]] = []
+        behavior = settings.get("power_on_behavior")
+        pbri = settings.get("power_on_brightness_pct")
+        pk = settings.get("power_on_kelvin")
+        by_range: dict[tuple[int, int], list[str]] = {}
+        for n in targets:
+            by_range.setdefault(g.cfg.mired_range(n), []).append(n)
+        for mr, names in by_range.items():
+            names_t = tuple(names)
+            merged: dict = {}
+            if behavior is not None or pbri is not None or pk is not None:
+                merged.update(z2m_light.power_on(behavior, pbri, pk, mr))
+            if "effect_speed" in settings:
+                merged.update(z2m_light.effect_speed(settings["effect_speed"]))
+            if "effect_color" in settings:
+                ec = settings["effect_color"]
+                merged.update(z2m_light.effect_color(
+                    ec if isinstance(ec, Color) else Color.from_hex(ec)))
+            merged.update(z2m_light.gradient_settings(
+                style=settings.get("gradient_style"), scale=settings.get("gradient_scale"),
+                offset=settings.get("gradient_offset")))
+            if merged:
+                out.append((names_t, merged))
+            if settings.get("identify") is not None:
+                if settings["identify"] is not True:
+                    raise ValueError("identify must be true")
+                out.append((names_t, z2m_light.identify()))
+            if settings.get("identify_effect") is not None:
+                out.append((names_t, z2m_light.identify_effect(settings["identify_effect"])))
+        if pbri is not None and (isinstance(pbri, bool) or not isinstance(pbri, int)
+                                 or not 1 <= pbri <= 100):
+            raise ValueError(f"power_on_brightness_pct must be 1..100, got {pbri!r}")
+        if pk is not None and (isinstance(pk, bool) or not isinstance(pk, int)
+                               or not 1000 <= pk <= 10000):
+            raise ValueError(f"power_on_kelvin must be 1000..10000, got {pk!r}")
+        if pbri is not None or pk is not None:
+            for n in targets:
+                rec = self._power_on.setdefault((g.id, n), {})
+                if pbri is not None:
+                    rec["brightness_pct"] = pbri
+                if pk is not None:
+                    lo, hi = z2m_light.kelvin_bounds(g.cfg.mired_range(n))
+                    rec["kelvin"] = min(hi, max(lo, pk))
+        return out
+
     def _stop_effect_locked(self, g: LightGroup) -> None:
         """If an effect pattern plays, tell the lights running it to stop.
 
@@ -707,6 +940,7 @@ class LightController(threading.Thread):
                            ladder: LadderConfig | None = None, *,
                            now: datetime) -> None:
         ladder = ladder or g.effective_ladder()
+        self._end_lamp_effects_locked(g)
         self._publish_locked(g, on_payload(ladder, position, transition_s), None, now)
         self._last_point[g.id] = point_at(ladder, position)
         self._state_seen.add(g.id)
@@ -716,6 +950,7 @@ class LightController(threading.Thread):
             g.color_names[n] = None
 
     def _publish_off_locked(self, g: LightGroup, now: datetime) -> None:
+        self._end_lamp_effects_locked(g)
         self._publish_locked(g, z2m_light.off(), None, now)
         self._last_point[g.id] = None
         self._state_seen.add(g.id)

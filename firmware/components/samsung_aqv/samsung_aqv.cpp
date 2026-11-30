@@ -74,12 +74,42 @@ static void frame_hex(const uint8_t *frame, size_t len, char *hex) {
 }
 
 void SamsungAQVClimate::setup() {
+  // Before the base setup, so a restored "turbo" finds its custom fan mode.
+  this->set_supported_custom_fan_modes({"turbo"});
   climate_ir::ClimateIR::setup();  // restores mode/target/fan/swing from flash
   // Seed the mode that an OFF frame will carry from the restored state, so a
   // reboot mid-HEAT-season followed by an OFF does not tell the AC "cool".
   samsung_aqv_mode_t restored;
   if (this->mode != climate::CLIMATE_MODE_OFF && mode_code(this->mode, &restored)) {
     this->last_active_mode_ = restored;
+  }
+}
+
+void SamsungAQVClimate::control(const climate::ClimateCall &call) {
+  // set_*_fan_mode_() keep the enum and the custom mode mutually exclusive;
+  // the base then copies the same enum again (a no-op) and transmits.
+  if (call.has_custom_fan_mode()) {
+    this->set_custom_fan_mode_(call.get_custom_fan_mode());
+  } else if (call.get_fan_mode().has_value()) {
+    this->set_fan_mode_(*call.get_fan_mode());
+  }
+  climate_ir::ClimateIR::control(call);
+}
+
+void SamsungAQVClimate::set_extras(bool quiet, bool sleep, bool powerful, bool econo, bool breeze, bool display,
+                                   bool ion) {
+  this->quiet_ = quiet;
+  this->sleep_ = sleep;
+  this->display_ = display;
+  this->ion_ = ion;
+  if (powerful) {
+    this->fan_special_ = SAMSUNG_AQV_FAN_SPECIAL_POWERFUL;
+  } else if (breeze) {
+    this->fan_special_ = SAMSUNG_AQV_FAN_SPECIAL_BREEZE;
+  } else if (econo) {
+    this->fan_special_ = SAMSUNG_AQV_FAN_SPECIAL_ECONO;
+  } else {
+    this->fan_special_ = SAMSUNG_AQV_FAN_SPECIAL_OFF;
   }
 }
 
@@ -139,8 +169,19 @@ void SamsungAQVClimate::transmit_state() {
   if (target > this->maximum_temperature_) target = this->maximum_temperature_;
   st.temp_c = (uint8_t) std::lround(target);
 
-  st.fan = fan_code(this->fan_mode.value_or(climate::CLIMATE_FAN_AUTO));
+  if (this->has_custom_fan_mode() && this->get_custom_fan_mode() == "turbo") {
+    st.fan = SAMSUNG_AQV_FAN_TURBO;
+  } else {
+    st.fan = fan_code(this->fan_mode.value_or(climate::CLIMATE_FAN_AUTO));
+  }
   st.swing = swing_code(this->swing_mode);
+  st.quiet = this->quiet_;
+  st.sleep = this->sleep_;
+  st.display = this->display_;
+  st.ion = this->ion_;
+  st.fan_special = this->fan_special_;
+  st.clean_toggle = this->clean_toggle_pending_;
+  this->clean_toggle_pending_ = false;  // one-shot
 
   // Stateless: extended iff this frame is an OFF or carries a timer. An
   // extended frame with zero timer fields is the AC's "cancel timer" shape,
@@ -160,13 +201,17 @@ void SamsungAQVClimate::transmit_state() {
 
   char hex[SAMSUNG_AQV_EXT_LEN * 3 + 1];
   frame_hex(frame, len, hex);
-  ESP_LOGI(TAG, "TX %s power=%d mode=%d temp=%dC fan=%d swing=%d off_timer=%umin on_timer=%umin: %s",
+  ESP_LOGI(TAG,
+           "TX %s power=%d mode=%d temp=%dC fan=%d swing=%d quiet=%d sleep=%d special=%d display=%d ion=%d "
+           "clean=%d off_timer=%umin on_timer=%umin: %s",
            extended ? "extended" : "short", (int) st.power, (int) st.mode, (int) st.temp_c, (int) st.fan,
-           (int) st.swing, extended ? (unsigned) (this->off_timer_pending_ ? this->off_timer_min_ : 0) : 0u,
+           (int) st.swing, (int) st.quiet, (int) st.sleep, (int) st.fan_special, (int) st.display, (int) st.ion,
+           (int) st.clean_toggle, extended ? (unsigned) (this->off_timer_pending_ ? this->off_timer_min_ : 0) : 0u,
            extended ? (unsigned) (this->off_timer_pending_ ? this->on_timer_min_ : 0) : 0u, hex);
 
   this->send_frame_(frame, len);
   this->publish_ir_("tx", frame, len, nullptr);
+  this->publish_extras_();
 
   // Mirror the AC's own countdowns locally so the climate entity (and every
   // state topic, the orchestrator's last-mode record, and the dead-man's
@@ -258,6 +303,29 @@ void SamsungAQVClimate::publish_ir_(const char *kind, const uint8_t *frame, size
   mqtt::global_mqtt_client->publish(topic, payload, std::strlen(payload), 1);
 #else
   (void) kind; (void) frame; (void) len; (void) extra;
+#endif
+}
+
+void SamsungAQVClimate::publish_extras_() {
+#ifdef USE_MQTT
+  if (mqtt::global_mqtt_client == nullptr) return;
+  auto json_bool = [](bool b) { return b ? "true" : "false"; };
+  // What the frame just sent carries (fan special after precedence), so
+  // Casatron's verifier confirms exactly what left the LED. clean_toggle is
+  // a one-shot and is deliberately absent.
+  char payload[160];
+  std::snprintf(payload, sizeof payload,
+                "{\"quiet\":%s,\"sleep\":%s,\"powerful\":%s,\"econo\":%s,\"breeze\":%s,\"display\":%s,"
+                "\"ion\":%s}",
+                json_bool(this->quiet_), json_bool(this->sleep_),
+                json_bool(this->fan_special_ == SAMSUNG_AQV_FAN_SPECIAL_POWERFUL),
+                json_bool(this->fan_special_ == SAMSUNG_AQV_FAN_SPECIAL_ECONO),
+                json_bool(this->fan_special_ == SAMSUNG_AQV_FAN_SPECIAL_BREEZE), json_bool(this->display_),
+                json_bool(this->ion_));
+  // Object id `ac` comes from `name: "AC"` in packages/casita.yaml, the same
+  // id as the climate/ac/set command topic there.
+  std::string topic = std::string(App.get_name().c_str()) + "/climate/ac/extras/state";
+  mqtt::global_mqtt_client->publish(topic, payload, std::strlen(payload), 1, true);  // retained
 #endif
 }
 

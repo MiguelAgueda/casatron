@@ -57,15 +57,29 @@ def to_brightness(pct: float) -> int:
     return max(1, _round(pct * 254 / 100))
 
 
-def to_mired(kelvin: float) -> int:
-    return min(HUE_MIRED_MAX, max(HUE_MIRED_MIN, _round(1e6 / kelvin)))
+def to_mired(kelvin: float,
+             mired_range: tuple[int, int] = (HUE_MIRED_MIN, HUE_MIRED_MAX)) -> int:
+    """Kelvin to mireds, clamped to the light's own range."""
+    lo, hi = mired_range
+    return min(hi, max(lo, _round(1e6 / kelvin)))
+
+
+def kelvin_bounds(mired_range: tuple[int, int] = (HUE_MIRED_MIN, HUE_MIRED_MAX)
+                  ) -> tuple[int, int]:
+    """The kelvin span a mired range covers, as (min_kelvin, max_kelvin);
+    min kelvin comes from max mired."""
+    lo, hi = mired_range
+    return _round(1e6 / hi), _round(1e6 / lo)
 
 
 # -- single messages ---------------------------------------------------------
 
-def on() -> dict:
+def on(transition_s: float | None = None) -> dict:
     """On at whatever the light last showed."""
-    return {"state": "ON"}
+    p: dict = {"state": "ON"}
+    if transition_s is not None:
+        p["transition"] = transition_s
+    return p
 
 
 def off(transition_s: float | None = None) -> dict:
@@ -81,14 +95,15 @@ def white(brightness: int, mired: int, transition_s: float) -> dict:
             "transition": transition_s}
 
 
-def color(c: Color | None, brightness_pct: float | None, transition_s: float) -> dict:
+def color(c: Color | None, brightness_pct: float | None, transition_s: float,
+          mired_range: tuple[int, int] = (HUE_MIRED_MIN, HUE_MIRED_MAX)) -> dict:
     """On at a colour (rgb or kelvin) and/or brightness; None leaves it alone."""
     p: dict = {"state": "ON"}
     if c is not None:
         if c.rgb is not None:
             p["color"] = {"hex": c.hex}
         else:
-            p["color_temp"] = to_mired(c.kelvin)
+            p["color_temp"] = to_mired(c.kelvin, mired_range)
     if brightness_pct is not None:
         p["brightness"] = to_brightness(brightness_pct)
     p["transition"] = transition_s
@@ -96,7 +111,8 @@ def color(c: Color | None, brightness_pct: float | None, transition_s: float) ->
 
 
 def gradient(colors: tuple[Color, ...], brightness_pct: float | None,
-             transition_s: float) -> dict:
+             transition_s: float,
+             mired_range: tuple[int, int] = (HUE_MIRED_MIN, HUE_MIRED_MAX)) -> dict:
     """Several colours along a Hue gradient light, start to end. Z2M
     (philips.ts `gradient`) takes a list of hex strings and maps `transition`
     to the Philips fadeSpeed."""
@@ -114,6 +130,77 @@ def effect_brightness(pct: float, transition_s: float) -> dict:
 
 def stop_effect() -> dict:
     return {"effect": "stop_hue_effect"}
+
+
+POWER_ON_BEHAVIORS = ("off", "on", "toggle", "previous")
+IDENTIFY_EFFECTS = ("blink", "breathe", "okay", "channel_change", "finish_effect",
+                    "stop_effect")
+GRADIENT_STYLES = ("linear", "scattered", "mirrored")
+
+
+def power_on(behavior: str | None, brightness_pct: float | None = None,
+             kelvin: int | None = None,
+             mired_range: tuple[int, int] = (HUE_MIRED_MIN, HUE_MIRED_MAX)) -> dict:
+    """What the light does when mains returns. A brightness or colour
+    temperature uses the Hue-specific keys (always "on"), so a `behavior`
+    given with them (e.g. "off") is dropped; otherwise the standard
+    `power_on_behavior`. The colour temperature is clamped to the light's own
+    `mired_range`: Z2M (zigbee-herdsman-converters dist/lib/philips.js,
+    hue_power_on_error, ~line 975) writes it raw as a uint16 to attribute
+    0x4010 with no clamp of its own, so the light's range is the only limit."""
+    if brightness_pct is not None or kelvin is not None:
+        p: dict = {"hue_power_on_behavior": "on"}
+        if brightness_pct is not None:
+            p["hue_power_on_brightness"] = to_brightness(brightness_pct)
+        if kelvin is not None:
+            p["hue_power_on_color_temperature"] = to_mired(kelvin, mired_range)
+        return p
+    if behavior not in POWER_ON_BEHAVIORS:
+        raise ValueError(f"power_on behavior {behavior!r} not in {POWER_ON_BEHAVIORS}")
+    return {"power_on_behavior": behavior}
+
+
+def identify() -> dict:
+    return {"identify": "identify"}
+
+
+def identify_effect(name: str) -> dict:
+    if name not in IDENTIFY_EFFECTS:
+        raise ValueError(f"identify effect {name!r} not in {IDENTIFY_EFFECTS}")
+    return {"effect": name}
+
+
+def effect_speed(speed: float) -> dict:
+    """Speed of the running Hue effect, 0..1. No `state` or `effect` key, so
+    a running effect keeps going."""
+    if not 0 <= speed <= 1:
+        raise ValueError(f"effect speed {speed!r} outside 0..1")
+    return {"effect_speed": round(speed, 2)}
+
+
+def effect_color(c: Color) -> dict:
+    return {"effect_color": c.hex}
+
+
+def _eighths(name: str, v: float) -> float:
+    if not 0 <= v <= 31 or (v * 8) != int(v * 8):
+        raise ValueError(f"gradient {name} {v!r} must be 0..31 in steps of 0.125")
+    return v
+
+
+def gradient_settings(style: str | None = None, scale: float | None = None,
+                      offset: float | None = None) -> dict:
+    """Gradient-light settings; only the given keys go out."""
+    p: dict = {}
+    if style is not None:
+        if style not in GRADIENT_STYLES:
+            raise ValueError(f"gradient style {style!r} not in {GRADIENT_STYLES}")
+        p["gradient_style"] = style
+    if scale is not None:
+        p["gradient_scale"] = _eighths("scale", scale)
+    if offset is not None:
+        p["gradient_offset"] = _eighths("offset", offset)
+    return p
 
 
 # -- sequences ---------------------------------------------------------------

@@ -24,7 +24,28 @@ if TYPE_CHECKING:
 VALID_SCHEDULE_MODES = {"cool", "heat"}
 VALID_COMMAND_MODES = {"off", "cool", "heat", "fan_only", "dry", "auto"}
 VALID_FAN_MODES = {"auto", "low", "medium", "high"}
+# A fan command also accepts turbo; the schedule and wake plan keep VALID_FAN_MODES.
+VALID_COMMAND_FAN_MODES = VALID_FAN_MODES | {"turbo"}
 VALID_SWING_MODES = {"off", "vertical", "horizontal", "both"}
+
+
+def command_mode(mode: str | None) -> str | None:
+    """A mode as the node reports it, in command terms: ESPHome's MQTT
+    climate reports the "auto" command back as "heat_cool"."""
+    return "auto" if mode == "heat_cool" else mode
+
+# The climate state every published command carries in full, in this order.
+# Casatron owns it (persisted per unit); the node never fills in a field from
+# its own memory, so a frame can only ever contain what Casatron decided.
+# The last seven are on/off IR flags that seed False.
+EXTRA_FIELDS = ("quiet", "sleep", "powerful", "econo", "breeze", "display", "ion")
+DESIRED_FIELDS = ("mode", "target_c", "fan", "swing") + EXTRA_FIELDS
+# The three IR flags that share one "fan special" field on the wire.
+FAN_SPECIAL_FIELDS = ("powerful", "breeze", "econo")
+# Per-unit capabilities the Matter bridge may expose (units[].features).
+AC_FEATURES = ("turbo", "quiet", "sleep", "powerful", "econo", "breeze", "display",
+               "ion", "clean", "on_timer", "off_timer")
+DEFAULT_AC_FEATURES = ("turbo", "quiet", "sleep", "on_timer", "off_timer")
 SETPOINT_MIN_C = 16.0
 SETPOINT_MAX_C = 30.0
 
@@ -38,6 +59,26 @@ OFF_TIMER_MAX_MIN = 1440
 # The off timer is sent on a second frame after ON: the AC must already be
 # running to accept it. Long enough for the ON frame to land and be acted on.
 OFF_TIMER_FOLLOWUP_DELAY_S = 5.0
+
+
+def round_timer_min(minutes: float) -> int:
+    """Minutes rounded to the AC's 10-minute timer step, half up.
+
+    The AC floors whatever it is sent, so a value is always a whole step;
+    rounding to the nearest keeps the effective time as close as possible to
+    the one asked for. round() would make 45 into 40 (half to even).
+    """
+    return int((minutes + OFF_TIMER_STEP_MIN / 2) // OFF_TIMER_STEP_MIN) * OFF_TIMER_STEP_MIN
+
+
+def whole_c(value) -> float:
+    """Snap a setpoint to the AC's whole-°C resolution, half away from zero.
+
+    Mirrors the firmware's std::lround (samsung_aqv.cpp), so what Casatron
+    records and awaits is exactly what goes out on IR. Python's round() is
+    half-to-even (26.5 -> 26) and would disagree with the firmware (-> 27).
+    """
+    return float(math.floor(float(value) + 0.5))
 
 
 # Ambient light limits (see the ambient-lights plan, Global Constraints).
@@ -104,6 +145,7 @@ class UnitConfig:
     # "node" | "none" | a tracked sensor id; None = "node" if the unit has a
     # node sensor, else "none" (see Unit.temp_source).
     temp_source: str | None = None
+    features: tuple[str, ...] = DEFAULT_AC_FEATURES
 
 
 @dataclass(frozen=True)
@@ -149,6 +191,11 @@ class LightGroupConfig:
     # every Hue light, so this is measured, not discovered).
     gradient_lights: tuple[str, ...] = ()
     effects: dict[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
+    # Per-light colour temperature range in mireds (default 153..500).
+    color_temp_ranges: dict[str, tuple[int, int]] = field(default_factory=dict, hash=False)
+
+    def mired_range(self, light: str) -> tuple[int, int]:
+        return self.color_temp_ranges.get(light, DEFAULT_MIRED_RANGE)
 
     def runs_effect(self, light: str, effect: str) -> bool:
         return effect in self.effects.get(light, ())
@@ -159,13 +206,32 @@ class LightGroupConfig:
         return pretty_name(light)
 
 
+DEFAULT_MIRED_RANGE = (153, 500)
+MIRED_ABS_MIN = 50
+MIRED_ABS_MAX = 1000
+
+
+def _mired_range(raw: object, ctx: str) -> tuple[int, int]:
+    """A `color_temp_range: [min, max]` in mireds."""
+    if (not isinstance(raw, (list, tuple)) or len(raw) != 2
+            or not all(isinstance(x, int) and not isinstance(x, bool) for x in raw)):
+        raise ConfigError(f"{ctx}: expected [min, max] mireds, got {raw!r}")
+    lo, hi = raw
+    if not MIRED_ABS_MIN <= lo < hi <= MIRED_ABS_MAX:
+        raise ConfigError(f"{ctx}: need {MIRED_ABS_MIN} <= min < max <= {MIRED_ABS_MAX}, "
+                          f"got {raw!r}")
+    return (lo, hi)
+
+
 def pretty_name(friendly: str) -> str:
     """A Z2M friendly name as a display name: "stairs_motion_top" -> "Stairs motion top"."""
     text = friendly.replace("_", " ")
     return text[:1].upper() + text[1:]
 
 
-LOOK_KINDS = ("white", "color", "effect")
+LOOK_KINDS = ("white", "color", "effect", "gradient")
+GRADIENT_COLORS_MIN = 2
+GRADIENT_COLORS_MAX = 9
 MOTION_MODES = ("auto", "on", "off")
 DARK_BELOW_LUX_MAX = 1000
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -174,18 +240,22 @@ _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 @dataclass(frozen=True)
 class Look:
     """What a motion light shows when on: a white (`kelvin`), a colour
-    (`color`, "#rrggbb") or a Hue built-in effect (`effect`), at a brightness.
+    (`color`, "#rrggbb"), a Hue built-in effect (`effect`) or a gradient
+    (`colors`, 2..9 "#rrggbb" along the strip), at a brightness.
     Only the field of its kind is set."""
     kind: str
     brightness_pct: int
     kelvin: int | None = None
     color: str | None = None
     effect: str | None = None
+    colors: tuple[str, ...] | None = None
 
     def to_json(self) -> dict:
-        field_name = {"white": "kelvin", "color": "color", "effect": "effect"}[self.kind]
+        field_name = {"white": "kelvin", "color": "color", "effect": "effect",
+                      "gradient": "colors"}[self.kind]
+        value = getattr(self, field_name)
         return {"kind": self.kind, "brightness_pct": self.brightness_pct,
-                field_name: getattr(self, field_name)}
+                field_name: list(value) if self.kind == "gradient" else value}
 
 
 def _all_hue_effects() -> tuple[str, ...]:
@@ -210,6 +280,27 @@ class MotionLightConfig:
     dark_below_lux: int = 10
     # The Hue effects the strip really runs (offered for both looks).
     effects: tuple[str, ...] = field(default_factory=_all_hue_effects)
+    color_temp_range: tuple[int, int] | None = None
+    gradient: bool = False   # the strip is a Hue gradient light: gradient looks allowed
+
+    def mired_range(self) -> tuple[int, int]:
+        return self.color_temp_range or DEFAULT_MIRED_RANGE
+
+
+MATTER_LAYOUTS = ("composed", "flat")
+MATTER_GRADIENT_STOPS_MIN = 2
+MATTER_GRADIENT_STOPS_MAX = 9
+
+
+@dataclass(frozen=True)
+class MatterConfig:
+    """The optional `matter:` block: what the SmartThings Matter bridge sees.
+    Disabled by default; the /api/bridge/* routes are 404 until enabled."""
+    enabled: bool = False
+    exclude: tuple[str, ...] = ()           # Casatron ids kept out of the bridge
+    layout: str = "composed"                # MATTER_LAYOUTS
+    gradient_stops: int = 5                 # per gradient lamp
+    ac_off_timer_presets_min: tuple[int, ...] = ()  # extra one-tap "off in N" switches
 
 
 @dataclass(frozen=True)
@@ -226,6 +317,7 @@ class Config:
     motion_lights: list[MotionLightConfig] = field(default_factory=list)
     # Z2M friendly name -> display name, from the optional `sensors:` map.
     sensor_names: dict[str, str] = field(default_factory=dict)
+    matter: MatterConfig = MatterConfig()
 
 
 def tracked_sensor_ids(sensor_names: dict[str, str],
@@ -414,6 +506,14 @@ def _light_groups(raw_groups: list, unit_ids: set[str]) -> list[LightGroupConfig
                 if e not in HUE_EFFECTS:
                     raise ConfigError(f"{ctx}: effects.{key}: unknown effect {e!r} "
                                       f"(known: {', '.join(HUE_EFFECTS)})")
+        ranges_raw = g.get("color_temp_range") or {}
+        if not isinstance(ranges_raw, dict):
+            raise ConfigError(f"{ctx}: color_temp_range must be a map of light -> [min, max]")
+        ranges = {}
+        for key, rng in ranges_raw.items():
+            if key not in lights:
+                raise ConfigError(f"{ctx}: color_temp_range has unknown light {key!r}")
+            ranges[str(key)] = _mired_range(rng, f"{ctx}.color_temp_range.{key}")
         groups.append(LightGroupConfig(
             id=gid,
             name=g.get("name", gid),
@@ -426,6 +526,7 @@ def _light_groups(raw_groups: list, unit_ids: set[str]) -> list[LightGroupConfig
             light_names={str(k): str(v) for k, v in light_names.items()},
             gradient_lights=tuple(gradient_lights),
             effects={str(k): tuple(v) for k, v in effects.items()},
+            color_temp_ranges=ranges,
         ))
     return groups
 
@@ -436,12 +537,16 @@ def _names(raw: object, ctx: str) -> tuple[str, ...]:
     return tuple(raw)
 
 
-def validate_look(raw: object, effects: tuple[str, ...], ctx: str) -> Look:
+def validate_look(raw: object, effects: tuple[str, ...], ctx: str,
+                  gradient_ok: bool = False,
+                  kelvin_range: tuple[int, int] = (KELVIN_MIN, KELVIN_MAX)) -> Look:
     """A look as the page posts it ({"kind", "brightness_pct", and "kelvin" /
-    "color" / "effect" for its kind}); a field of another kind is ignored."""
+    "color" / "effect" / "colors" for its kind}); a field of another kind is
+    ignored. A gradient look needs `gradient_ok` (a gradient strip); a white's
+    kelvin is checked against `kelvin_range` (the light's own span)."""
     if not isinstance(raw, dict):
         raise ConfigError(f"{ctx}: expected a mapping, got {raw!r}")
-    extra = set(raw) - {"kind", "brightness_pct", "kelvin", "color", "effect"}
+    extra = set(raw) - {"kind", "brightness_pct", "kelvin", "color", "effect", "colors"}
     if extra:
         raise ConfigError(f"{ctx}: unknown fields {sorted(extra)}")
     kind = raw.get("kind")
@@ -449,13 +554,23 @@ def validate_look(raw: object, effects: tuple[str, ...], ctx: str) -> Look:
         raise ConfigError(f"{ctx}.kind: {kind!r} not in {list(LOOK_KINDS)}")
     pct = _int_in(raw.get("brightness_pct"), 1, 100, f"{ctx}.brightness_pct")
     if kind == "white":
-        return Look(kind, pct, kelvin=_int_in(raw.get("kelvin"), KELVIN_MIN, KELVIN_MAX,
+        return Look(kind, pct, kelvin=_int_in(raw.get("kelvin"), *kelvin_range,
                                               f"{ctx}.kelvin"))
     if kind == "color":
         color = raw.get("color")
         if not isinstance(color, str) or not _HEX_COLOR_RE.match(color):
             raise ConfigError(f"{ctx}.color: expected '#rrggbb', got {color!r}")
         return Look(kind, pct, color=color.lower())
+    if kind == "gradient":
+        if not gradient_ok:
+            raise ConfigError(f"{ctx}.kind: this light is not a gradient strip")
+        colors = raw.get("colors")
+        if (not isinstance(colors, list)
+                or not GRADIENT_COLORS_MIN <= len(colors) <= GRADIENT_COLORS_MAX
+                or not all(isinstance(c, str) and _HEX_COLOR_RE.match(c) for c in colors)):
+            raise ConfigError(f"{ctx}.colors: expected {GRADIENT_COLORS_MIN}-"
+                              f"{GRADIENT_COLORS_MAX} colours as '#rrggbb', got {colors!r}")
+        return Look(kind, pct, colors=tuple(c.lower() for c in colors))
     effect = raw.get("effect")
     if effect not in effects:
         raise ConfigError(f"{ctx}.effect: {effect!r} is not one of this light's effects "
@@ -463,7 +578,9 @@ def validate_look(raw: object, effects: tuple[str, ...], ctx: str) -> Look:
     return Look(kind, pct, effect=effect)
 
 
-def validate_motion_setting(key: str, raw: object, effects: tuple[str, ...], ctx: str):
+def validate_motion_setting(key: str, raw: object, effects: tuple[str, ...], ctx: str,
+                            gradient_ok: bool = False,
+                            kelvin_range: tuple[int, int] = (KELVIN_MIN, KELVIN_MAX)):
     """One page-editable motion light setting (the store's flat override keys),
     normalised. Raises ConfigError; an unknown key is a ValueError."""
     if key == "mode":
@@ -479,7 +596,7 @@ def validate_motion_setting(key: str, raw: object, effects: tuple[str, ...], ctx
     if key == "dark_below_lux":
         return _int_in(raw, 0, DARK_BELOW_LUX_MAX, f"{ctx}.dark_below_lux")
     if key in ("motion_look", "lock_look"):
-        return validate_look(raw, effects, f"{ctx}.{key}")
+        return validate_look(raw, effects, f"{ctx}.{key}", gradient_ok, kelvin_range)
     raise ValueError(f"unknown motion light setting {key!r}")
 
 
@@ -493,6 +610,12 @@ def _motion_effects(raw: object, ctx: str) -> tuple[str, ...]:
         if e not in known:
             raise ConfigError(f"{ctx}.effects: unknown effect {e!r} (known: {', '.join(known)})")
     return tuple(raw)
+
+
+def _gradient_flag(raw: object, ctx: str) -> bool:
+    if not isinstance(raw, bool):
+        raise ConfigError(f"{ctx}.gradient: expected true or false, got {raw!r}")
+    return raw
 
 
 def _motion_lights(raw_list: object, taken: set[str]) -> list[MotionLightConfig]:
@@ -536,6 +659,9 @@ def _motion_lights(raw_list: object, taken: set[str]) -> list[MotionLightConfig]
             dark_below_lux=validate_motion_setting("dark_below_lux",
                                                    m.get("dark_below_lux", 10), (), ctx),
             effects=_motion_effects(m.get("effects"), ctx),
+            color_temp_range=(_mired_range(m["color_temp_range"], f"{ctx}.color_temp_range")
+                              if m.get("color_temp_range") is not None else None),
+            gradient=_gradient_flag(m.get("gradient", False), ctx),
         ))
     return out
 
@@ -552,6 +678,46 @@ def _sensor_names(raw: object) -> dict[str, str]:
             raise ConfigError(f"sensors.{key}: display name must be a non-empty string, "
                               f"got {name!r}")
     return dict(raw)
+
+
+_MATTER_KEYS = {"enabled", "exclude", "layout", "gradient_stops", "ac_off_timer_presets_min"}
+
+
+def _matter(raw: object) -> MatterConfig:
+    if raw is None:
+        return MatterConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError(f"matter: expected a mapping, got {raw!r}")
+    unknown = set(raw) - _MATTER_KEYS
+    if unknown:
+        raise ConfigError(f"matter: unknown keys {sorted(map(str, unknown))} "
+                          f"(known: {', '.join(sorted(_MATTER_KEYS))})")
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"matter.enabled: expected true or false, got {enabled!r}")
+    exclude = raw.get("exclude", [])
+    if not isinstance(exclude, list) or not all(isinstance(x, str) and x for x in exclude):
+        raise ConfigError(f"matter.exclude: expected a list of Casatron ids, got {exclude!r}")
+    layout = raw.get("layout", "composed")
+    if layout not in MATTER_LAYOUTS:
+        raise ConfigError(f"matter.layout: {layout!r} not in {list(MATTER_LAYOUTS)}")
+    stops = _int_in(raw.get("gradient_stops", 5), MATTER_GRADIENT_STOPS_MIN,
+                    MATTER_GRADIENT_STOPS_MAX, "matter.gradient_stops")
+    presets = raw.get("ac_off_timer_presets_min", [])
+    if not isinstance(presets, list):
+        raise ConfigError(f"matter.ac_off_timer_presets_min: expected a list, got {presets!r}")
+    for i, minutes in enumerate(presets):
+        ctx = f"matter.ac_off_timer_presets_min[{i}]"
+        v = _int_in(minutes, OFF_TIMER_MIN_MIN, OFF_TIMER_MAX_MIN, ctx)
+        if v % OFF_TIMER_STEP_MIN:
+            raise ConfigError(f"{ctx}: {v} is not a multiple of {OFF_TIMER_STEP_MIN}")
+    return MatterConfig(
+        enabled=enabled,
+        exclude=tuple(exclude),
+        layout=layout,
+        gradient_stops=stops,
+        ac_off_timer_presets_min=tuple(int(m) for m in presets),
+    )
 
 
 def _check_temp_source(u: UnitConfig, ctx: str, tracked: list[str]) -> None:
@@ -605,6 +771,14 @@ def load_config(path: str | Path) -> Config:
         temp_source = u.get("temp_source")
         if temp_source is not None and not isinstance(temp_source, str):
             raise ConfigError(f"{ctx}.temp_source: expected a string, got {temp_source!r}")
+        features = u.get("features")
+        if features is None:
+            features = DEFAULT_AC_FEATURES
+        elif (not isinstance(features, list)
+                or any(f not in AC_FEATURES for f in features)):
+            raise ConfigError(
+                f"{ctx}.features: expected a list drawn from {list(AC_FEATURES)}, "
+                f"got {features!r}")
         units.append(UnitConfig(
             id=uid,
             name=u.get("name", uid),
@@ -612,6 +786,7 @@ def load_config(path: str | Path) -> Config:
             temp_sensor_object_id=sensor_obj,
             schedule=schedule,
             temp_source=temp_source,
+            features=tuple(features),
         ))
     # Required once light groups exist; otherwise optional but validated if given.
     location = _location(raw.get("location")) if groups_raw or raw.get("location") else None
@@ -655,4 +830,5 @@ def load_config(path: str | Path) -> Config:
         house=house,
         motion_lights=motion_lights,
         sensor_names=sensor_names,
+        matter=_matter(raw.get("matter")),
     )

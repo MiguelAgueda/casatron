@@ -15,6 +15,10 @@ production, stub objects in tests):
 A wake plan (POST /api/units/{id}/wake_plan) needs no scheduler call: it is
 one frame, and the scheduler reads the plan from the store to stand aside.
 
+The Matter bridge commands an AC only through POST
+/api/bridge/units/{id}/command; casatron.ac_command decides whether that
+becomes a frame, and _execute_plan carries the decision out.
+
 This module must not import casatron.verify or casatron.scheduler.
 """
 from __future__ import annotations
@@ -23,45 +27,49 @@ import hashlib
 import logging
 from datetime import datetime, timedelta
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from casatron.ac_command import CommandError, CommandPlan, plan_command, validate_fields
 from casatron.clock import Clock
 from casatron.config import (
+    DESIRED_FIELDS,
     Config,
     ConfigError,
     Location,
     OFF_TIMER_FOLLOWUP_DELAY_S,
     OFF_TIMER_MAX_MIN,
     OFF_TIMER_MIN_MIN,
-    OFF_TIMER_STEP_MIN,
-    SETPOINT_MAX_C,
-    SETPOINT_MIN_C,
-    TEMP_SOURCE_NODE,
-    VALID_COMMAND_MODES,
     VALID_FAN_MODES,
     VALID_SCHEDULE_MODES,
-    VALID_SWING_MODES,
     parse_hhmm,
+    round_timer_min,
     validate_setpoint,
 )
 from casatron.wake import plan_minutes
 from casatron.evening import evening_for, target_at
 from casatron.ladder import brightness_pct_of, kelvin_of
 from casatron import patterns as patterns_mod
+from casatron import z2m_light
 from casatron.color import Color, display_of
+from casatron.light_controller import SETTING_KEYS
 from casatron.lights import LightGroup, LightRegistry
-from casatron.registry import Registry, Unit
-from casatron.sensors import ZIGBEE_TEMP_MAX_AGE, SensorRegistry, SensorState
+from casatron.bridge_feed import WAIT_MAX_S, BridgeFeed
+from casatron.registry import TEMP_STALE_AFTER, Registry, Unit  # noqa: F401 (re-exported)
+from casatron.sensors import (
+    SensorRegistry,
+    SensorState,
+    validate_sensor_settings,
+)
 
 logger = logging.getLogger(__name__)
-
-TEMP_STALE_AFTER = timedelta(minutes=5)
 
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -76,16 +84,11 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
     temp: dict[str, Any] | None = None
     reading = unit.source_reading()
     if reading is not None:
-        source = unit.temp_source()
-        if source == TEMP_SOURCE_NODE:
-            stale = (now - reading.at) > TEMP_STALE_AFTER
-        else:
-            stale = unit.source_temp() is None or (now - reading.at) > ZIGBEE_TEMP_MAX_AGE
         temp = {
             "value_c": reading.value_c,
             "at": reading.at.isoformat(),
-            "stale": stale,
-            "source": source,
+            "stale": unit.temp_stale(now),
+            "source": unit.temp_source(),
             "source_name": unit.temp_source_name(),
         }
     sched = unit.effective_schedule()
@@ -100,6 +103,7 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
     return {
         "id": unit.id,
         "name": unit.name,
+        "features": list(unit.cfg.features),
         "available": unit.available,
         "last_seen": unit.last_seen.isoformat() if unit.last_seen else None,
         # False => remote-only unit; the UI hides the temperature hero and the
@@ -118,10 +122,11 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
         # When the AC will shut itself down on its own off timer, whether the
         # schedule armed it or the UI did. None once it has elapsed.
         "off_timer_at": off_timer_at.isoformat() if off_timer_at else None,
-        # An armed on+off timer pair the AC has not started on yet; after the
-        # start it shows up as off_timer_at instead.
+        # An armed on timer (with its off time, if the plan has one) the AC
+        # has not started on yet; after the start it shows up as off_timer_at.
         "wake_plan": (
-            {"on_at": plan.on_at.isoformat(), "off_at": plan.off_at.isoformat()}
+            {"on_at": plan.on_at.isoformat(),
+             "off_at": plan.off_at.isoformat() if plan.has_off_time else None}
             if plan is not None and not plan.started(now) else None
         ),
         # The row's last-armed times and start settings, to prefill it.
@@ -150,7 +155,7 @@ def sensor_json(s: SensorState, now: datetime) -> dict:
         "temperature": None if t is None else {
             "value_c": t.value_c,
             "at": t.at.isoformat(),
-            "stale": s.live_temperature() is None or (now - t.at) > ZIGBEE_TEMP_MAX_AGE,
+            "stale": s.temperature_stale(now),
         },
         "illuminance": None if s.illuminance is None else {
             "lux": s.illuminance,
@@ -269,6 +274,43 @@ def _is_num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+SETTING_FIELDS = SETTING_KEYS
+SET_FIELDS = {"lights", "state", "color", "brightness_pct", "effect", "gradient",
+              "transition_s", *SETTING_FIELDS}
+
+
+def _check_setting(key: str, v: Any) -> str | None:
+    """Why `v` is not a valid value for the lamp setting `key`, or None."""
+    if key == "power_on_behavior":
+        return None if v in z2m_light.POWER_ON_BEHAVIORS else (
+            "power_on_behavior must be one of " + ", ".join(z2m_light.POWER_ON_BEHAVIORS))
+    if key == "power_on_brightness_pct":
+        return None if _is_int(v) and 1 <= v <= 100 else (
+            "power_on_brightness_pct must be an integer from 1 to 100")
+    if key == "power_on_kelvin":
+        return None if _is_int(v) and 1000 <= v <= 10000 else (
+            "power_on_kelvin must be an integer from 1000 to 10000")
+    if key == "identify":
+        return None if v is True else "identify must be true"
+    if key == "identify_effect":
+        return None if v in z2m_light.IDENTIFY_EFFECTS else (
+            "identify_effect must be one of " + ", ".join(z2m_light.IDENTIFY_EFFECTS))
+    if key == "effect_speed":
+        return None if _is_num(v) and 0 <= v <= 1 else "effect_speed must be a number from 0 to 1"
+    if key == "effect_color":
+        try:
+            Color.from_hex(v)
+        except ValueError:
+            return "effect_color must be a hex string like #rrggbb"
+        return None
+    if key == "gradient_style":
+        return None if v in z2m_light.GRADIENT_STYLES else (
+            "gradient_style must be one of " + ", ".join(z2m_light.GRADIENT_STYLES))
+    # gradient_scale, gradient_offset
+    return None if _is_num(v) and 0 <= v <= 31 and (v * 8) == int(v * 8) else (
+        f"{key} must be a number from 0 to 31 in steps of 0.125")
+
+
 def _check_ladder_body(body: Any) -> str | None:
     if not isinstance(body, dict) or not body:
         return "ladder body must be a non-empty object"
@@ -316,16 +358,37 @@ def _check_schedule_body(body: Any) -> str | None:
 
 def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, clock: Clock,
                light_registry: LightRegistry | None = None, lights: Any = None,
-               sensors: SensorRegistry | None = None, motion: Any = None) -> FastAPI:
+               sensors: SensorRegistry | None = None, motion: Any = None,
+               sensor_publish: Callable[[str, dict], None] | None = None,
+               feed: BridgeFeed | None = None) -> FastAPI:
     """``lights`` is the duck-typed LightController: command / resume / reapply.
     ``sensors`` defaults to the registry's own, which the units read.
     ``motion`` is the duck-typed MotionController: ids / state_json /
-    update_settings."""
+    update_settings. ``sensor_publish(sensor_id, changes)`` sends validated
+    sensor settings to the sensor's Z2M set topic. ``feed`` is the Matter
+    bridge's feed (wait / poke); every non-GET request pokes it."""
     if sensors is None:
         sensors = registry.sensors
     app = FastAPI()
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+    if feed is not None:
+
+        @app.middleware("http")
+        async def _poke_feed(request: Request, call_next):
+            # After the route has changed state, so the bridge sees the
+            # change without waiting for an MQTT echo or the next tick. The
+            # rebuild takes locks; keep it off the event loop.
+            response = await call_next(request)
+            if request.method != "GET":
+                try:
+                    await run_in_threadpool(feed.poke)
+                except Exception:
+                    # The change is made; the ticker retries within TICK_S.
+                    logger.exception("bridge feed poke after %s %s failed",
+                                     request.method, request.url.path)
+            return response
 
     def _unit_or_404(unit_id: str) -> Unit:
         try:
@@ -380,7 +443,16 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             "light_groups": _light_groups_json(now),
             "sensors": [sensor_json(sensors.get(sid), now) for sid in sensors.ids],
             "motion_lights": _motion_lights_json(now),
+            "matter_enabled": cfg.matter.enabled,
         }
+
+    @app.get("/api/bridge/devices")
+    def api_bridge_devices(after: int = 0, wait: int = 0) -> dict:
+        """The Matter bridge's long-poll (spec 8.1). A sync def: FastAPI runs
+        it in its threadpool, so a waiting poll never blocks the loop."""
+        if not cfg.matter.enabled or feed is None:
+            return _error(404, "the Matter bridge is not enabled (matter.enabled)")
+        return feed.wait(after, max(0, min(WAIT_MAX_S, wait)))
 
     def _motion_lights_json(now: datetime) -> list[dict]:
         out = []
@@ -399,60 +471,74 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         if not isinstance(body, dict):
             return _error(422, "settings body must be an object")
         try:
-            motion.update_settings(motion_id, body, clock.now())
+            source = ("matter" if request.headers.get("x-casatron-source") == "matter"
+                      else "ui")
+            motion.update_settings(motion_id, body, clock.now(), source=source)
         except (ValueError, ConfigError) as exc:
             return _error(422, str(exc))
         return {"ok": True}
 
+    @app.post("/api/sensors/{sensor_id}/settings")
+    async def api_sensor_settings(sensor_id: str, request: Request) -> dict:
+        if sensor_publish is None or sensor_id not in sensors.ids:
+            raise _NotFound(sensor_id, "sensor")
+        body = await request.json()
+        try:
+            changes = validate_sensor_settings(body)
+        except ValueError as exc:
+            return _error(422, str(exc))
+        sensor_publish(sensor_id, changes)
+        return {"ok": True}
+
     @app.post("/api/units/{unit_id}/command")
     async def api_command(unit_id: str, request: Request) -> dict:
+        # The page sends on every call, even a repeat (invariant 4); only the
+        # bridge route below drops a command that changes nothing.
         unit = _unit_or_404(unit_id)
         body = await request.json()
-        if not isinstance(body, dict) or not body:
-            return _error(422, "command body must be a non-empty object")
-
-        if "off_timer_min" in body:
-            # One body, one payload, one send: the off-unit case needs two
-            # frames five seconds apart, so it gets its own endpoint.
-            return _error(422, "use POST /api/units/{id}/off_timer")
-        if "on_timer_min" in body or "wake_mode" in body:
-            return _error(422, "use POST /api/units/{id}/wake_plan")
-
-        payload: dict[str, Any] = {}
-
-        if "mode" in body:
-            mode = body["mode"]
-            if mode not in VALID_COMMAND_MODES:
-                return _error(422, f"mode must be one of {sorted(VALID_COMMAND_MODES)}")
-            payload["mode"] = mode
-
-        if "target_c" in body:
-            try:
-                target_c = float(body["target_c"])
-            except (TypeError, ValueError):
-                return _error(422, "target_c must be a number")
-            if not SETPOINT_MIN_C <= target_c <= SETPOINT_MAX_C:
-                return _error(422, f"target_c must be between {SETPOINT_MIN_C} and {SETPOINT_MAX_C}")
-            payload["target_c"] = target_c
-
-        if "fan" in body:
-            fan = body["fan"]
-            if fan not in VALID_FAN_MODES:
-                return _error(422, f"fan must be one of {sorted(VALID_FAN_MODES)}")
-            payload["fan"] = fan
-
-        if "swing" in body:
-            swing = body["swing"]
-            if swing not in VALID_SWING_MODES:
-                return _error(422, f"swing must be one of {sorted(VALID_SWING_MODES)}")
-            payload["swing"] = swing
-
-        if not payload:
-            return _error(422, "no valid command fields provided")
-
+        try:
+            payload = validate_fields(unit, body, bridge=False)
+        except CommandError as exc:
+            return _error(422, str(exc))
         logger.info("command unit=%s payload=%s", unit_id, payload)
         verifier.send(unit, payload)
         return {"ok": True}
+
+    def _execute_plan(unit: Unit, plan: CommandPlan, source: str) -> None:
+        """Carry out ac_command's decision: at most one frame."""
+        logger.info(
+            "command unit=%s source=%s reason=%s payload=%s store=%s arm_off_min=%s clear=%s",
+            unit.id, source, plan.reason, plan.payload, plan.store,
+            plan.arm_off_timer_min, plan.clear,
+        )
+        if plan.payload is not None:
+            verifier.send(unit, plan.payload)
+        if plan.store:
+            full = unit.full_state(plan.store)
+            unit.set_desired_state({k: full[k] for k in DESIRED_FIELDS})
+        if plan.arm_off_timer_min:
+            scheduler.arm_off_timer(unit.id, plan.arm_off_timer_min,
+                                    delay_s=OFF_TIMER_FOLLOWUP_DELAY_S)
+        if plan.clear == "off_timer":
+            unit.clear_off_timer()
+        elif plan.clear == "wake_plan":
+            unit.clear_wake_plan()
+
+    @app.post("/api/bridge/units/{unit_id}/command")
+    async def api_bridge_command(unit_id: str, request: Request) -> dict:
+        """The only way the Matter bridge commands an AC (spec 8.2)."""
+        if not cfg.matter.enabled:
+            return _error(404, "the Matter bridge is not enabled (matter.enabled)")
+        unit = _unit_or_404(unit_id)
+        body = await request.json()
+        try:
+            fields = validate_fields(unit, body, bridge=True)
+        except CommandError as exc:
+            return _error(422, str(exc))
+        plan = plan_command(unit, fields, awaiting=verifier.is_awaiting(unit_id),
+                            now=clock.now())
+        _execute_plan(unit, plan, "matter")
+        return {"ok": True, "sent": plan.payload is not None, "reason": plan.reason}
 
     @app.post("/api/units/{unit_id}/schedule")
     async def api_schedule(unit_id: str, request: Request) -> dict:
@@ -480,8 +566,8 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
                 422, f"minutes must be between {OFF_TIMER_MIN_MIN} and {OFF_TIMER_MAX_MIN}"
             )
         # The AC's timer floors to 10-minute steps, so round half up here and
-        # report the effective time back: round() would make 45 into 40.
-        minutes = ((raw + OFF_TIMER_STEP_MIN // 2) // OFF_TIMER_STEP_MIN) * OFF_TIMER_STEP_MIN
+        # report the effective time back.
+        minutes = round_timer_min(raw)
         off_at = clock.now() + timedelta(minutes=minutes)
 
         mode = unit.state.get("mode")
@@ -574,6 +660,39 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         return {"ok": True, "on_at": on_at.isoformat(), "off_at": off_at.isoformat(),
                 "turned_off": turned_off}
 
+    @app.post("/api/units/{unit_id}/on_timer")
+    async def api_on_timer(unit_id: str, request: Request) -> dict:
+        """The AC's own on timer by itself: "on in N minutes", optionally in
+        `mode` (else the last running mode). One OFF frame carries it, so a
+        running unit turns off now."""
+        unit = _unit_or_404(unit_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _error(422, "on timer body must be an object")
+        extra = set(body) - {"minutes", "mode"}
+        if extra:
+            return _error(422, f"unknown fields {sorted(extra)}")
+        if body.get("minutes") == 0:
+            return _error(422, "minutes must be at least 10; DELETE cancels")
+        fields = {"on_timer_min": body.get("minutes")}
+        if "mode" in body:
+            fields["mode"] = body["mode"]
+        try:
+            fields = validate_fields(unit, fields, bridge=True)
+        except CommandError as exc:
+            return _error(422, str(exc).replace("on_timer_min", "minutes"))
+        now = clock.now()
+        turned_off = unit.state.get("mode") not in (None, "off")
+        plan = plan_command(unit, fields, awaiting=verifier.is_awaiting(unit_id), now=now)
+        _execute_plan(unit, plan, "page")
+        on_at = now + timedelta(minutes=fields["on_timer_min"])
+        return {"ok": True, "on_at": on_at.isoformat(), "turned_off": turned_off}
+
+    @app.delete("/api/units/{unit_id}/on_timer")
+    async def api_cancel_on_timer(unit_id: str) -> dict:
+        # An on timer is recorded as a wake plan, so it cancels like one.
+        return await api_cancel_wake_plan(unit_id)
+
     @app.delete("/api/units/{unit_id}/wake_plan")
     async def api_cancel_wake_plan(unit_id: str) -> dict:
         unit = _unit_or_404(unit_id)
@@ -661,7 +780,7 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         body = await request.json()
         if not isinstance(body, dict):
             return _error(422, "set body must be an object")
-        extra = set(body) - {"lights", "state", "color", "brightness_pct"}
+        extra = set(body) - SET_FIELDS
         if extra:
             return _error(422, f"unknown fields {sorted(extra)}")
         names = None
@@ -708,15 +827,61 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
                     color = Color(kelvin=c["kelvin"])
                 except ValueError as exc:
                     return _error(422, str(exc))
-        if state is None and color is None and bri is None:
-            return _error(422, "one of state, color, brightness_pct is required")
-        if state == "off" and (color is not None or bri is not None):
-            return _error(422, "state off cannot be combined with color or brightness_pct")
-        logger.info("light set group=%s lights=%s state=%s color=%s brightness_pct=%s",
-                    group_id, names, state, color, bri)
+        extras: dict[str, Any] = {}
+        if "effect" in body:
+            eff = body["effect"]
+            if not isinstance(eff, str) or (eff != "none" and eff not in patterns_mod.HUE_EFFECTS):
+                return _error(422, "effect must be 'none' or one of "
+                                   + ", ".join(patterns_mod.HUE_EFFECTS))
+            extras["effect"] = eff
+        if "gradient" in body:
+            gr = body["gradient"]
+            if (not isinstance(gr, list)
+                    or not 2 <= len(gr) <= patterns_mod.GRADIENT_MAX):
+                return _error(422, f"gradient must be a list of 2 to "
+                                   f"{patterns_mod.GRADIENT_MAX} hex colours")
+            try:
+                extras["gradient"] = tuple(Color.from_hex(h) for h in gr)
+            except ValueError as exc:
+                return _error(422, str(exc))
+        if "transition_s" in body:
+            ts = body["transition_s"]
+            if not _is_num(ts) or not 0 <= ts <= 300:
+                return _error(422, "transition_s must be a number from 0 to 300")
+            extras["transition_s"] = ts
+        settings: dict[str, Any] = {}
+        for key in SETTING_FIELDS:
+            if key not in body:
+                continue
+            v = body[key]
+            msg = _check_setting(key, v)
+            if msg:
+                return _error(422, msg)
+            settings[key] = v
+        if (state is None and color is None and bri is None and not settings
+                and "effect" not in extras and "gradient" not in extras):
+            return _error(422, "one of state, color, brightness_pct, effect, gradient "
+                               "or a lamp setting is required")
+        if state == "off" and (color is not None or bri is not None
+                               or "effect" in extras or "gradient" in extras):
+            return _error(422, "state off cannot be combined with color, brightness_pct, "
+                               "effect or gradient")
+        if "effect" in extras and (color is not None or "gradient" in extras):
+            return _error(422, "effect cannot be combined with color or gradient")
+        if "gradient" in extras and color is not None:
+            return _error(422, "gradient cannot be combined with color")
+        if extras.get("effect") == "none" and bri is not None:
+            return _error(422, "effect none cannot be combined with brightness_pct")
+        if settings:
+            extras["settings"] = settings
+        if request.headers.get("x-casatron-source") == "matter":
+            extras["source"] = "matter"
+        logger.info("light set group=%s lights=%s state=%s color=%s brightness_pct=%s %s",
+                    group_id, names, state, color, bri, extras)
         try:
             lights.set_lights(group_id, clock.now(), lights=names, state=state,
-                              color=color, brightness_pct=bri, color_name=color_name)
+                              color=color, brightness_pct=bri, color_name=color_name,
+                              **extras)
         except (ValueError, KeyError) as exc:
             return _error(422, str(exc))
         return {"ok": True}

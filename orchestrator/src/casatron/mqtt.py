@@ -18,7 +18,8 @@ from typing import Callable
 
 import paho.mqtt.client as paho
 
-from casatron.config import LightGroupConfig, MotionLightConfig, MqttConfig
+from casatron import z2m_light
+from casatron.config import EXTRA_FIELDS, LightGroupConfig, MotionLightConfig, MqttConfig
 from casatron.lights import LightRegistry
 from casatron.registry import Registry, TempReading
 from casatron.sensors import SensorRegistry
@@ -54,6 +55,11 @@ def climate_set_topic(device: str, object_id: str) -> str:
     Payload is JSON, e.g. {"mode": "cool", "target_c": 22.0, "fan": "auto"}.
     """
     return f"{device}/climate/{object_id}/set"
+
+
+def climate_extras_state_topic(device: str, object_id: str) -> str:
+    """Retained JSON of the seven extra IR flags, published after every transmit."""
+    return f"{device}/climate/{object_id}/extras/state"
 
 
 def climate_state_topic(device: str, object_id: str, field: str) -> str:
@@ -117,6 +123,20 @@ def publish_light_command(client: MqttClient, group: LightGroupConfig, payload: 
         client.publish_json(z2m_set_topic(name), payload)
 
 
+def sensor_settings_payload(changes: dict) -> dict:
+    """A Z2M /set payload for a motion sensor's settings. `identify: true`
+    becomes the identify command (built in z2m_light, the one place that
+    knows it); everything else goes as-is."""
+    out = {k: v for k, v in changes.items() if k != "identify"}
+    if changes.get("identify") is True:
+        out.update(z2m_light.identify())
+    return out
+
+
+def publish_sensor_settings(client: MqttClient, sensor_id: str, changes: dict) -> None:
+    client.publish_json(z2m_set_topic(sensor_id), sensor_settings_payload(changes))
+
+
 Z2M_BRIDGE_EVENT_TOPIC = f"{Z2M_BASE}/bridge/event"   # device_joined/announce/interview...
 
 
@@ -144,6 +164,8 @@ class MqttClient:
     def __init__(self, cfg: MqttConfig, client_id: str = "casatron"):
         self._cfg = cfg
         self._handlers: list[tuple[str, Handler]] = []
+        # Called with no arguments after every dispatch (the bridge feed's poke).
+        self._listeners: list[Callable[[], None]] = []
         # Handlers that also want the message's retain flag (see subscribe).
         self._retain_aware: set = set()
         self._connected = threading.Event()
@@ -176,6 +198,11 @@ class MqttClient:
         if self._connected.is_set():
             self._client.subscribe(topic_filter, qos=1)
 
+    def add_listener(self, fn: Callable[[], None]) -> None:
+        """Call `fn()` after every dispatch, once its handlers have run. A
+        listener that raises is logged and does not stop the others."""
+        self._listeners.append(fn)
+
     def publish(self, topic: str, payload: str, retain: bool = False) -> None:
         self._client.publish(topic, payload, qos=1, retain=retain)
 
@@ -191,7 +218,7 @@ class MqttClient:
         registered filter matches. Public so tests can drive it directly
         without a broker. A handler that raises is logged and does not
         prevent other handlers from running. `retain` reaches only handlers
-        subscribed with with_retain=True.
+        subscribed with with_retain=True. Listeners (add_listener) run last.
         """
         for topic_filter, handler in self._handlers:
             if paho.topic_matches_sub(topic_filter, topic):
@@ -204,6 +231,11 @@ class MqttClient:
                     logger.exception(
                         "handler for filter %r raised while handling topic %r", topic_filter, topic
                     )
+        for listener in self._listeners:
+            try:
+                listener()
+            except Exception:
+                logger.exception("dispatch listener %r raised after topic %r", listener, topic)
 
     # -- paho callbacks (CallbackAPIVersion.VERSION2 signatures) --------
 
@@ -288,6 +320,7 @@ def bind_units(client: MqttClient, registry: Registry, verifier, clock, ir_check
                     unit.state[field] = payload
                     if field == "mode":
                         unit.persist_last_mode(payload)
+                        unit.persist_last_active_mode(payload)
                         if payload == "off":
                             # The node flips its climate entity to off when the
                             # AC's own off timer elapses -- the only positive
@@ -305,6 +338,30 @@ def bind_units(client: MqttClient, registry: Registry, verifier, clock, ir_check
             client.subscribe(
                 climate_state_topic(device, unit.cfg.climate_object_id, field), on_field_state
             )
+
+        _bind_extras(client, unit, verifier, clock)
+
+
+def _bind_extras(client: MqttClient, unit, verifier, clock) -> None:
+    def on_extras(topic: str, payload: str) -> None:
+        try:
+            data = json.loads(payload)
+        except ValueError:
+            logger.warning("unit %s: unparseable extras payload %r", unit.id, payload)
+            return
+        if not isinstance(data, dict):
+            logger.warning("unit %s: unexpected extras payload %r", unit.id, payload)
+            return
+        unit.last_seen = clock.now()
+        unit.extras_seen = True
+        for field in EXTRA_FIELDS:
+            value = data.get(field)
+            if isinstance(value, bool):
+                unit.state[field] = value
+                verifier.on_state(unit.id, field, "true" if value else "false")
+
+    client.subscribe(
+        climate_extras_state_topic(unit.cfg.id, unit.cfg.climate_object_id), on_extras)
 
 
 def _parse_z2m_json(what: str, payload: str) -> dict | None:
@@ -332,7 +389,8 @@ def _parse_availability(what: str, payload: str) -> bool | None:
     return None
 
 
-def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, clock) -> None:
+def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, clock,
+                      feed=None) -> None:
     """Subscribe every light group's Z2M topics (group state, each light's and
     the remote's availability, remote state) and route them into the group's
     live attributes and the (duck-typed) controller, which need only provide
@@ -341,6 +399,9 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
     Malformed payloads are logged and ignored; nothing raises out of a handler.
     A retained remote message is a replay of an old press: its battery reading
     is kept but its action is never acted on. Group state is live either way.
+    `feed` (the Matter bridge feed, optional) gets every live remote action
+    raw, as `feed.add_remote_event(remote, action, now)`, before the
+    semantic mapping below drops the ones Casatron does not act on.
     """
     for group in registry.groups:
         gid = group.id
@@ -353,6 +414,7 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
             if state not in ("ON", "OFF"):
                 logger.warning("group %s: ignoring state payload %r", group.id, payload)
                 return
+            group.group_state = data
             group.reported_on = state == "ON"
             brightness = data.get("brightness")
             if isinstance(brightness, int) and not isinstance(brightness, bool):
@@ -405,6 +467,8 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
                 # history, not a button press: never act on it.
                 logger.info("remote %s: ignoring retained action %r", remote, action)
                 return
+            if feed is not None:
+                feed.add_remote_event(remote, action, clock.now())
             semantic = REMOTE_ACTIONS.get(action)
             if semantic is None:
                 logger.debug("remote %s: ignoring action %r", remote, action)
@@ -436,7 +500,9 @@ def bind_motion_lights(client: MqttClient, configs: list[MotionLightConfig], con
     """Subscribe each motion light's sensors (Z2M device state, retained) and
     its lights' availability, and route them into the (duck-typed)
     controller's `.on_sensor(motion_id, sensor, occupied, lux, now, retained)`
-    and `.on_strip_availability(motion_id, online, light)`. `occupied` is the
+    `.on_strip_availability(motion_id, online, light)` and
+    `.on_strip_state(motion_id, light, data)` (the light's Z2M state, for its
+    own settings). `occupied` is the
     message's boolean `occupancy` and `lux` its numeric `illuminance`, each
     None when absent or malformed; a message with neither is ignored."""
     for cfg in configs:
@@ -467,6 +533,14 @@ def bind_motion_lights(client: MqttClient, configs: list[MotionLightConfig], con
                     controller.on_strip_availability(mid, online, light, clock.now())
 
             client.subscribe(z2m_availability_topic(light), on_light_avail)
+
+            def on_strip_state(topic: str, payload: str, retain: bool, mid=cfg.id,
+                               light=light) -> None:
+                data = _parse_z2m_json(f"motion light {light}", payload)
+                if data is not None:
+                    controller.on_strip_state(mid, light, data)
+
+            client.subscribe(z2m_state_topic(light), on_strip_state, with_retain=True)
 
     owners: dict[str, list[str]] = {}
     for cfg in configs:

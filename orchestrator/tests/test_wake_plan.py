@@ -338,6 +338,49 @@ def test_unit_json_before_and_after_the_start(registry, clock):
     }
 
 
+def test_wake_plan_without_off_time_shows_on_only(registry, clock):
+    """An on timer by itself (the bridge's On timer) is a plan with no off time."""
+    u = registry.get(UNIT_ID)
+    u.state = {"mode": "off"}
+    v = Verifier(registry, Recorder(), clock)
+
+    v.send(u, {"mode": "off", "wake_mode": "cool", "on_timer_min": 60})
+
+    plan = u.wake_plan(clock.now())
+    assert plan.has_off_time is False
+    data = unit_json(u, clock.now())
+    assert data["wake_plan"] == {"on_at": (clock.now() + timedelta(minutes=60)).isoformat(),
+                                 "off_at": None}
+    assert (u.timer_minutes("on"), u.timer_minutes("off")) == (60, None)
+
+    clock.advance(61 * 60)  # it started itself: no plan, no "Off at"
+    after = unit_json(u, clock.now())
+    assert after["wake_plan"] is None
+    assert after["off_timer_at"] is None
+
+
+def test_timer_minutes_follow_the_records(registry, clock):
+    u = registry.get(UNIT_ID)
+    u.state = {"mode": "off"}
+    v = Verifier(registry, Recorder(), clock)
+
+    v.send(u, {"mode": "off", "wake_mode": "cool", "on_timer_min": 330, "off_timer_min": 570})
+    assert (u.timer_minutes("on"), u.timer_minutes("off")) == (330, 570)
+    v.send(u, {"mode": "off"})  # the AC's cancel shape
+    assert (u.timer_minutes("on"), u.timer_minutes("off")) == (None, None)
+
+    u.state = {"mode": "cool"}
+    v.send(u, {"mode": "cool", "off_timer_min": 120})
+    assert (u.timer_minutes("on"), u.timer_minutes("off")) == (None, 120)
+    v.send(u, {"fan": "low"})  # a short frame leaves the AC counting down
+    assert u.timer_minutes("off") == 120
+    v.send(u, {"mode": "cool", "off_timer_min": 0})
+    assert u.timer_minutes("off") is None
+    v.send(u, {"mode": "cool", "off_timer_min": 60})
+    u.clear_off_timer()  # e.g. the node reported off when the timer elapsed
+    assert u.timer_minutes("off") is None
+
+
 def test_cancel_before_start_sends_one_off(web, registry, clock):
     client, verifier = web
     u = registry.get(UNIT_ID)

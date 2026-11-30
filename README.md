@@ -127,6 +127,19 @@ unchanged: one look at `on_time`. A Zigbee reading counts only once a live
 (not retained) report arrives and goes stale after 70 minutes; the sensors
 report any 0.1 °C change and at least hourly (`docs/zigbee-setup.md`).
 
+Per-lamp and per-group settings go through the same `POST /api/lights/{id}/set`:
+besides `lights`, `state`, `color` and `brightness_pct` it takes `effect` (a
+configured effect, or `"none"`), `gradient` (2 to 9 hex colours),
+`transition_s` (0..300), `power_on_behavior`, `power_on_brightness_pct`,
+`power_on_kelvin`, `identify` and `identify_effect`, `effect_speed`,
+`effect_color`, `gradient_style`, `gradient_scale` and `gradient_offset`. A
+light's usable colour-temperature span is `color_temp_range` in config
+(mireds, default 153 to 500; a map of light to `[min, max]` on a light group, a
+plain `[min, max]` on a motion light). The Matter bridge marks its requests
+with the header `X-Casatron-Source: matter`. A level, colour or effect write
+from SmartThings to a lamp that is off does not turn it on; an on command, or
+one that carries an on/off (WithOnOff), does.
+
 Z2M topics used (base `zigbee2mqtt`; shapes live in `casatron/mqtt.py`):
 
 - publishes `zigbee2mqtt/<light>/set`, one per light (a group listing no
@@ -210,13 +223,26 @@ stale intermediate values, and a missed final blast could strand the AC in a
 mixed state. Casatron therefore sends every command — including plain on/off —
 as one JSON publish (`{"mode":"cool","target_c":22.0,"fan":"auto","swing":"off"}`)
 so the casita builds a single `ClimateCall` and transmits once. Every publish
-carries all four fields: Casatron persists the full desired state per unit
+carries all eleven `DESIRED_FIELDS` (`mode`, `target_c`, `fan`, `swing`, `quiet`,
+`sleep`, `powerful`, `econo`, `breeze`, `display`, `ion`): Casatron persists the full desired state per unit
 (SQLite `desired_state`) and merges each partial UI or scheduler command over
 it, so the node never fills in a field from its own memory and a frame can
 only contain what Casatron decided. On a fresh store the record is seeded
 from the node's last-transmitted state, then from the configured schedule
 settings with swing off. The individual command topics stay enabled on the node for manual
 `mosquitto_pub` debugging, but the orchestrator never publishes to them.
+
+The last seven fields are on/off IR flags that seed `false`. `fan` also takes
+`turbo` (a fan code in the same frame, confirmed on the existing
+`.../fan_mode/state` topic as `turbo`). Another one-shot field, `"clean_toggle":
+true`, sends the unit's self-clean toggle (clean is a toggle in the protocol,
+not a state); it is never persisted and never awaited. The node confirms the
+seven flags on a retained topic, `<device>/climate/<object_id>/extras/state`,
+published after every transmit:
+`{"quiet":false,"sleep":false,"powerful":false,"econo":false,"breeze":false,"display":false,"ion":false}`.
+The old firmware never publishes it, so Casatron refuses `turbo` until the node
+has reported extras once. The verifier reads the node's `heat_cool` mode as
+`auto`, so an Auto command confirms.
 
 One extra field: `"off_timer_min": N` arms the AC's own off timer (N minutes
 from now, 10-minute resolution, max 24h; 0 clears it) on the same IR frame as
@@ -306,6 +332,80 @@ lines as a smoke check. It's idempotent; re-run it any time.
 After the first deploy, edit `/etc/casatron/config.yaml` on the Pi directly
 for schedule/unit changes that should ship as defaults (day-to-day tweaks
 belong in the UI instead, since those persist to SQLite already).
+
+## SmartThings (Matter bridge)
+
+`matter/` is a separate Node service (matter.js, `casatron-matter`) that
+presents Casatron to SmartThings as one Matter bridge. Your SmartThings hub
+commissions it; every light, group, sensor, remote, the stairs light and each AC
+appear as devices. It talks only to Casatron's HTTP API and never touches MQTT.
+Design: `docs/superpowers/specs/2026-11-29-matter-bridge-design.md`.
+
+Not goals: no cloud, no second source of truth (Casatron decides, the bridge
+mirrors), no automatic AC transmissions (an AC command goes out only in
+response to a controller command: no queue, no retry, no replay), and no
+control surface of its own (its page is read-only).
+
+**Enable it in Casatron.** The bridge's inventory comes from the `matter:` block
+of `/etc/casatron/config.yaml`; without `enabled: true` the `/api/bridge/*`
+routes return 404 and the bridge idles.
+
+```yaml
+matter:
+  enabled: true
+  exclude: []                   # Casatron ids to keep out of SmartThings
+  layout: composed              # or flat; switching later re-creates the devices once
+  gradient_stops: 5             # per gradient lamp, 2..9
+  ac_off_timer_presets_min: []  # optional extra one-tap off-timer switches
+```
+
+Per AC, `features:` on the unit picks which IR functions are exposed (names in
+`config.example.yaml`). The default is `[turbo, quiet, sleep, on_timer,
+off_timer]`. Powerful, econo, breeze, display, ion and clean are encoded in the
+frames but exposed only once a go-live capture confirms the remote has them
+(`docs/wiring.md`, "Remote functions").
+
+**Go-live order: firmware first, then Casatron, then the bridge.** Flash the
+node (it adds the extras topic and the new IR bits), `make deploy` Casatron
+with the `matter:` block, then `make deploy-matter`. Casatron refuses turbo until the
+node has reported extras once, which the old firmware never does. The full
+checklist is in `docs/superpowers/plans/2026-11-29-matter-bridge.md`.
+
+**Deploying the bridge** is `make deploy-matter PI_HOST=<user>@<pi-host>`,
+deliberately separate from `make deploy`: restarting the bridge makes every
+device blink offline in SmartThings, so it is not bounced on every Casatron
+deploy. It rsyncs `matter/` to `/opt/casatron/matter`, runs `npm ci` only when
+the lock file changed, installs `casatron-matter.service` and restarts it.
+State (fabric keys, passcode, endpoint numbers) lives in
+`/var/lib/casatron-matter`, outside the rsync target.
+
+**Pairing.** The page at `http://raspberrypi.local:8484/` shows the manual code
+and QR only while the bridge is uncommissioned. `make matter-pair` prints the
+bare 11-digit code, or says it is already commissioned. In SmartThings: Add
+device, Matter, then the manual code, with your SmartThings hub as the commissioner.
+matter.js closes the pairing window 48 hours after the bridge starts if nobody
+has paired. To pair later, restart it first:
+`sudo systemctl restart casatron-matter`.
+
+**Identity.** Each endpoint's id comes from the Casatron id and the part, never
+from list position, and endpoint numbers survive restarts and AC feature
+changes. A device that drops out of Casatron's feed stays in SmartThings as
+unreachable for 24 hours, across restarts, and is then removed. If Casatron
+itself is unreachable for 30 seconds every device shows unreachable.
+
+**Backup and reset.** `make matter-backup PI_HOST=...` writes
+`backups/casatron-matter-<date>.tar.gz` (gitignored, mode 0600; it holds the
+fabric keys). `make matter-reset PI_HOST=...` asks you to type `RESET`, then
+erases the bridge's state; delete the bridge in SmartThings and pair again.
+
+**Memory.** The service runs node with `--max-old-space-size=128` under
+`MemoryHigh=260M` and `MemoryMax=340M` on the Pi 3. With everything exposed
+there are many endpoints; steady memory is measured at go-live (over 260 MB
+means rethinking the runtime, not the scope).
+
+Make targets: `matter-test` (npm test and typecheck), `matter-run-local`
+(against a local Casatron on :8080), `deploy-matter`, `matter-pair`,
+`matter-backup`, `matter-reset`.
 
 ## Firmware
 

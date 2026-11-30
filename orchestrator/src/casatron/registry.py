@@ -12,6 +12,8 @@ from datetime import datetime, timedelta
 
 from casatron import suspend
 from casatron.config import (
+    DESIRED_FIELDS,
+    EXTRA_FIELDS,
     TEMP_SOURCE_NODE,
     TEMP_SOURCE_NONE,
     Config,
@@ -34,6 +36,9 @@ logger = logging.getLogger(__name__)
 # How old a node sensor's reading may be for the gate (a Zigbee sensor's
 # limit is sensors.ZIGBEE_TEMP_MAX_AGE).
 TEMP_MAX_AGE = timedelta(minutes=10)
+# How old a node sensor's reading may be before the page and the Matter feed
+# show it as stale.
+TEMP_STALE_AFTER = timedelta(minutes=5)
 
 _TIME_KEYS = {"schedule.on_time", "schedule.off_time"}
 SCHEDULE_KEYS = {
@@ -59,6 +64,9 @@ class Unit:
         self.last_commanded: dict | None = None
         self.state: dict = {}  # confirmed mirror: mode/target_c/fan/swing
         self.unconfirmed: bool = False
+        # True once the node has published its extras topic: only then does the
+        # verifier await the extra IR fields (older firmware never reports them).
+        self.extras_seen: bool = False
 
     @property
     def id(self) -> str:
@@ -115,6 +123,17 @@ class Unit:
         if src in (TEMP_SOURCE_NODE, TEMP_SOURCE_NONE):
             return self.source_reading()
         return self._sensors.get(src).live_temperature()
+
+    def temp_stale(self, now: datetime) -> bool:
+        """Whether source_reading() is too old (or, for a Zigbee sensor, not
+        live) to show as the room's temperature now."""
+        reading = self.source_reading()
+        if reading is None:
+            return True
+        src = self.temp_source()
+        if src == TEMP_SOURCE_NODE:
+            return now - reading.at > TEMP_STALE_AFTER
+        return self._sensors.get(src).temperature_stale(now)
 
     def temp_max_age(self) -> timedelta:
         return TEMP_MAX_AGE if self.temp_source() == TEMP_SOURCE_NODE else ZIGBEE_TEMP_MAX_AGE
@@ -201,7 +220,18 @@ class Unit:
         self._store.set_off_timer(self.id, off_at)
 
     def clear_off_timer(self) -> None:
+        """Drop the off_timers row and its minutes, unless a wake plan with an
+        off time holds the "off" minutes (an on+off plan has no off_timers
+        row). The node's OFF echo of the frame that armed the plan lands
+        here; a plan that has started is cleared right after by
+        clear_wake_plan, which then drops the minutes."""
         self._store.clear_off_timer(self.id)
+        if not self._plan_has_off_time():
+            self._store.clear_timer_minutes(self.id, "off")
+
+    def _plan_has_off_time(self) -> bool:
+        row = self._store.get_wake_plan(self.id)
+        return row is not None and WakePlan(on_at=row[0], off_at=row[1]).has_off_time
 
     def wake_plan(self, now: datetime) -> WakePlan | None:
         """The armed on+off timer pair, until its off time passes."""
@@ -214,7 +244,21 @@ class Unit:
         self._store.set_wake_plan(self.id, on_at, off_at)
 
     def clear_wake_plan(self) -> None:
+        """Drop the plan, its on-timer minutes, and its off-timer minutes when
+        the plan held the off time (no off_timers row: that row's minutes are
+        its own)."""
+        if self._store.get_off_timer(self.id) is None:
+            self._store.clear_timer_minutes(self.id, "off")
         self._store.clear_wake_plan(self.id)
+        self._store.clear_timer_minutes(self.id, "on")
+
+    def timer_minutes(self, kind: str) -> int | None:
+        """The duration the "off" or "on" timer was last armed with; cleared
+        with its record (clear_off_timer / clear_wake_plan)."""
+        return self._store.get_timer_minutes(self.id, kind)
+
+    def set_timer_minutes(self, kind: str, minutes: int) -> None:
+        self._store.set_timer_minutes(self.id, kind, minutes)
 
     def wake_plan_settings(self) -> dict:
         """What the wake plan row last armed, to prefill it: the on/off wall
@@ -238,6 +282,48 @@ class Unit:
 
     def persist_last_mode(self, mode: str) -> None:
         self._store.set_last_mode(self.id, mode)
+
+    def last_active_mode(self) -> str:
+        """The last non-off mode the AC ran in, else the schedule's mode."""
+        return self._store.get_last_active_mode(self.id) or self.effective_schedule().mode
+
+    def persist_last_active_mode(self, mode: str) -> None:
+        if mode != "off":
+            self._store.set_last_active_mode(self.id, mode)
+
+    def has_feature(self, name: str) -> bool:
+        return name in self.cfg.features
+
+    def full_state(self, payload: dict) -> dict:
+        """Merge a possibly partial command over Casatron's desired state.
+
+        Seeding order when a field has never been recorded: the node's
+        confirmed mirror (the last thing it transmitted, the best available
+        guess on a fresh store), then the unit's configured schedule settings
+        with swing off and every extra flag off. After the first send,
+        Casatron's record wins forever. Fields outside DESIRED_FIELDS (timers,
+        wake_mode, clean_toggle) pass through untouched.
+        """
+        desired = self.desired_state()
+        sched = self.cfg.schedule
+        defaults = {
+            "mode": sched.mode, "target_c": sched.setpoint_c, "fan": sched.fan,
+            "swing": "off", **{f: False for f in EXTRA_FIELDS},
+        }
+        full: dict = {}
+        for field in DESIRED_FIELDS:
+            if field in payload:
+                full[field] = payload[field]
+            elif field in desired:
+                full[field] = desired[field]
+            elif self.state.get(field) is not None:
+                full[field] = self.state[field]
+            else:
+                full[field] = defaults[field]
+        for name, value in payload.items():
+            if name not in DESIRED_FIELDS:
+                full[name] = value
+        return full
 
     def desired_state(self) -> dict:
         """Casatron's own record of the full climate state it last sent."""

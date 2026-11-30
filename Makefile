@@ -6,7 +6,7 @@ PI_HOST ?= pi@raspberrypi.local
 DEVICE ?= casita-1      # which firmware/<device>/ to flash
 MOSQ_PORT ?= 18830
 
-.PHONY: venv test integration run-local fake-casita fake-z2m deploy flash firmware-test
+.PHONY: venv test integration run-local fake-casita fake-z2m deploy flash firmware-test matter-test matter-run-local deploy-matter matter-pair matter-backup matter-reset
 
 venv:
 	$(PY) -m venv $(VENV)
@@ -48,3 +48,35 @@ firmware-test:
 	firmware/tests/.build/test_samsung_aqv_frame
 	$(CC) -std=c11 -Wall -Wextra -Werror -o firmware/tests/.build/test_samsung_aqv_decode firmware/tests/test_samsung_aqv_decode.c
 	firmware/tests/.build/test_samsung_aqv_decode
+	$(CC) -std=c11 -Wall -Wextra -Werror -o firmware/tests/.build/test_samsung_aqv_captures firmware/tests/test_samsung_aqv_captures.c
+	firmware/tests/.build/test_samsung_aqv_captures
+
+# Matter bridge (SmartThings). Separate from `make deploy`: restarting it makes
+# every device blink offline in SmartThings.
+matter-test:
+	cd matter && npm test && npm run typecheck
+
+matter-run-local:
+	cd matter && CASATRON_URL=http://127.0.0.1:8080 MATTER_STORAGE_PATH=$(CURDIR)/.matter-local node src/main.ts
+
+deploy-matter:
+	./deploy/deploy-matter.sh $(PI_HOST)
+
+# Read-only: fetches the bridge's status JSON and prints the manual code.
+matter-pair:
+	@out=$$(ssh $(PI_HOST) curl -sf http://127.0.0.1:8484/status.json) || { echo "Bridge unreachable (ssh or status page failed)"; exit 1; }; \
+	code=$$(printf '%s' "$$out" | sed -n 's/.*"manualCode": *"\([^"]*\)".*/\1/p'); \
+	if [ -n "$$code" ]; then echo "$$code"; else echo "No pairing code: already commissioned (run make matter-reset to re-pair)"; fi
+
+# The storage holds fabric keys; backups/ is gitignored.
+matter-backup:
+	@umask 077; mkdir -p backups; f=backups/casatron-matter-$$(date +%F-%H%M).tar.gz; \
+	if ssh $(PI_HOST) sudo tar -C /var/lib -czf - casatron-matter > "$$f.part"; then \
+	mv "$$f.part" "$$f" && echo "Wrote $$f"; \
+	else echo "Backup failed; partial $$f.part left behind, not a valid backup"; exit 1; fi
+
+matter-reset:
+	@read -r -p "Type RESET to erase the Matter pairing: " ans; \
+	if [ "$$ans" != "RESET" ]; then echo "Aborted."; exit 1; fi; \
+	ssh $(PI_HOST) 'sudo systemctl stop casatron-matter; sudo find /var/lib/casatron-matter -mindepth 1 -delete; rc=$$?; sudo systemctl start casatron-matter; exit $$rc' || { echo "Reset failed"; exit 1; }; \
+	echo "Now delete the Casatron bridge in SmartThings, then pair again."

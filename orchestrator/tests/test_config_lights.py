@@ -205,3 +205,29 @@ def test_light_names_and_display_name(tmp_path):
 def test_light_names_unknown_light_rejected(tmp_path):
     with pytest.raises(ConfigError, match="desk"):
         load(tmp_path, LIGHTS_YAML + "    light_names: {desk: Desk}\n")
+
+
+def test_config_color_temp_range(tmp_path):
+    g = load(tmp_path, LIGHTS_YAML + "    color_temp_range: {play_left: [50, 1000]}\n"
+             ).light_groups[0]
+    assert g.mired_range("play_left") == (50, 1000)
+    assert g.mired_range("floor_lamp") == (153, 500)
+    hash(g)
+    with pytest.raises(ConfigError, match="desk"):
+        load(tmp_path, LIGHTS_YAML + "    color_temp_range: {desk: [50, 1000]}\n")
+    for bad in ("[500, 153]", "[300, 300]", "[10, 500]", "[153, 2000]", "[153]", "[1.5, 500]"):
+        with pytest.raises(ConfigError):
+            load(tmp_path, LIGHTS_YAML + f"    color_temp_range: {{play_left: {bad}}}\n")
+
+
+def test_motion_light_color_temp_range(tmp_path):
+    text = LIGHTS_YAML + """\
+motion_lights:
+  - {id: stairs, lights: [strip], sensors: [s], color_temp_range: [50, 1000]}
+  - {id: hall, lights: [bulb], sensors: [s]}
+"""
+    m = load(tmp_path, text).motion_lights
+    assert m[0].color_temp_range == (50, 1000) and m[0].mired_range() == (50, 1000)
+    assert m[1].color_temp_range is None and m[1].mired_range() == (153, 500)
+    with pytest.raises(ConfigError):
+        load(tmp_path, text.replace("[50, 1000]", "[1000, 50]"))

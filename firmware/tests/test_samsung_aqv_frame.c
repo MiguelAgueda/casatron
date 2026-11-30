@@ -43,8 +43,9 @@ static void expect_frame(const char *label, const uint8_t *got, size_t got_len,
 
 int main(void) {
   uint8_t out[SAMSUNG_AQV_EXT_LEN];
-  samsung_aqv_state_t st;
-  samsung_aqv_timers_t tm;
+  /* Zeroed so every field not set below (the extras) stays 0 = today's bytes. */
+  samsung_aqv_state_t st = {0};
+  samsung_aqv_timers_t tm = {0};
   size_t n;
 
   /* IRSamsungAc::sendOff(): power off, cool, 24C, fan auto, swing off. */
@@ -186,6 +187,80 @@ int main(void) {
     samsung_aqv_encode_short(&st, out);
     if (out[11] != 0xE0) { failures++; printf("FAIL temp clamp high (byte11=%02X)\n", out[11]); }
     else printf("ok   temp clamps to 30C\n");
+  }
+
+  /* Remote functions beyond mode/temp/fan/swing, bit positions from
+   * IRremoteESP8266's SamsungProtocol. Hand-computed from the bit map plus the
+   * section checksum rule; the base state is the OEM capture above (cool 26C,
+   * fan high, swing V, power on), short frame unless noted. Each case starts
+   * from that base with every extra zero. */
+  {
+    static const samsung_aqv_state_t base = {
+        .power = 1, .mode = SAMSUNG_AQV_MODE_COOL, .temp_c = 26,
+        .fan = SAMSUNG_AQV_FAN_HIGH, .swing = SAMSUNG_AQV_SWING_V};
+    const samsung_aqv_timers_t no_timers = {0};
+
+    const uint8_t want_quiet[] = {0x02, 0x82, 0x0F, 0x00, 0x00, 0x20, 0xF0,
+                                  0x01, 0x12, 0xAF, 0x01, 0xA0, 0x1A, 0xF0};
+    st = base; st.quiet = 1;
+    n = samsung_aqv_encode_short(&st, out);
+    expect_frame("quiet sets header byte 5 bit 5", out, n, want_quiet, sizeof want_quiet);
+
+    const uint8_t want_sleep[] = {0x02, 0x82, 0x0F, 0x00, 0x00, 0x10, 0xF0,
+                                  0x01, 0x12, 0xAF, 0x01, 0xA0, 0x1A, 0xF0};
+    st = base; st.sleep = 1;
+    n = samsung_aqv_encode_short(&st, out);
+    expect_frame("sleep sets header byte 5 bit 4", out, n, want_sleep, sizeof want_sleep);
+
+    const uint8_t want_sleep_off[] = {0x02, 0xA2, 0x0F, 0x00, 0x00, 0x10, 0xC0,
+                                      0x01, 0xC2, 0x0F, 0x00, 0x00, 0x08, 0x00,
+                                      0x01, 0x32, 0xAF, 0x01, 0xA0, 0x1A, 0xC0};
+    st = base; st.sleep = 1; st.power = 0;
+    n = samsung_aqv_encode_extended(&st, &no_timers, out);
+    expect_frame("sleep on an extended OFF also sets timer byte 5 bit 3", out, n, want_sleep_off,
+                 sizeof want_sleep_off);
+
+    const uint8_t want_turbo[] = {0x02, 0x92, 0x0F, 0x00, 0x00, 0x00, 0xF0,
+                                  0x01, 0x02, 0xAF, 0x01, 0xA0, 0x1E, 0xF0};
+    st = base; st.fan = SAMSUNG_AQV_FAN_TURBO;
+    n = samsung_aqv_encode_short(&st, out);
+    expect_frame("turbo is fan code 7", out, n, want_turbo, sizeof want_turbo);
+
+    const uint8_t want_powerful[] = {0x02, 0x92, 0x0F, 0x00, 0x00, 0x00, 0xF0,
+                                     0x01, 0xE2, 0xAE, 0x07, 0xA0, 0x1E, 0xF0};
+    st = base; st.fan_special = SAMSUNG_AQV_FAN_SPECIAL_POWERFUL; st.fan = SAMSUNG_AQV_FAN_TURBO;
+    n = samsung_aqv_encode_short(&st, out);
+    expect_frame("powerful: fan special 3 with fan 7", out, n, want_powerful, sizeof want_powerful);
+
+    const uint8_t want_breeze[] = {0x02, 0x92, 0x0F, 0x00, 0x00, 0x00, 0xF0,
+                                   0x01, 0x12, 0xAF, 0x0B, 0xA0, 0x10, 0xF0};
+    st = base; st.fan_special = SAMSUNG_AQV_FAN_SPECIAL_BREEZE; st.fan = SAMSUNG_AQV_FAN_AUTO;
+    n = samsung_aqv_encode_short(&st, out);
+    expect_frame("breeze: fan special 5, fan auto", out, n, want_breeze, sizeof want_breeze);
+
+    const uint8_t want_econo[] = {0x02, 0x92, 0x0F, 0x00, 0x00, 0x00, 0xF0,
+                                  0x01, 0x02, 0xAF, 0x0F, 0xA0, 0x10, 0xF0};
+    st = base; st.fan_special = SAMSUNG_AQV_FAN_SPECIAL_ECONO; st.fan = SAMSUNG_AQV_FAN_AUTO;
+    n = samsung_aqv_encode_short(&st, out);
+    expect_frame("econo: fan special 7, fan auto", out, n, want_econo, sizeof want_econo);
+
+    const uint8_t want_display[] = {0x02, 0x92, 0x0F, 0x00, 0x00, 0x00, 0xF0,
+                                    0x01, 0x02, 0xAF, 0x11, 0xA0, 0x1A, 0xF0};
+    st = base; st.display = 1;
+    n = samsung_aqv_encode_short(&st, out);
+    expect_frame("display sets data byte 3 bit 4", out, n, want_display, sizeof want_display);
+
+    const uint8_t want_ion[] = {0x02, 0x92, 0x0F, 0x00, 0x00, 0x00, 0xF0,
+                                0x01, 0x02, 0xAF, 0x01, 0xA1, 0x1A, 0xF0};
+    st = base; st.ion = 1;
+    n = samsung_aqv_encode_short(&st, out);
+    expect_frame("ion sets data byte 4 bit 0", out, n, want_ion, sizeof want_ion);
+
+    const uint8_t want_clean[] = {0x02, 0x92, 0x0F, 0x00, 0x00, 0x00, 0xF0,
+                                  0x01, 0xF2, 0xAE, 0x81, 0xA2, 0x1A, 0xF0};
+    st = base; st.clean_toggle = 1;
+    n = samsung_aqv_encode_short(&st, out);
+    expect_frame("clean toggle sets data byte 3 bit 7 and byte 4 bit 1", out, n, want_clean, sizeof want_clean);
   }
 
   printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);

@@ -11,13 +11,15 @@ lives.
 from __future__ import annotations
 
 import logging
-import math
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable
 
 from casatron.clock import Clock
+# DESIRED_FIELDS and whole_c are re-exported; whole_c lives in config so the
+# command planner (which must not import this module) snaps the same way.
+from casatron.config import DESIRED_FIELDS, EXTRA_FIELDS, command_mode, whole_c  # noqa: F401
 from casatron.registry import Registry, Unit
 
 logger = logging.getLogger(__name__)
@@ -28,25 +30,17 @@ TARGET_C_TOLERANCE = 0.25
 # Payload fields the node acts on but never reports on a state topic. They
 # are published as-is and never awaited: awaiting one would time out and the
 # retry would re-transmit (another IR blast, another beep) for nothing.
-UNVERIFIABLE_FIELDS = {"off_timer_min", "on_timer_min", "wake_mode"}
-
-# The climate state every published command carries in full, in this order.
-# Casatron owns it (persisted per unit); the node never fills in a field from
-# its own memory, so a frame can only ever contain what Casatron decided.
-DESIRED_FIELDS = ("mode", "target_c", "fan", "swing")
+UNVERIFIABLE_FIELDS = {"off_timer_min", "on_timer_min", "wake_mode", "clean_toggle"}
 
 # Performs the actual atomic-set MQTT publish for `unit` with the given payload.
 PublishFn = Callable[[Unit, dict], None]
 
 
-def whole_c(value) -> float:
-    """Snap a setpoint to the AC's whole-°C resolution, half away from zero.
-
-    Mirrors the firmware's std::lround (samsung_aqv.cpp), so what Casatron
-    records and awaits is exactly what goes out on IR. Python's round() is
-    half-to-even (26.5 -> 26) and would disagree with the firmware (-> 27).
-    """
-    return float(math.floor(float(value) + 0.5))
+def _wire(value) -> str:
+    """A value as the state topics report it: bools are "true"/"false"."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
 
 
 def _matches(field_name: str, expected: str, actual: str) -> bool:
@@ -54,8 +48,11 @@ def _matches(field_name: str, expected: str, actual: str) -> bool:
 
     target_c compares numerically within TARGET_C_TOLERANCE (state arrives as a
     string like "22.0"); an unparseable value is simply "no match", never a crash.
-    Everything else compares as plain strings.
+    mode reads the node's "heat_cool" as "auto". Everything else compares as
+    plain strings.
     """
+    if field_name == "mode":
+        return command_mode(expected) == command_mode(actual)
     if field_name == "target_c":
         try:
             return abs(float(expected) - float(actual)) <= TARGET_C_TOLERANCE
@@ -91,22 +88,27 @@ class Verifier:
         # Read before anything below touches the unit: whether this frame
         # changes the AC's power decides what happens to an armed wake plan.
         was_off = unit.state.get("mode") in (None, "off")
-        payload = self._full_state(unit, payload)
+        payload = unit.full_state(payload)
         if payload.get("target_c") is not None:
             payload["target_c"] = whole_c(payload["target_c"])
         unit.set_desired_state({k: payload[k] for k in DESIRED_FIELDS})
         unit.last_commanded = dict(payload)
         if "mode" in payload:
             unit.persist_last_mode(payload["mode"])
+            unit.persist_last_active_mode(payload["mode"])
+        if payload.get("wake_mode"):
+            unit.persist_last_active_mode(payload["wake_mode"])
         self._record_timers(unit, payload, was_off)
 
         awaiting: dict[str, str] = {}
         for name, expected in payload.items():
             if name in UNVERIFIABLE_FIELDS:
                 continue
-            expected_str = str(expected)
+            if name in EXTRA_FIELDS and not unit.extras_seen:
+                continue
+            expected_str = _wire(expected)
             current = unit.state.get(name)
-            if current is None or not _matches(name, expected_str, str(current)):
+            if current is None or not _matches(name, expected_str, _wire(current)):
                 awaiting[name] = expected_str
 
         if not awaiting:
@@ -137,34 +139,6 @@ class Verifier:
 
         self._publish_fn(unit, payload)
 
-    def _full_state(self, unit: Unit, payload: dict) -> dict:
-        """Merge a possibly partial command over Casatron's desired state.
-
-        Seeding order when a field has never been recorded: the node's
-        confirmed mirror (the last thing it transmitted, the best available
-        guess on a fresh store), then the unit's configured schedule settings
-        with swing off. After the first send, Casatron's record wins forever.
-        """
-        desired = unit.desired_state()
-        sched = unit.cfg.schedule
-        defaults = {
-            "mode": sched.mode, "target_c": sched.setpoint_c, "fan": sched.fan, "swing": "off",
-        }
-        full: dict = {}
-        for field in DESIRED_FIELDS:
-            if field in payload:
-                full[field] = payload[field]
-            elif field in desired:
-                full[field] = desired[field]
-            elif unit.state.get(field) is not None:
-                full[field] = unit.state[field]
-            else:
-                full[field] = defaults[field]
-        for name, value in payload.items():
-            if name not in DESIRED_FIELDS:
-                full[name] = value
-        return full
-
     def _record_timers(self, unit: Unit, payload: dict, was_off: bool) -> None:
         """Mirror the AC's timers into persistent state, like last_mode.
 
@@ -180,13 +154,22 @@ class Verifier:
         it ends the plan: an OFF goes out as the extended frame with zero
         timers (the AC's cancel shape), and an ON before the start time means
         the owner took over.
+
+        The armed durations are recorded too (Unit.timer_minutes), for the
+        bridge's timer endpoints; the clears in Unit drop them with the rows.
+        An on timer with no off timer is a plan whose off time equals its on
+        time (WakePlan.has_off_time is False).
         """
         now = self._clock.now()
         on_min = payload.get("on_timer_min")
         if on_min:
-            off_min = payload.get("off_timer_min") or on_min
-            unit.set_wake_plan(now + timedelta(minutes=on_min), now + timedelta(minutes=off_min))
+            off_min = payload.get("off_timer_min")
+            unit.set_wake_plan(now + timedelta(minutes=on_min),
+                               now + timedelta(minutes=off_min or on_min))
             unit.clear_off_timer()
+            unit.set_timer_minutes("on", on_min)
+            if off_min:
+                unit.set_timer_minutes("off", off_min)
             return
 
         mode = payload.get("mode")
@@ -195,6 +178,7 @@ class Verifier:
         minutes = payload.get("off_timer_min")
         if minutes:
             unit.set_off_timer(now + timedelta(minutes=minutes))
+            unit.set_timer_minutes("off", minutes)
         elif minutes == 0 or mode == "off":
             unit.clear_off_timer()
 

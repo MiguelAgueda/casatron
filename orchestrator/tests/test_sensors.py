@@ -440,3 +440,85 @@ def test_unchanged_temperature_warns_once(zig, caplog):
                              retained=False)
     warnings = [r.getMessage() for r in caplog.records if "unchanged" in r.getMessage()]
     assert len(warnings) == 2
+
+
+# -- sensor settings ----------------------------------------------------------
+
+class _PublishRecorder:
+    def __init__(self):
+        self.sent: list = []
+
+    def publish_json(self, topic, payload):
+        self.sent.append((topic, payload))
+
+
+def _settings_app(zig, publisher):
+    app = create_app(zig.cfg, zig.registry, StubVerifier(), StubScheduler(),
+                     StubClock(T0), sensors=zig.sensors, sensor_publish=publisher)
+    return TestClient(app)
+
+
+def test_sensor_settings_recorded_from_state(zig):
+    s = zig.sensors.get(TOP)
+    assert (s.occupancy_timeout, s.motion_sensitivity, s.led_indication) == (None, None, None)
+    data = {"occupancy_timeout": 90, "motion_sensitivity": "high", "led_indication": True}
+    zig.sensors.on_state(TOP, data, T0, retained=True)
+    assert (s.occupancy_timeout, s.motion_sensitivity, s.led_indication) == (90, "high", True)
+    zig.sensors.on_state(TOP, {"occupancy_timeout": 30, "motion_sensitivity": "max",
+                               "led_indication": False}, T0, retained=False)
+    assert (s.occupancy_timeout, s.motion_sensitivity, s.led_indication) == (30, "max", False)
+    # Junk values and a bool for an int are ignored.
+    zig.sensors.on_state(TOP, {"occupancy_timeout": True, "motion_sensitivity": 3,
+                               "led_indication": "yes"}, T0, retained=False)
+    assert (s.occupancy_timeout, s.motion_sensitivity, s.led_indication) == (30, "max", False)
+
+
+def test_sensor_settings_route_publishes_one_message(zig):
+    sent = []
+    client = _settings_app(zig, lambda sid, ch: sent.append((sid, ch)))
+    resp = client.post(f"/api/sensors/{TOP}/settings",
+                       json={"motion_sensitivity": "max", "led_indication": True})
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+    assert sent == [(TOP, {"motion_sensitivity": "max", "led_indication": True})]
+
+
+def test_sensor_identify_payload():
+    from casatron.mqtt import (publish_sensor_settings, sensor_settings_payload,
+                               z2m_set_topic)
+    assert sensor_settings_payload({"identify": True}) == {"identify": "identify"}
+    assert sensor_settings_payload({"occupancy_timeout": 0, "led_indication": False}) == {
+        "occupancy_timeout": 0, "led_indication": False}
+    rec = _PublishRecorder()
+    publish_sensor_settings(rec, TOP, {"identify": True, "motion_sensitivity": "low"})
+    assert rec.sent == [(z2m_set_topic(TOP),
+                         {"identify": "identify", "motion_sensitivity": "low"})]
+
+
+def test_sensor_settings_validation(zig):
+    from casatron.sensors import MOTION_SENSITIVITIES, validate_sensor_settings
+    assert MOTION_SENSITIVITIES == ("low", "medium", "high", "very_high", "max")
+    assert validate_sensor_settings({"occupancy_timeout": 65535, "identify": True}) == {
+        "occupancy_timeout": 65535, "identify": True}
+    for bad in ({}, {"bogus": 1}, {"occupancy_timeout": -1}, {"occupancy_timeout": 65536},
+                {"occupancy_timeout": 1.5}, {"occupancy_timeout": True},
+                {"motion_sensitivity": "extreme"}, {"led_indication": 1},
+                {"identify": False}, {"identify": "identify"}, "x", None):
+        with pytest.raises(ValueError):
+            validate_sensor_settings(bad)
+    sent = []
+    client = _settings_app(zig, lambda sid, ch: sent.append((sid, ch)))
+    for bad in ({}, {"bogus": 1}, {"motion_sensitivity": "extreme"}, [1]):
+        assert client.post(f"/api/sensors/{TOP}/settings", json=bad).status_code == 422
+    assert sent == []
+
+
+def test_sensor_settings_unknown_404(zig):
+    sent = []
+    client = _settings_app(zig, lambda sid, ch: sent.append((sid, ch)))
+    resp = client.post("/api/sensors/nope/settings", json={"identify": True})
+    assert resp.status_code == 404
+    assert sent == []
+    no_pub = _settings_app(zig, None)
+    assert no_pub.post(f"/api/sensors/{TOP}/settings",
+                       json={"identify": True}).status_code == 404

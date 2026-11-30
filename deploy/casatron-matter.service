@@ -1,0 +1,24 @@
+[Unit]
+Description=Casatron Matter bridge (SmartThings)
+# time-sync.target: the Pi has no RTC. systemd-time-wait-sync is disabled on
+# the Pi, so this target does not wait for NTP: by then the clock has only been
+# restored from its last save (systemd-timesyncd) and can be behind until NTP syncs.
+After=network-online.target casatron.service time-sync.target
+Wants=network-online.target casatron.service time-sync.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/opt/casatron/matter
+Environment=CASATRON_URL=http://127.0.0.1:80 MATTER_STORAGE_PATH=/var/lib/casatron-matter MATTER_MDNS_NETWORKINTERFACE=eth0 MATTER_ENDPOINT_VALIDATION=strict
+# Creates /var/lib/casatron-matter (fabric keys, passcode, endpoint numbers),
+# outside /opt so a deploy's rsync --delete cannot touch it.
+StateDirectory=casatron-matter
+ExecStart=/usr/bin/env node --max-old-space-size=128 src/main.ts
+Restart=always
+RestartSec=10
+MemoryHigh=260M
+MemoryMax=340M
+
+[Install]
+WantedBy=multi-user.target
