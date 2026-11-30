@@ -401,7 +401,10 @@ erases the bridge's state; delete the bridge in SmartThings and pair again.
 **Memory.** The service runs node with `--max-old-space-size=128` under
 `MemoryHigh=260M` and `MemoryMax=340M` on the Pi 3. With everything exposed
 there are many endpoints; steady memory is measured at go-live (over 260 MB
-means rethinking the runtime, not the scope).
+means rethinking the runtime, not the scope). On Raspberry Pi OS the two Memory limits
+may not be enforced: the kernel can boot with `cgroup_disable=memory` (the Pi
+firmware adds it), so only the heap cap applies. Enforcing them needs
+`cgroup_enable=memory` in `/boot/firmware/cmdline.txt` and a reboot.
 
 Make targets: `matter-test` (npm test and typecheck), `matter-run-local`
 (against a local Casatron on :8080), `deploy-matter`, `matter-pair`,
