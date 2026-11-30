@@ -221,8 +221,7 @@ def test_config_color_temp_range(tmp_path):
 
 
 def test_motion_light_color_temp_range(tmp_path):
-    text = LIGHTS_YAML.replace("lights: [play_left, play_right, floor_lamp]",
-                               "lights: [play_left, play_right, floor_lamp]") + """\
+    text = LIGHTS_YAML + """\
 motion_lights:
   - {id: stairs, lights: [strip], sensors: [s], color_temp_range: [50, 1000]}
   - {id: hall, lights: [bulb], sensors: [s]}

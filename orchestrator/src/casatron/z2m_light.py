@@ -66,8 +66,8 @@ def to_mired(kelvin: float,
 
 def kelvin_bounds(mired_range: tuple[int, int] = (HUE_MIRED_MIN, HUE_MIRED_MAX)
                   ) -> tuple[int, int]:
-    """The (coolest-mired-end -> warmest-mired-end) kelvin span a mired range
-    covers, as (min_kelvin, max_kelvin)."""
+    """The kelvin span a mired range covers, as (min_kelvin, max_kelvin);
+    min kelvin comes from max mired."""
     lo, hi = mired_range
     return _round(1e6 / hi), _round(1e6 / lo)
 
@@ -139,8 +139,12 @@ def power_on(behavior: str | None, brightness_pct: float | None = None,
              kelvin: int | None = None,
              mired_range: tuple[int, int] = (HUE_MIRED_MIN, HUE_MIRED_MAX)) -> dict:
     """What the light does when mains returns. A brightness or colour
-    temperature uses the Hue-specific keys (always "on"); otherwise the
-    standard `power_on_behavior`."""
+    temperature uses the Hue-specific keys (always "on"), so a `behavior`
+    given with them (e.g. "off") is dropped; otherwise the standard
+    `power_on_behavior`. The colour temperature is clamped to the light's own
+    `mired_range`: Z2M (zigbee-herdsman-converters dist/lib/philips.js,
+    hue_power_on_error, ~line 975) writes it raw as a uint16 to attribute
+    0x4010 with no clamp of its own, so the light's range is the only limit."""
     if brightness_pct is not None or kelvin is not None:
         p: dict = {"hue_power_on_behavior": "on"}
         if brightness_pct is not None:

@@ -91,6 +91,15 @@ def test_power_on_payloads():
     assert p["hue_power_on_behavior"] == "on"
     assert p["hue_power_on_brightness"] == 127
     assert p["hue_power_on_color_temperature"] == 370
+    wide = z2m_light.power_on("on", kelvin=20000, mired_range=(50, 1000))
+    assert wide["hue_power_on_color_temperature"] == 50
+    assert z2m_light.power_on("on", kelvin=1000, mired_range=(50, 1000)
+                              )["hue_power_on_color_temperature"] == 1000
+    assert z2m_light.power_on("on", kelvin=1000)["hue_power_on_color_temperature"] == 500
+    assert z2m_light.power_on("off", brightness_pct=50) == {
+        "hue_power_on_behavior": "on", "hue_power_on_brightness": 127}
+    with pytest.raises(ValueError):
+        z2m_light.power_on(None)
     assert z2m_light.POWER_ON_BEHAVIORS == ("off", "on", "toggle", "previous")
 
 
