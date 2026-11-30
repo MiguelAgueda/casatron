@@ -1,6 +1,8 @@
 // One frame per gesture (spec 6.5, 9.5): every AC field written within the
 // window (700 ms from the first write) goes out as ONE command per unit.
-// Same field: the last write wins. A mode in the window beats `power: "on"`.
+// Same field: the last write wins. A mode in the window beats `power: "on"`,
+// except mode "off" (a controller's Off): a later `power: "on"` (its On) drops
+// it, so Off then On sends On and On then Off sends Off.
 //
 // Ruling P8: the caller sees each window's outcome. `add` returns the
 // window's promise (the same object for every add in one window), which
@@ -46,6 +48,8 @@ export class AcCoalescer<R = unknown> {
       this.#open.set(unit, w);
       this.#timers.setTimeout(() => this.#flush(unit), this.#windowMs);
     }
+    // Off then On within one window: the later gesture wins.
+    if (fields.power === "on" && fields.mode === undefined && w.body.mode === "off") delete w.body.mode;
     for (const [k, v] of Object.entries(fields)) {
       if (v !== undefined) (w.body as Record<string, unknown>)[k] = v;
     }

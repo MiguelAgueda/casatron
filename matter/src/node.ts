@@ -56,21 +56,36 @@ export interface LifecycleBridge {
   primeAcModes(): Promise<void>;
 }
 
-/** On first commissioning, prime the AC's SystemModes. When the last fabric is
- *  removed, open the commissioning window again so the code works [verify at go-live]. */
-export function hookLifecycle(node: ServerNode, bridge: LifecycleBridge, log: Log): void {
+/** On first commissioning, prime the AC's SystemModes.
+ *
+ *  When the last fabric is removed (the bridge deleted in SmartThings), matter.js
+ *  emits `decommissioned` and, once no session or fail-safe is left, factory
+ *  resets the node (`ServerNode.erase()`): storage erased, every behaviour closed
+ *  and the node started again, uncommissioned and so open for commissioning. The
+ *  close disposes the behaviours' event emitters, so every `$Changed` listener
+ *  the bridge attached is gone. `onReset` runs once the node is back online after
+ *  that erase, for the caller to rebuild the bridge on a fresh node. A new
+ *  commissioning before the erase cancels it (matter.js keeps the node as is). */
+export function hookLifecycle(node: ServerNode, bridge: LifecycleBridge, log: Log, onReset?: () => void): void {
+  let resetPending = false;
   node.lifecycle.commissioned.on(() => {
+    resetPending = false;
     log("Matter bridge commissioned");
     bridge.primeAcModes().catch((err: unknown) => log("priming the AC modes failed", err));
   });
   node.lifecycle.decommissioned.on(() => {
     if (node.state.commissioning.commissioned) return;
-    log("Matter bridge decommissioned; opening the commissioning window");
-    Promise.resolve()
-      .then(() => node.act((agent) => agent.commissioning.enterCommissionableMode()))
-      .then(() => {
-        for (const line of pairingLines(node)) log(line);
-      })
-      .catch((err: unknown) => log("could not open the commissioning window", err));
+    resetPending = true;
+    log("Matter bridge decommissioned (last fabric removed); matter.js resets the node once idle");
+  });
+  node.lifecycle.online.on(() => {
+    if (!resetPending) return;
+    resetPending = false;
+    log("the Matter node was reset");
+    try {
+      onReset?.();
+    } catch (err) {
+      log("handling the node reset failed", err);
+    }
   });
 }

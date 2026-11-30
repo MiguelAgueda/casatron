@@ -496,6 +496,28 @@ test("test_any_snapshot_makes_zero_calls", async () => {
   }
 });
 
+test("test_unknown_device_kind_is_left_out_and_logged_once", async () => {
+  const h = await setup();
+  try {
+    const odd = { id: "garage_door", kind: "cover", name: "Garage Door", online: true } as unknown as FeedDevice;
+    const withOdd = (lampOn: boolean): Feed => {
+      const f = feedWith({ replace: [{ ...dev<LightDevice>(LAMP), on: lampOn }] });
+      f.devices.push(clone(odd));
+      return f;
+    };
+    await h.bridge.applyFeed(withOdd(false));
+    assert.deepEqual(planIds(FEED).filter((id) => find(h, id) === undefined), [], "every known device is built");
+    assert.equal(find(h, LAMP_ID).state.onOff.onOff, false);
+    // Later snapshots still apply; the unknown kind is logged once.
+    await h.bridge.applyFeed(withOdd(true));
+    assert.equal(find(h, LAMP_ID).state.onOff.onOff, true);
+    assert.equal(h.logs.filter((l) => l.includes("garage_door")).length, 1, h.logs.join("\n"));
+    assert.equal(h.calls.length, 0);
+  } finally {
+    await closeTestNode(h.t);
+  }
+});
+
 // -- child spec changes ---------------------------------------------------------------------
 
 test("test_child_spec_changes_add_and_remove_children_by_id", async () => {
@@ -542,7 +564,8 @@ test("test_child_spec_changes_add_and_remove_children_by_id", async () => {
     await settle();
     await h.bridge.settled();
 
-    // AC features: econo added, quiet removed; the sensor LED goes away.
+    // AC features: econo added, quiet removed; the sensor LED setting turns unknown.
+    assert.equal(find(h, `${SENSOR_ID}-led`).state.onOff.onOff, true);
     await h.bridge.applyFeed(feedWith({
       replace: [six, acWith({ features: ["turbo", "sleep", "econo", "on_timer", "off_timer"] }), { ...dev<SensorDevice>(SENSOR), led_indication: null }],
     }));
@@ -550,7 +573,9 @@ test("test_child_spec_changes_add_and_remove_children_by_id", async () => {
     assert.deepEqual([...ac.parts].map((p: Endpoint) => p.id).sort(), [`${AC_ID}-econo`, `${AC_ID}-off-in-120`, `${AC_ID}-off-timer`, `${AC_ID}-on-timer`]);
     assert.equal(numbers(h)[AC_ID], before[AC_ID]);
     assert.equal(numbers(h)[`${AC_ID}-off-timer`], before[`${AC_ID}-off-timer`]);
-    assert.equal(find(h, `${SENSOR_ID}-led`), undefined);
+    // The LED stays, with its endpoint number, and shows off while unknown.
+    assert.equal(numbers(h)[`${SENSOR_ID}-led`], before[`${SENSOR_ID}-led`]);
+    assert.equal(find(h, `${SENSOR_ID}-led`).state.onOff.onOff, false);
     assert.equal(h.calls.length, 0);
   } finally {
     await closeTestNode(h.t);
@@ -744,6 +769,32 @@ test("test_prime_system_modes_on_commissioned_and_catch_rejection", async () => 
     assert.ok(h.logs.some((l) => l.includes("prim")), h.logs.join("\n"));
   } finally {
     process.off("unhandledRejection", onRejection);
+    await closeTestNode(h.t);
+  }
+});
+
+test("test_lifecycle_reset_runs_once_the_erased_node_is_back_online", async () => {
+  // matter.js: decommissioned (last fabric gone), then erase() once idle, which
+  // takes the node offline and back online. A commissioning before the erase cancels it.
+  const h = await setup();
+  try {
+    let resets = 0;
+    hookLifecycle(h.t.node, { primeAcModes: async () => undefined }, (msg) => void h.logs.push(msg), () => void resets++);
+    const lc = h.t.node.lifecycle;
+    await lc.online.emit({} as never);
+    assert.equal(resets, 0, "a plain start is no reset");
+    lc.decommissioned.emit({} as never);
+    assert.equal(resets, 0, "nothing before the erase finishes");
+    await lc.online.emit({} as never);
+    assert.equal(resets, 1);
+    await lc.online.emit({} as never);
+    assert.equal(resets, 1, "once per decommissioning");
+    // Commissioned again before the erase: matter.js keeps the node, so no rebuild.
+    lc.decommissioned.emit({} as never);
+    lc.commissioned.emit({} as never);
+    await lc.online.emit({} as never);
+    assert.equal(resets, 1);
+  } finally {
     await closeTestNode(h.t);
   }
 });

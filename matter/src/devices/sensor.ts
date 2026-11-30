@@ -127,8 +127,9 @@ export function buildSensor(spec: EndpointSpec, d: SensorDevice): Endpoint {
 
 // -- apply (feed → attributes; local set() only) ----------------------------------------------
 
+/** The LED shows off while its setting is unknown (null). */
 const applyLed = (ep: Endpoint, spec: EndpointSpec, d: SensorDevice, flat: boolean): Promise<void> =>
-  applyOnOffChild(ep, spec, d.online, d.led_indication, flat);
+  applyOnOffChild(ep, spec, d.online, d.led_indication ?? false, flat);
 
 /** Show a sensor snapshot on its endpoint and LED. Local `set()` only: it
  *  never reaches the router (spec 9.2). */

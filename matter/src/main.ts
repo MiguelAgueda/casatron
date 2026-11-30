@@ -123,6 +123,9 @@ export class BridgeService {
   #stack: Promise<Stack> | null = null;
   #ready: Stack | null = null;
   #closing: Promise<void> = Promise.resolve();
+  /** The last feed, and whether Casatron answers: what a rebuilt stack shows first. */
+  #lastFeed: Feed | null = null;
+  #casatronOk = true;
 
   constructor(deps: ServiceDeps) {
     this.#d = deps;
@@ -173,6 +176,8 @@ export class BridgeService {
   }
 
   async #onFeed(f: Feed): Promise<void> {
+    this.#lastFeed = f;
+    this.#casatronOk = true;
     if (this.#stack === null) {
       // The first feed builds the endpoints before the node is announced.
       await this.#create((b) => b.applyFeed(f));
@@ -183,6 +188,7 @@ export class BridgeService {
   }
 
   #onReachable(ok: boolean): void {
+    this.#casatronOk = ok;
     if (this.#stack !== null) {
       this.#stack
         .then((s) => s.bridge.setCasatronReachable(ok))
@@ -207,8 +213,36 @@ export class BridgeService {
     if (s !== null) this.#closing = this.#close(s);
   }
 
+  /** The node was factory reset after its last fabric was removed (hookLifecycle):
+   *  the erase closed every behaviour, so the bridge's listeners are gone and a
+   *  controller's change would reach nothing. Rebuild the stack the way a
+   *  re-enable does: close that node and create a fresh one showing the last feed.
+   *  pairing.json and known-devices.json are the bridge's own files, untouched by
+   *  the erase, so the owner pairs again with the same code. If the rebuild
+   *  fails, onFatal exits the process and systemd restarts it. */
+  #onReset(stack: Promise<Stack>): void {
+    if (this.#stack !== stack) return;
+    this.#d.log("the Matter node was factory reset (last fabric removed): rebuilding the bridge; pair again with the same code");
+    this.#stack = null;
+    this.#ready = null;
+    const before = this.#closing;
+    this.#closing = before.then(() => this.#close(stack));
+    const feed = this.#lastFeed;
+    const ok = this.#casatronOk;
+    // Remote actions in the last feed happened before this rebuild: never shown again.
+    const startedAt = Math.max(this.#d.startedAt, this.#d.timers.now());
+    this.#create(async (b) => {
+      if (feed === null) {
+        await b.startFromCache();
+        return;
+      }
+      await b.applyFeed({ ...feed, events: [] });
+      if (!ok) await b.setCasatronReachable(false);
+    }, startedAt).catch(() => undefined);
+  }
+
   /** Create the node and the bridge, run `first` (endpoints in place), then start the node. */
-  #create(first: (b: Bridge) => Promise<void>): Promise<Stack> {
+  #create(first: (b: Bridge) => Promise<void>, startedAt = this.#d.startedAt): Promise<Stack> {
     let p!: Promise<Stack>;
     p = (async () => {
       await this.#closing;
@@ -218,10 +252,10 @@ export class BridgeService {
         sink: this.#sink,
         cache: this.#d.cache,
         timers: this.#d.timers,
-        startedAt: this.#d.startedAt,
+        startedAt,
         log: this.#d.log,
       });
-      hookLifecycle(node, bridge, this.#d.log);
+      hookLifecycle(node, bridge, this.#d.log, () => this.#onReset(p));
       await first(bridge);
       await node.start();
       const s = { node, aggregator, bridge };

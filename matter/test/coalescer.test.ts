@@ -55,14 +55,38 @@ test("test_mode_beats_power", () => {
   co.add("u", { mode: "heat" });
   co.add("u", { power: "on" });
   timers.advance(700);
-  co.add("u", { mode: "off" });
-  co.add("u", { power: "on" });
-  timers.advance(700);
   co.add("u", { power: "on", target_c: 22 });
   timers.advance(700);
   assert.deepEqual(
     calls.map((c) => c.body),
-    [{ mode: "cool" }, { mode: "heat" }, { mode: "off" }, { power: "on", target_c: 22 }],
+    [{ mode: "cool" }, { mode: "heat" }, { power: "on", target_c: 22 }],
+  );
+});
+
+test("test_off_and_on_in_one_window_the_later_wins", () => {
+  // A controller's Off is mode "off" and its On is power "on": within one
+  // window the later gesture wins, never "mode beats power".
+  const { timers, calls, co } = setup();
+  co.add("u", { mode: "off" });
+  timers.advance(300);
+  co.add("u", { power: "on" });
+  timers.advance(400);
+  co.add("u", { power: "on" });
+  timers.advance(300);
+  co.add("u", { mode: "off" });
+  timers.advance(400);
+  // Off, On, then a real mode in the same window: the mode still beats power.
+  co.add("u", { mode: "off" });
+  co.add("u", { power: "on" });
+  co.add("u", { mode: "cool" });
+  timers.advance(700);
+  // Off, then On with a setpoint: power on and the setpoint.
+  co.add("u", { mode: "off" });
+  co.add("u", { power: "on", target_c: 21 });
+  timers.advance(700);
+  assert.deepEqual(
+    calls.map((c) => c.body),
+    [{ power: "on" }, { mode: "off" }, { mode: "cool" }, { power: "on", target_c: 21 }],
   );
 });
 

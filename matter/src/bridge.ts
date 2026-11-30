@@ -22,7 +22,7 @@ import { applySensor, buildSensor, buildSensorPart, wireSensor } from "./devices
 import { applyStairs, buildStairs, buildStairsPart, stairsView, wireStairs } from "./devices/stairs.ts";
 import type { CacheEntry, DeviceCache } from "./cache.ts";
 import { EchoGuard, IntentRouter, type IntentRouterOpts } from "./intents.ts";
-import { planEndpoints, type EndpointSpec } from "./layout.ts";
+import { isKnownKind, planEndpoints, type EndpointSpec } from "./layout.ts";
 import type { Log } from "./node.ts";
 import type { Timers } from "./timers.ts";
 import type { Feed, FeedDevice, RemoteEvent } from "./types.ts";
@@ -78,6 +78,8 @@ export class Bridge {
   /** Casatron id → when it went missing from the feed. */
   #missing = new Map<string, number>();
   #emitters = new Map<string, { buttons: Endpoint[]; emitter: SwitchEmitter }>();
+  /** "id kind" of each device of an unknown kind already logged (left out, logged once). */
+  #unknown = new Set<string>();
   /** Specs that failed to build twice, with the spec JSON (retried when it changes). */
   #broken = new Map<string, string>();
   #layout: unknown = "composed";
@@ -198,14 +200,15 @@ export class Bridge {
     this.#lastFeedAt = now;
     this.#casatronReachable = true;
     this.#layout = feed.layout;
+    const devices = this.#knownDevices(feed.devices);
     // Ruling P8: every AC snapshot is seen before any held check, so an AC hold
     // ends on the first `awaiting: false` after its call answered.
-    for (const d of feed.devices) if (d.kind === "ac") this.#router.acFeedSeen(d.id, d.awaiting);
+    for (const d of devices) if (d.kind === "ac") this.#router.acFeedSeen(d.id, d.awaiting);
     // A device missing at this start keeps its endpoint and its 24 h clock (spec 11).
     this.#seed();
 
     const listed = new Set<string>();
-    for (const d of feed.devices) {
+    for (const d of devices) {
       listed.add(d.id);
       this.#devices.set(d.id, d);
       this.#missing.delete(d.id);
@@ -225,6 +228,20 @@ export class Bridge {
     await this.#reconcile();
     await this.#events(feed.events);
     this.#save();
+  }
+
+  /** The feed's devices of a kind this bridge can show (a newer Casatron may send
+   *  others): the rest are left out, each logged once, and never stall the feed. */
+  #knownDevices(devices: FeedDevice[]): FeedDevice[] {
+    return devices.filter((d) => {
+      if (isKnownKind(d)) return true;
+      const key = `${String(d.id)} ${String(d.kind)}`;
+      if (!this.#unknown.has(key)) {
+        this.#unknown.add(key);
+        this.#log(`${String(d.id)} has a device kind this bridge does not know (${JSON.stringify(d.kind)}): left out`);
+      }
+      return false;
+    });
   }
 
   /** Once per start: the devices `known-devices.json` lists, with their missing clocks. */

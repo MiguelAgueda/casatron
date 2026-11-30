@@ -84,11 +84,21 @@ test("composed tree shapes", () => {
   assert.ok(plan.every((e) => e.children.every((c) => c.children.length === 0)));
 });
 
-test("a sensor without the led setting has no led child", () => {
+test("a device of an unknown kind is left out of the plan", () => {
+  const feed = load();
+  (feed.devices as unknown[]).push({ id: "garage_door", kind: "cover", name: "Garage Door", online: true });
+  const plan = planEndpoints(feed);
+  assert.equal(plan.length, planEndpoints(load()).length);
+  assert.ok(plan.every((s) => s !== undefined && s.deviceId !== "garage_door"));
+});
+
+test("a sensor keeps its led child while the led setting is unknown", () => {
+  // Z2M lists the LED on these sensors; a null (Casatron just restarted) must
+  // not delete the child and lose its endpoint number.
   const feed = load();
   const sensor = feed.devices.find((d) => d.kind === "sensor") as { led_indication: boolean | null };
   sensor.led_indication = null;
-  assert.deepEqual(byId(planEndpoints(feed), "sensor-stairs_motion_top").children, []);
+  assert.deepEqual(ids(byId(planEndpoints(feed), "sensor-stairs_motion_top").children), ["sensor-stairs_motion_top-led"]);
 });
 
 test("gradient stops follow the feed's count, and none when not gradient capable", () => {

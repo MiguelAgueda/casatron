@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,9 +7,10 @@ import { DeviceCache } from "../src/cache.ts";
 import { planEndpoints } from "../src/layout.ts";
 import { BridgeService, formatPlan, pageStatusOf, readConfig } from "../src/main.ts";
 import { createBridgeNode } from "../src/node.ts";
+import { loadOrCreatePairing } from "../src/pairing.ts";
 import type { Feed } from "../src/types.ts";
 import { FakeTimers } from "./fake-timers.ts";
-import { makeTestEnvironment } from "./helpers.ts";
+import { actAsController, makeTestEnvironment } from "./helpers.ts";
 
 const FEED: Feed = JSON.parse(readFileSync(new URL("./fixtures/feed.json", import.meta.url), "utf8"));
 const BASE = "http://casatron.test";
@@ -197,6 +198,69 @@ test("test_service_disabled_closes_the_node_and_polls_every_30s", async () => {
     assert.equal(f.calls.length, polls + 1);
     await flush();
     assert.equal(svc.node, null, "still no node while disabled");
+  } finally {
+    await svc.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("test_service_rebuilds_after_the_last_fabric_is_removed", async () => {
+  // matter.js factory-resets the node once its last fabric is gone (decommissioned,
+  // then ServerNode.erase() when idle). The erase closes every behaviour, so the
+  // bridge's listeners die with it; the service rebuilds the stack.
+  const dir = mkdtempSync(join(tmpdir(), "casatron-main-test-"));
+  const pairing = loadOrCreatePairing(dir);
+  const pairingText = readFileSync(join(dir, "pairing.json"), "utf8");
+  const f = scriptedFetch([ok(FEED)]);
+  const timers = new FakeTimers();
+  const logs: string[] = [];
+  const fatal: unknown[] = [];
+  const svc = new BridgeService({
+    casatronUrl: BASE,
+    cache: new DeviceCache(dir),
+    timers,
+    startedAt: START,
+    fetch: f.fn,
+    log: (msg) => void logs.push(msg),
+    onFatal: (err) => void fatal.push(err),
+    createNode: () => createBridgeNode({ port: 5540, pairing, environment: makeTestEnvironment(dir) }),
+  });
+  const lamp = (): any => [...svc.aggregator!.parts].find((p) => p.id === "light-living-room-floor_lamp");
+  const posts = () => f.calls.filter((c) => c.method === "POST");
+  try {
+    svc.start();
+    await until(() => svc.node?.lifecycle.isOnline === true, "the node to start");
+    const first = svc.node!;
+    const code = svc.pageStatus().manualCode;
+    assert.ok(existsSync(join(dir, "known-devices.json")));
+
+    // Before: a controller Off reaches Casatron.
+    f.script.push(new Response("{}", { status: 200 }));
+    await actAsController(lamp(), (a) => a.onOff.off());
+    await tick(timers, 100, 100); // the light gather window
+    await until(() => posts().length === 1, "the first POST");
+
+    // The last fabric is removed: matter.js emits decommissioned, then erases the node.
+    await first.act((agent) => first.lifecycle.decommissioned.emit(agent.context));
+    await first.erase();
+    await until(() => svc.node !== null && svc.node !== first && svc.node.lifecycle.isOnline, "the rebuilt node");
+    await flush();
+
+    // The rebuilt node shows the same devices, reachable, with the same pairing code.
+    assert.equal([...svc.aggregator!.parts].length, 9);
+    assert.ok(reachable(svc).every((r) => r));
+    assert.equal(svc.pageStatus().manualCode, code);
+    assert.equal(readFileSync(join(dir, "pairing.json"), "utf8"), pairingText, "pairing.json survives");
+    assert.ok(existsSync(join(dir, "known-devices.json")), "the device cache survives");
+
+    // After: a controller change still reaches Casatron (the rebuilt lamp shows the feed's On).
+    assert.equal(lamp().state.onOff.onOff, true);
+    f.script.push(new Response("{}", { status: 200 }));
+    await actAsController(lamp(), (a) => a.onOff.off());
+    await tick(timers, 100, 100);
+    await until(() => posts().length === 2, "a POST after the rebuild");
+    assert.deepEqual(fatal, []);
+    assert.ok(logs.some((l) => /rebuil/i.test(l)), logs.join("\n"));
   } finally {
     await svc.stop();
     rmSync(dir, { recursive: true, force: true });

@@ -70,7 +70,9 @@ function stairs(d: MotionLightDevice): EndpointSpec {
 
 function sensor(d: SensorDevice): EndpointSpec {
   const spec = root(`sensor-${sanitise(d.id)}`, "sensor", d);
-  if (d.led_indication !== null) spec.children.push(part(spec, "led", "sensor_led", "LED"));
+  // Always planned (every sensor here has the LED): a null setting (Casatron
+  // just restarted) shows off, and never costs the child its endpoint number.
+  spec.children.push(part(spec, "led", "sensor_led", "LED"));
   return spec;
 }
 
@@ -100,6 +102,12 @@ function ac(d: AcDevice): EndpointSpec {
   return spec;
 }
 
+/** The device kinds the bridge knows how to show. */
+export const KNOWN_KINDS: ReadonlySet<string> = new Set(["light", "light_group", "motion_light", "sensor", "remote", "ac"]);
+
+/** False for a kind a newer Casatron may send that this bridge cannot show. */
+export const isKnownKind = (d: { kind: unknown }): boolean => typeof d.kind === "string" && KNOWN_KINDS.has(d.kind);
+
 function plan(d: FeedDevice): EndpointSpec {
   switch (d.kind) {
     case "light": return light(d);
@@ -112,9 +120,10 @@ function plan(d: FeedDevice): EndpointSpec {
 }
 
 /** The top-level endpoints under the aggregator. `flat` lifts every child to the
- *  top level, right after its parent, labelled "<parent label> <part label>". */
+ *  top level, right after its parent, labelled "<parent label> <part label>".
+ *  A device of an unknown kind is left out. */
 export function planEndpoints(feed: Feed): EndpointSpec[] {
-  const tops = feed.devices.map(plan);
+  const tops = feed.devices.filter(isKnownKind).map(plan);
   if (feed.layout !== "flat") return tops;
   return tops.flatMap((t) => [
     { ...t, children: [] },
