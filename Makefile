@@ -6,7 +6,7 @@ PI_HOST ?= pi@raspberrypi.local
 DEVICE ?= casita-1      # which firmware/<device>/ to flash
 MOSQ_PORT ?= 18830
 
-.PHONY: venv test integration run-local fake-casita fake-z2m deploy flash firmware-test
+.PHONY: venv test integration run-local fake-casita fake-z2m deploy flash firmware-test matter-test matter-run-local deploy-matter matter-pair matter-backup matter-reset
 
 venv:
 	$(PY) -m venv $(VENV)
@@ -50,3 +50,28 @@ firmware-test:
 	firmware/tests/.build/test_samsung_aqv_decode
 	$(CC) -std=c11 -Wall -Wextra -Werror -o firmware/tests/.build/test_samsung_aqv_captures firmware/tests/test_samsung_aqv_captures.c
 	firmware/tests/.build/test_samsung_aqv_captures
+
+# Matter bridge (SmartThings). Separate from `make deploy`: restarting it makes
+# every device blink offline in SmartThings.
+matter-test:
+	cd matter && npm test && npm run typecheck
+
+matter-run-local:
+	cd matter && CASATRON_URL=http://127.0.0.1:8080 MATTER_STORAGE_PATH=$(CURDIR)/.matter-local node src/main.ts
+
+deploy-matter:
+	./deploy/deploy-matter.sh $(PI_HOST)
+
+# Read-only: fetches the bridge's status JSON and prints the manual code.
+matter-pair:
+	ssh $(PI_HOST) curl -s http://127.0.0.1:8484/status.json | grep -o '"manualCode": *"[^"]*"'
+
+# The storage holds fabric keys; backups/ is gitignored.
+matter-backup:
+	mkdir -p backups && ssh $(PI_HOST) sudo tar -C /var/lib -czf - casatron-matter > backups/casatron-matter-$$(date +%F-%H%M).tar.gz
+
+matter-reset:
+	@read -r -p "Type RESET to erase the Matter pairing: " ans; \
+	if [ "$$ans" != "RESET" ]; then echo "Aborted."; exit 1; fi; \
+	ssh $(PI_HOST) 'sudo systemctl stop casatron-matter && sudo find /var/lib/casatron-matter -mindepth 1 -delete && sudo systemctl start casatron-matter'; \
+	echo "Now delete the Casatron bridge in SmartThings, then pair again."

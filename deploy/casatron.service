@@ -1,7 +1,9 @@
 [Unit]
 Description=Casatron home-automation orchestrator
-After=network-online.target mosquitto.service
-Wants=network-online.target
+# time-sync.target: the Pi has no RTC and feed version/seq are seeded from the
+# wall clock, so starting before time sync could make them go backwards.
+After=network-online.target mosquitto.service time-sync.target
+Wants=network-online.target time-sync.target
 
 [Service]
 Type=simple
