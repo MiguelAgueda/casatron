@@ -155,7 +155,7 @@ def test_matter_config_defaults_to_disabled(tmp_path):
     m = load_config(write(tmp_path, BASE)).matter
     assert m == MatterConfig()
     assert (m.enabled, m.exclude, m.layout, m.gradient_stops, m.ac_off_timer_presets_min) == (
-        False, (), "composed", 5, ())
+        False, (), "plain", 5, ())
 
 
 def test_matter_config_block(tmp_path):
@@ -164,6 +164,12 @@ def test_matter_config_block(tmp_path):
         "  gradient_stops: 9\n  ac_off_timer_presets_min: [120, 60]\n"))).matter
     assert (m.enabled, m.exclude, m.layout, m.gradient_stops, m.ac_off_timer_presets_min) == (
         True, ("stairs",), "flat", 9, (120, 60))
+
+
+@pytest.mark.parametrize("layout", ["plain", "composed", "flat"])
+def test_matter_layouts(tmp_path, layout):
+    m = load_config(write(tmp_path, BASE + f"matter: {{layout: {layout}}}\n")).matter
+    assert m.layout == layout
 
 
 @pytest.mark.parametrize("block", [

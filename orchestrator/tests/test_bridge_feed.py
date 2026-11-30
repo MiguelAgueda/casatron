@@ -184,7 +184,7 @@ def rig(tmp_path):
 def test_shape_per_kind(rig):
     snap = rig.snap()
     assert set(snap) == {"version", "layout", "devices", "events"}
-    assert snap["layout"] == "composed" and snap["events"] == []
+    assert snap["layout"] == "plain" and snap["events"] == []
     by_kind: dict[str, list[dict]] = {}
     for d in snap["devices"]:
         by_kind.setdefault(d["kind"], []).append(d)

@@ -16,7 +16,7 @@ export interface EndpointSpec {
   /** The Casatron device this endpoint belongs to (the feed's `id`). */
   deviceId: string;
   /** Composed: the part's own label ("gradient 1"; the device's name for a parent).
-   *  Flat: "<parent label> <part label>". */
+   *  A part lifted to the top level (flat; plain's stairs motion): "<parent label> <part label>". */
   label: string;
   /** The AC extra field (`quiet`, ...) or the remote button name a part stands for. */
   field?: string;
@@ -119,14 +119,25 @@ function plan(d: FeedDevice): EndpointSpec {
   }
 }
 
-/** The top-level endpoints under the aggregator. `flat` lifts every child to the
- *  top level, right after its parent, labelled "<parent label> <part label>".
+/** Lift a child to the top level as its own device, "<parent label> <part label>". */
+const lift = (parent: EndpointSpec, child: EndpointSpec): EndpointSpec => ({ ...child, label: `${parent.label} ${child.label}` });
+
+/** The top-level endpoints under the aggregator, by the feed's `layout`:
+ *  - `plain` (the default, and any layout this bridge does not know): one
+ *    endpoint per device, which SmartThings shows as one tile. The remote keeps
+ *    its button children (SmartThings folds them into one remote), and the
+ *    stairs' follow-motion switch is lifted to its own device, "Stairs motion".
+ *    Every other part is left out.
+ *  - `composed`: every part as a child of its device (SmartThings shows each
+ *    extra On/Off part as a numbered tile of its own).
+ *  - `flat`: every child lifted to the top level, right after its parent.
  *  A device of an unknown kind is left out. */
 export function planEndpoints(feed: Feed): EndpointSpec[] {
   const tops = feed.devices.filter(isKnownKind).map(plan);
-  if (feed.layout !== "flat") return tops;
-  return tops.flatMap((t) => [
-    { ...t, children: [] },
-    ...t.children.map((c) => ({ ...c, label: `${t.label} ${c.label}` })),
-  ]);
+  if (feed.layout === "composed") return tops;
+  if (feed.layout === "flat") return tops.flatMap((t) => [{ ...t, children: [] }, ...t.children.map((c) => lift(t, c))]);
+  return tops.flatMap((t) => {
+    if (t.kind === "remote") return [t];
+    return [{ ...t, children: [] }, ...t.children.filter((c) => c.kind === "stairs_motion").map((c) => lift(t, c))];
+  });
 }

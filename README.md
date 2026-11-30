@@ -354,10 +354,29 @@ routes return 404 and the bridge idles.
 matter:
   enabled: true
   exclude: []                   # Casatron ids to keep out of SmartThings
-  layout: composed              # or flat; switching later re-creates the devices once
+  layout: plain                 # one tile per device; or composed / flat (every part; see below)
   gradient_stops: 5             # per gradient lamp, 2..9
   ac_off_timer_presets_min: []  # optional extra one-tap off-timer switches
 ```
+
+**What SmartThings shows (`plain`, the default).**
+
+- **One tile per device**, with what SmartThings' stock drivers draw for it:
+  - lamps, the group and the stairs strip: on/off, brightness, colour and white temperature;
+  - each motion sensor: motion, lux, temperature and battery;
+  - the remote: one tile with four buttons, for routines;
+  - the AC: power, mode, setpoint, fan mode, fan speed (100 % is turbo) and sleep.
+- **One extra tile, "Stairs motion".** On means the strip follows motion.
+- **On Casatron's page only:** effects, gradients, the sensor LED and
+  settings, and the AC's swing, quiet and timers. Stock SmartThings draws no
+  control for these. Its light driver makes every extra On/Off part a
+  numbered tile of its own ("Stairs 1" … "Stairs 8"), and no stock driver
+  renders Mode Select.
+- **`composed` and `flat` put every part back** for a controller that draws them.
+
+**Changing the layout** leaves the parts that went away behind as dead tiles,
+because SmartThings never deletes a child tile on its own. To clear them,
+remove the bridge in SmartThings and pair it again.
 
 Per AC, `features:` on the unit picks which IR functions are exposed (names in
 `config.example.yaml`). The default is `[turbo, quiet, sleep, on_timer,
@@ -400,7 +419,7 @@ erases the bridge's state; delete the bridge in SmartThings and pair again.
 
 **Memory.** The service runs node with `--max-old-space-size=128` under
 `MemoryHigh=260M` and `MemoryMax=340M` on the Pi 3. With everything exposed
-there are many endpoints; steady memory is measured at go-live (over 260 MB
+there are many endpoints in `composed` (fewer in `plain`); steady memory is measured at go-live (over 260 MB
 means rethinking the runtime, not the scope). On Raspberry Pi OS the two Memory limits
 may not be enforced: the kernel can boot with `cgroup_disable=memory` (the Pi
 firmware adds it), so only the heap cap applies. Enforcing them needs

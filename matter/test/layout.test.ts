@@ -157,3 +157,41 @@ test("ids are sanitised", () => {
   assert.ok(plan.some((e) => e.id === "ac-unit-one"));
   for (const id of allIds(plan)) assert.match(id, /^[A-Za-z0-9_-]+$/);
 });
+
+test("plain: one endpoint per device; the remote keeps its buttons; stairs motion is its own named device", () => {
+  const plan = planEndpoints({ ...load(), layout: "plain" });
+  assert.deepEqual(
+    plan.map((e) => [e.id, e.kind]),
+    [
+      ["light-living-room-play_left", "light"],
+      ["light-living-room-play_right", "light"],
+      ["light-living-room-floor_lamp", "light"],
+      ["group-living-room", "light_group"],
+      ["motion-stairs", "stairs_light"],
+      ["motion-stairs-motion", "stairs_motion"],
+      ["sensor-stairs_motion_top", "sensor"],
+      ["sensor-stairs_motion_bottom", "sensor"],
+      ["remote-living_room_dimmer", "remote"],
+      ["ac-casita-1", "ac"],
+    ],
+  );
+  assert.equal(byId(plan, "motion-stairs-motion").label, `${byId(plan, "motion-stairs").label} motion`);
+  assert.equal(byId(plan, "motion-stairs-motion").deviceId, "stairs");
+  for (const e of plan) {
+    if (e.kind === "remote") continue;
+    assert.deepEqual(e.children, [], e.id);
+  }
+  assert.deepEqual(ids(byId(plan, "remote-living_room_dimmer").children), ["power", "brighter", "dimmer", "hue"].map((b) => `remote-living_room_dimmer-${b}`));
+});
+
+test("plain keeps the ids composed uses for what it shows", () => {
+  const plain = allIds(planEndpoints({ ...load(), layout: "plain" }));
+  const composed = new Set(allIds(planEndpoints(load())));
+  assert.ok(plain.every((id) => composed.has(id)));
+});
+
+test("an unknown or missing layout plans plain", () => {
+  const plain = JSON.stringify(planEndpoints({ ...load(), layout: "plain" }));
+  assert.equal(JSON.stringify(planEndpoints({ ...load(), layout: null })), plain);
+  assert.equal(JSON.stringify(planEndpoints({ ...load(), layout: "tiles" })), plain);
+});

@@ -82,7 +82,7 @@ export class Bridge {
   #unknown = new Set<string>();
   /** Specs that failed to build twice, with the spec JSON (retried when it changes). */
   #broken = new Map<string, string>();
-  #layout: unknown = "composed";
+  #layout: unknown = "plain";
   #casatronReachable = true;
   #lastSeq = 0;
   #lastFeedAt: number | null = null;
@@ -123,7 +123,7 @@ export class Bridge {
    *  all unreachable, until the feed returns (Review Focus 2). Makes no call. */
   startFromCache(): Promise<void> {
     return this.#serial(async () => {
-      this.#layout = this.#cache.loadLayout() ?? "composed";
+      this.#layout = this.#cache.loadLayout() ?? "plain";
       this.#casatronReachable = false;
       this.#seed();
       await this.#reconcile();
