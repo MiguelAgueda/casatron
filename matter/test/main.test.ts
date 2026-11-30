@@ -118,6 +118,12 @@ test("test_service_waits_for_the_first_feed_then_starts_the_node", async () => {
     assert.ok(reachable(svc).every((r) => r));
     assert.ok(f.calls.every((c) => c.method === "GET"), JSON.stringify(f.calls));
     assert.deepEqual(fatal, []);
+    const ps = svc.pageStatus();
+    assert.equal(ps.commissioned, false);
+    assert.match(ps.manualCode ?? "", /^\d{11}$/);
+    assert.match(ps.qrCode ?? "", /^MT:/);
+    assert.ok((ps.qrText ?? "").length > 0);
+    assert.ok(ps.endpoints.length >= 9 && ps.lastFeedAt !== null && ps.casatronReachable);
     assert.ok(svc.pairingLines().some((l) => /\d{4}-\d{3}-\d{4}|\d{11}/.test(l)), svc.pairingLines().join("\n"));
   } finally {
     await svc.stop();

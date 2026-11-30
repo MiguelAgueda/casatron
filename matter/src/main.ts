@@ -3,7 +3,7 @@
 //   CASATRON_URL         Casatron's API (default http://127.0.0.1:80)
 //   MATTER_STORAGE_PATH  matter.js storage, pairing.json, known-devices.json (required)
 //   MATTER_PORT          Matter UDP port (default 5540)
-//   BRIDGE_PAGE_PORT     the read-only status page (default 8484; Task 18)
+//   BRIDGE_PAGE_PORT     the read-only status page (default 8484)
 //   MATTER_MDNS_NETWORKINTERFACE, MATTER_ENDPOINT_VALIDATION are read by matter.js.
 //
 // `--plan`: one feed poll, print the planned endpoint tree, exit (no Matter node).
@@ -20,6 +20,8 @@ import { DeviceCache } from "./cache.ts";
 import { CasatronCommands } from "./commands.ts";
 import { FeedClient, FeedLoop, type FeedLoopOpts } from "./feed.ts";
 import { planEndpoints, type EndpointSpec } from "./layout.ts";
+import { startPage, type PageStatus } from "./page.ts";
+import { QrCode } from "@matter/main/types";
 import { createBridgeNode, hookLifecycle, pairingLines, type Log } from "./node.ts";
 import { loadOrCreatePairing } from "./pairing.ts";
 import { realTimers, type Timers } from "./timers.ts";
@@ -125,6 +127,29 @@ export class BridgeService {
   /** What to pair with while uncommissioned (logged at start; for the page too). */
   pairingLines(): string[] {
     return this.#ready === null ? [] : pairingLines(this.#ready.node);
+  }
+
+  /** What the page shows: pairing codes only while uncommissioned. Never throws. */
+  pageStatus(): PageStatus {
+    const status: PageStatus = {
+      commissioned: false, manualCode: null, qrCode: null, qrText: null,
+      fabrics: [], endpoints: [], lastFeedAt: null, casatronReachable: false,
+    };
+    const s = this.#ready;
+    if (s === null) return status;
+    const c = s.node.state.commissioning;
+    status.commissioned = c.commissioned;
+    if (!c.commissioned) {
+      status.manualCode = c.pairingCodes.manualPairingCode;
+      status.qrCode = c.pairingCodes.qrPairingCode;
+      status.qrText = QrCode.get(c.pairingCodes.qrPairingCode).trimEnd();
+    }
+    status.fabrics = Object.values(c.fabrics).map((f) => ({ label: f.label, vendorId: Number(f.rootVendorId) }));
+    const sum = s.bridge.summary();
+    status.endpoints = sum.endpoints;
+    status.lastFeedAt = sum.lastFeedAt;
+    status.casatronReachable = s.bridge.casatronReachable;
+    return status;
   }
 
   start(): void {
@@ -264,6 +289,10 @@ export async function main(argv: string[], env: Record<string, string | undefine
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
   log(`casatron-matter: Casatron at ${config.casatronUrl}, Matter port ${config.matterPort}, storage ${storage}`);
+  startPage(config.pagePort, () => svc.pageStatus()).then(
+    (p) => log(`status page on port ${p.port}`),
+    (err: unknown) => log("the status page could not start", err),
+  );
   svc.start();
 }
 

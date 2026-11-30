@@ -172,6 +172,10 @@ export class Bridge {
     return this.#queue;
   }
 
+  get casatronReachable(): boolean {
+    return this.#casatronReachable;
+  }
+
   summary(): { endpoints: { id: string; number: number; deviceId: string; clusters: string[] }[]; lastFeedAt: number | null } {
     const endpoints: { id: string; number: number; deviceId: string; clusters: string[] }[] = [];
     const add = (ep: Endpoint, deviceId: string) => endpoints.push({
