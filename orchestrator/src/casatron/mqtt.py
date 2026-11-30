@@ -467,7 +467,9 @@ def bind_motion_lights(client: MqttClient, configs: list[MotionLightConfig], con
     """Subscribe each motion light's sensors (Z2M device state, retained) and
     its lights' availability, and route them into the (duck-typed)
     controller's `.on_sensor(motion_id, sensor, occupied, lux, now, retained)`
-    and `.on_strip_availability(motion_id, online, light)`. `occupied` is the
+    `.on_strip_availability(motion_id, online, light)` and
+    `.on_strip_state(motion_id, light, data)` (the light's Z2M state, for its
+    own settings). `occupied` is the
     message's boolean `occupancy` and `lux` its numeric `illuminance`, each
     None when absent or malformed; a message with neither is ignored."""
     for cfg in configs:
@@ -498,6 +500,14 @@ def bind_motion_lights(client: MqttClient, configs: list[MotionLightConfig], con
                     controller.on_strip_availability(mid, online, light, clock.now())
 
             client.subscribe(z2m_availability_topic(light), on_light_avail)
+
+            def on_strip_state(topic: str, payload: str, retain: bool, mid=cfg.id,
+                               light=light) -> None:
+                data = _parse_z2m_json(f"motion light {light}", payload)
+                if data is not None:
+                    controller.on_strip_state(mid, light, data)
+
+            client.subscribe(z2m_state_topic(light), on_strip_state, with_retain=True)
 
     owners: dict[str, list[str]] = {}
     for cfg in configs:

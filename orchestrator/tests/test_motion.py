@@ -174,6 +174,29 @@ def test_validate_look():
             validate_look(bad, fx, "x")
 
 
+def test_validate_look_kelvin_follows_the_strip_range():
+    wide = z2m_light.kelvin_bounds((50, 1000))      # (1000, 20000)
+    for k in (1000, 1500, 15000, 20000):
+        assert validate_look({"kind": "white", "brightness_pct": 40, "kelvin": k}, (), "x",
+                             kelvin_range=wide) == Look("white", 40, kelvin=k)
+    for k in (999, 20001):
+        with pytest.raises(ConfigError):
+            validate_look({"kind": "white", "brightness_pct": 40, "kelvin": k}, (), "x",
+                          kelvin_range=wide)
+    with pytest.raises(ConfigError):                 # default range stays 2000..6536
+        validate_look({"kind": "white", "brightness_pct": 40, "kelvin": 1500}, (), "x")
+
+
+def test_strip_range_widens_stairs_looks():
+    wide = MotionController([mcfg(color_temp_range=(50, 1000))], Recorder(), clock=None)
+    wide.update_settings("stairs", {"lock_look": {"kind": "white", "brightness_pct": 50,
+                                                  "kelvin": 15000}}, T0)
+    narrow, _ = make()
+    with pytest.raises(ConfigError):
+        narrow.update_settings("stairs", {"lock_look": {"kind": "white", "brightness_pct": 50,
+                                                        "kelvin": 15000}}, T0)
+
+
 # -- payloads -------------------------------------------------------------
 
 def look_payloads(look, effect_running):
@@ -702,6 +725,10 @@ def test_why_strings():
     assert c.state_json("stairs", s(35))["why"] == "off · no motion"
 
 
+EMPTY_STRIP = {"effect_speed": None, "effect_color": None, "gradient_style": None,
+               "gradient_scale": None, "gradient_offset": None, "power_on_behavior": None}
+
+
 def test_state_json_shape_and_strip_online():
     c, rec = make()
     st = c.state_json("stairs", T0)
@@ -715,6 +742,7 @@ def test_state_json_shape_and_strip_online():
         "sensors": ["bottom", "top"],
         "effects": list(HUE_EFFECTS),
         "strip_online": None,
+        "shown": None, "gradient": False, "strip": EMPTY_STRIP,
     }
     c.on_strip_availability("stairs", False, "strip")
     assert c.state_json("stairs", T0)["strip_online"] is False
@@ -766,6 +794,7 @@ def test_api_motion_settings_and_state(tmp_path):
         "sensors": ["stairs_motion_bottom", "stairs_motion_top"],
         "effects": list(HUE_EFFECTS),
         "strip_online": None,
+        "shown": look, "gradient": False, "strip": EMPTY_STRIP,
     }
 
     for bad in ({"mode": "sometimes"}, {"off_after_s": 4000}, [], {},
@@ -794,6 +823,10 @@ class StubMotion:
     def __init__(self):
         self.calls = []
         self.avail = []
+        self.strip = []
+
+    def on_strip_state(self, mid, light, data):
+        self.strip.append((mid, light, data))
 
     def on_sensor(self, mid, sensor, occupied, lux, now, retained):
         self.calls.append((mid, sensor, occupied, lux, retained))
@@ -984,3 +1017,181 @@ def test_settings_reject_non_finite_numbers(bad):
     c, rec = make()
     with pytest.raises((ValueError, ConfigError)):
         c.update_settings("stairs", {"off_after_s": bad}, s(0))
+
+
+# -- gradient looks, strip settings, strip state (Matter bridge) -----------
+
+GRAD = ["#ff0000", "#0000ff"]
+GRAD_LOOK = {"kind": "gradient", "brightness_pct": 50, "colors": GRAD}
+GRAD_PAYLOAD = {"state": "ON", "gradient": GRAD, "brightness": 127,
+                "transition": ON_TRANSITION_S}
+
+
+def test_gradient_look_validation_and_payload():
+    fx = ()
+    assert validate_look(GRAD_LOOK, fx, "x", gradient_ok=True) \
+        == Look("gradient", 50, colors=("#ff0000", "#0000ff"))
+    assert Look("gradient", 50, colors=("#ff0000", "#0000ff")).to_json() == GRAD_LOOK
+    upper = dict(GRAD_LOOK, colors=["#FF0000", "#0000FF"])
+    assert validate_look(upper, fx, "x", gradient_ok=True).colors == ("#ff0000", "#0000ff")
+    for bad in (dict(GRAD_LOOK, colors=["#ff0000"]),
+                dict(GRAD_LOOK, colors=["#ff0000"] * 10),
+                dict(GRAD_LOOK, colors=["red", "#0000ff"]),
+                dict(GRAD_LOOK, colors="#ff0000"),
+                {"kind": "gradient", "brightness_pct": 50}):
+        with pytest.raises(ConfigError):
+            validate_look(bad, fx, "x", gradient_ok=True)
+    assert len(validate_look(dict(GRAD_LOOK, colors=["#ff0000"] * 9), fx, "x",
+                             gradient_ok=True).colors) == 9
+
+    c, rec = make(gradient=True)
+    c.update_settings("stairs", {"mode": "on", "lock_look": GRAD_LOOK}, T0)
+    assert rec.payloads == [GRAD_PAYLOAD]
+    assert c.state_json("stairs", T0)["shown"] == GRAD_LOOK
+    assert c.state_json("stairs", T0)["gradient"] is True
+
+
+def test_gradient_look_refused_without_gradient_strip():
+    store = Store(":memory:")
+    c, rec = make(store=store)
+    with pytest.raises(ConfigError):
+        c.update_settings("stairs", {"mode": "on", "lock_look": GRAD_LOOK}, T0)
+    with pytest.raises(ConfigError):
+        validate_look(GRAD_LOOK, (), "x")
+    assert rec.payloads == [] and store.get_overrides("stairs") == {}
+
+
+def test_gradient_look_config_key(tmp_path):
+    cfg = load(tmp_path, STAIRS.replace("kelvin: 2200", "kelvin: 2200\n    gradient: true"))
+    assert cfg.motion_lights[0].gradient is True
+    assert load(tmp_path, STAIRS).motion_lights[0].gradient is False
+    with pytest.raises(ConfigError, match="gradient"):
+        load(tmp_path, STAIRS.replace("kelvin: 2200", "kelvin: 2200\n    gradient: maybe"))
+
+
+def test_gradient_look_after_effect_stops_effect_first():
+    c, rec = make(gradient=True)
+    c.update_settings("stairs", {"mode": "on", "lock_look":
+                                {"kind": "effect", "brightness_pct": 50, "effect": "candle"}}, T0)
+    del rec.payloads[:]
+    c.update_settings("stairs", {"lock_look": GRAD_LOOK}, s(10))
+    assert rec.payloads == [{"effect": "stop_hue_effect"}, GRAD_PAYLOAD]
+
+
+def test_gradient_look_persists_and_reasserts(tmp_path):
+    store = Store(":memory:")
+    c, rec = make(store=store, gradient=True)
+    c.update_settings("stairs", {"mode": "on", "lock_look": GRAD_LOOK}, T0)
+    c2, rec2 = make(store=store, gradient=True)
+    c2.startup(s(5))
+    assert rec2.payloads == [GRAD_PAYLOAD]
+
+
+def test_strip_passthrough_publishes_without_persisting():
+    store = Store(":memory:")
+    c, rec = make(store=store)
+    before = store.get_overrides("stairs")
+    c.update_settings("stairs", {"strip": {"effect_speed": 0.5}}, T0)
+    assert rec.payloads == [{"effect_speed": 0.5}]
+    assert store.get_overrides("stairs") == before
+    assert c.state_json("stairs", T0)["mode"] == "auto"
+
+
+def test_strip_passthrough_builds_every_key():
+    c, rec = make(color_temp_range=(50, 1000))
+    c.update_settings("stairs", {"strip": {
+        "power_on_behavior": "previous", "effect_color": "#00ff00",
+        "gradient_style": "mirrored", "gradient_scale": 2.5, "gradient_offset": 0.125,
+        "identify": True, "identify_effect": "breathe"}}, T0)
+    assert rec.payloads == [
+        {"power_on_behavior": "previous", "effect_color": "#00ff00",
+         "gradient_style": "mirrored", "gradient_scale": 2.5, "gradient_offset": 0.125},
+        {"identify": "identify"},
+        {"effect": "breathe"},
+    ]
+    del rec.payloads[:]
+    c.update_settings("stairs", {"strip": {"power_on_brightness_pct": 100,
+                                           "power_on_kelvin": 10000}}, T0)
+    assert rec.payloads == [{"hue_power_on_behavior": "on", "hue_power_on_brightness": 254,
+                             "hue_power_on_color_temperature": 100}]
+
+
+@pytest.mark.parametrize("strip", [
+    {"gradient_style": "wavy"}, {"effect_speed": 2}, {"effect_speed": -0.1},
+    {"effect_speed": True}, {"effect_color": "green"}, {"gradient_scale": 0.1},
+    {"gradient_offset": 32}, {"power_on_behavior": "sometimes"},
+    {"power_on_brightness_pct": 0}, {"power_on_kelvin": 999}, {"identify": False},
+    {"identify_effect": "dance"}, {"nope": 1}, {}, "x",
+    {"effect_speed": 0.5, "gradient_style": "wavy"},
+])
+def test_strip_passthrough_validation(strip):
+    store = Store(":memory:")
+    c, rec = make(store=store)
+    with pytest.raises((ValueError, ConfigError)):
+        c.update_settings("stairs", {"strip": strip}, T0)
+    assert rec.payloads == [] and store.get_overrides("stairs") == {}
+
+
+def test_strip_with_other_settings_validates_both_first():
+    store = Store(":memory:")
+    c, rec = make(store=store)
+    with pytest.raises(ConfigError):
+        c.update_settings("stairs", {"strip": {"effect_speed": 0.5}, "mode": "sometimes"}, T0)
+    assert rec.payloads == []
+    c.update_settings("stairs", {"strip": {"effect_speed": 0.5}, "off_after_s": 45}, T0)
+    assert rec.payloads == [{"effect_speed": 0.5}]
+    assert store.get_overrides("stairs") == {"off_after_s": 45}
+
+
+def test_state_json_shown_and_strip_state():
+    c, rec = make()
+    assert c.state_json("stairs", T0)["shown"] is None
+    c.on_sensor("stairs", "bottom", True, None, T0, retained=False)
+    assert c.state_json("stairs", T0)["shown"] == {"kind": "white", "brightness_pct": 10,
+                                                   "kelvin": 2200}
+    c.on_strip_state("stairs", "strip", {"effect_speed": 0.3, "battery": 5,
+                                         "power_on_behavior": "previous",
+                                         "gradient_style": "linear"})
+    assert c.state_json("stairs", T0)["strip"] == {
+        "effect_speed": 0.3, "effect_color": None, "gradient_style": "linear",
+        "gradient_scale": None, "gradient_offset": None, "power_on_behavior": "previous"}
+    c.on_strip_state("stairs", "strip", {"effect_color": "#ff0000"})
+    st = c.state_json("stairs", T0)["strip"]
+    assert st["effect_color"] == "#ff0000" and st["effect_speed"] == 0.3
+    c.on_strip_state("nope", "strip", {"effect_speed": 1})      # unknown ids ignored
+    c.on_strip_state("stairs", "other", {"effect_speed": 1})
+    assert c.state_json("stairs", T0)["strip"]["effect_speed"] == 0.3
+
+
+def test_bind_motion_lights_routes_strip_state(tmp_path):
+    cfg = load(tmp_path, STAIRS)
+    client = MqttClient(cfg.mqtt)
+    stub = StubMotion()
+    bind_motion_lights(client, cfg.motion_lights, stub, StubClock())
+    topic = z2m_state_topic("stairs_strip")
+    client.dispatch(topic, json.dumps({"state": "ON", "effect_speed": 0.3}), retain=True)
+    client.dispatch(topic, "not json")
+    client.dispatch(topic, json.dumps([1]))
+    assert stub.strip == [("stairs", "stairs_strip", {"state": "ON", "effect_speed": 0.3})]
+
+
+def test_motion_settings_source_logged(tmp_path, caplog):
+    cfg = load(tmp_path, STAIRS)
+    store = Store(":memory:")
+    clock = FixedClock(T0)
+    motion = MotionController(cfg.motion_lights, Recorder(), clock, store=store)
+    client = TestClient(create_app(cfg, Registry(cfg, store), StubVerifier(), None, clock,
+                                   motion=motion))
+    with caplog.at_level("INFO", logger="casatron.motion"):
+        r = client.post("/api/motion/stairs/settings", json={"off_after_s": 40},
+                        headers={"X-Casatron-Source": "matter"})
+        assert r.status_code == 200
+        r = client.post("/api/motion/stairs/settings", json={"off_after_s": 41})
+        assert r.status_code == 200
+        r = client.post("/api/motion/stairs/settings", json={"strip": {"effect_speed": 0.2}},
+                        headers={"X-Casatron-Source": "matter"})
+        assert r.status_code == 200
+    lines = [l for l in caplog.text.splitlines() if "settings" in l]
+    assert lines[0].endswith("(source matter)") and "off_after_s" in lines[0]
+    assert lines[1].endswith("(source ui)")
+    assert lines[2].endswith("(source matter)") and "effect_speed" in lines[2]

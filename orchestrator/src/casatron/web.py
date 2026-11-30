@@ -442,7 +442,9 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         if not isinstance(body, dict):
             return _error(422, "settings body must be an object")
         try:
-            motion.update_settings(motion_id, body, clock.now())
+            source = ("matter" if request.headers.get("x-casatron-source") == "matter"
+                      else "ui")
+            motion.update_settings(motion_id, body, clock.now(), source=source)
         except (ValueError, ConfigError) as exc:
             return _error(422, str(exc))
         return {"ok": True}

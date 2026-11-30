@@ -229,7 +229,9 @@ def pretty_name(friendly: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-LOOK_KINDS = ("white", "color", "effect")
+LOOK_KINDS = ("white", "color", "effect", "gradient")
+GRADIENT_COLORS_MIN = 2
+GRADIENT_COLORS_MAX = 9
 MOTION_MODES = ("auto", "on", "off")
 DARK_BELOW_LUX_MAX = 1000
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -238,18 +240,22 @@ _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 @dataclass(frozen=True)
 class Look:
     """What a motion light shows when on: a white (`kelvin`), a colour
-    (`color`, "#rrggbb") or a Hue built-in effect (`effect`), at a brightness.
+    (`color`, "#rrggbb"), a Hue built-in effect (`effect`) or a gradient
+    (`colors`, 2..9 "#rrggbb" along the strip), at a brightness.
     Only the field of its kind is set."""
     kind: str
     brightness_pct: int
     kelvin: int | None = None
     color: str | None = None
     effect: str | None = None
+    colors: tuple[str, ...] | None = None
 
     def to_json(self) -> dict:
-        field_name = {"white": "kelvin", "color": "color", "effect": "effect"}[self.kind]
+        field_name = {"white": "kelvin", "color": "color", "effect": "effect",
+                      "gradient": "colors"}[self.kind]
+        value = getattr(self, field_name)
         return {"kind": self.kind, "brightness_pct": self.brightness_pct,
-                field_name: getattr(self, field_name)}
+                field_name: list(value) if self.kind == "gradient" else value}
 
 
 def _all_hue_effects() -> tuple[str, ...]:
@@ -275,6 +281,7 @@ class MotionLightConfig:
     # The Hue effects the strip really runs (offered for both looks).
     effects: tuple[str, ...] = field(default_factory=_all_hue_effects)
     color_temp_range: tuple[int, int] | None = None
+    gradient: bool = False   # the strip is a Hue gradient light: gradient looks allowed
 
     def mired_range(self) -> tuple[int, int]:
         return self.color_temp_range or DEFAULT_MIRED_RANGE
@@ -530,12 +537,16 @@ def _names(raw: object, ctx: str) -> tuple[str, ...]:
     return tuple(raw)
 
 
-def validate_look(raw: object, effects: tuple[str, ...], ctx: str) -> Look:
+def validate_look(raw: object, effects: tuple[str, ...], ctx: str,
+                  gradient_ok: bool = False,
+                  kelvin_range: tuple[int, int] = (KELVIN_MIN, KELVIN_MAX)) -> Look:
     """A look as the page posts it ({"kind", "brightness_pct", and "kelvin" /
-    "color" / "effect" for its kind}); a field of another kind is ignored."""
+    "color" / "effect" / "colors" for its kind}); a field of another kind is
+    ignored. A gradient look needs `gradient_ok` (a gradient strip); a white's
+    kelvin is checked against `kelvin_range` (the light's own span)."""
     if not isinstance(raw, dict):
         raise ConfigError(f"{ctx}: expected a mapping, got {raw!r}")
-    extra = set(raw) - {"kind", "brightness_pct", "kelvin", "color", "effect"}
+    extra = set(raw) - {"kind", "brightness_pct", "kelvin", "color", "effect", "colors"}
     if extra:
         raise ConfigError(f"{ctx}: unknown fields {sorted(extra)}")
     kind = raw.get("kind")
@@ -543,13 +554,23 @@ def validate_look(raw: object, effects: tuple[str, ...], ctx: str) -> Look:
         raise ConfigError(f"{ctx}.kind: {kind!r} not in {list(LOOK_KINDS)}")
     pct = _int_in(raw.get("brightness_pct"), 1, 100, f"{ctx}.brightness_pct")
     if kind == "white":
-        return Look(kind, pct, kelvin=_int_in(raw.get("kelvin"), KELVIN_MIN, KELVIN_MAX,
+        return Look(kind, pct, kelvin=_int_in(raw.get("kelvin"), *kelvin_range,
                                               f"{ctx}.kelvin"))
     if kind == "color":
         color = raw.get("color")
         if not isinstance(color, str) or not _HEX_COLOR_RE.match(color):
             raise ConfigError(f"{ctx}.color: expected '#rrggbb', got {color!r}")
         return Look(kind, pct, color=color.lower())
+    if kind == "gradient":
+        if not gradient_ok:
+            raise ConfigError(f"{ctx}.kind: this light is not a gradient strip")
+        colors = raw.get("colors")
+        if (not isinstance(colors, list)
+                or not GRADIENT_COLORS_MIN <= len(colors) <= GRADIENT_COLORS_MAX
+                or not all(isinstance(c, str) and _HEX_COLOR_RE.match(c) for c in colors)):
+            raise ConfigError(f"{ctx}.colors: expected {GRADIENT_COLORS_MIN}-"
+                              f"{GRADIENT_COLORS_MAX} colours as '#rrggbb', got {colors!r}")
+        return Look(kind, pct, colors=tuple(c.lower() for c in colors))
     effect = raw.get("effect")
     if effect not in effects:
         raise ConfigError(f"{ctx}.effect: {effect!r} is not one of this light's effects "
@@ -557,7 +578,9 @@ def validate_look(raw: object, effects: tuple[str, ...], ctx: str) -> Look:
     return Look(kind, pct, effect=effect)
 
 
-def validate_motion_setting(key: str, raw: object, effects: tuple[str, ...], ctx: str):
+def validate_motion_setting(key: str, raw: object, effects: tuple[str, ...], ctx: str,
+                            gradient_ok: bool = False,
+                            kelvin_range: tuple[int, int] = (KELVIN_MIN, KELVIN_MAX)):
     """One page-editable motion light setting (the store's flat override keys),
     normalised. Raises ConfigError; an unknown key is a ValueError."""
     if key == "mode":
@@ -573,7 +596,7 @@ def validate_motion_setting(key: str, raw: object, effects: tuple[str, ...], ctx
     if key == "dark_below_lux":
         return _int_in(raw, 0, DARK_BELOW_LUX_MAX, f"{ctx}.dark_below_lux")
     if key in ("motion_look", "lock_look"):
-        return validate_look(raw, effects, f"{ctx}.{key}")
+        return validate_look(raw, effects, f"{ctx}.{key}", gradient_ok, kelvin_range)
     raise ValueError(f"unknown motion light setting {key!r}")
 
 
@@ -587,6 +610,12 @@ def _motion_effects(raw: object, ctx: str) -> tuple[str, ...]:
         if e not in known:
             raise ConfigError(f"{ctx}.effects: unknown effect {e!r} (known: {', '.join(known)})")
     return tuple(raw)
+
+
+def _gradient_flag(raw: object, ctx: str) -> bool:
+    if not isinstance(raw, bool):
+        raise ConfigError(f"{ctx}.gradient: expected true or false, got {raw!r}")
+    return raw
 
 
 def _motion_lights(raw_list: object, taken: set[str]) -> list[MotionLightConfig]:
@@ -632,6 +661,7 @@ def _motion_lights(raw_list: object, taken: set[str]) -> list[MotionLightConfig]
             effects=_motion_effects(m.get("effects"), ctx),
             color_temp_range=(_mired_range(m["color_temp_range"], f"{ctx}.color_temp_range")
                               if m.get("color_temp_range") is not None else None),
+            gradient=_gradient_flag(m.get("gradient", False), ctx),
         ))
     return out
 
