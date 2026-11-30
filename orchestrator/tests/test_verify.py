@@ -527,3 +527,31 @@ def test_last_active_mode(registry, store, clock, cfg):
 
     again = Registry(cfg, store).get("casita-1")
     assert again.last_active_mode() == "fan_only"
+
+
+def test_auto_confirms_on_the_nodes_heat_cool_echo(registry, clock):
+    """ESPHome reports the "auto" command back as "heat_cool": that is a
+    confirmation, not a mismatch to retry (a second chime) and flag."""
+    unit = registry.get("casita-1")
+    pub = Recorder()
+    v = Verifier(registry, pub, clock)
+
+    v.send(unit, {"mode": "auto", "target_c": 22.0, "fan": "auto", "swing": "off"})
+    for f, val in (("mode", "heat_cool"), ("target_c", "22.0"), ("fan", "auto"),
+                   ("swing", "off")):
+        v.on_state("casita-1", f, val)
+
+    assert v.is_awaiting("casita-1") is False
+    clock.advance(25)
+    v.tick(clock.now())
+    assert len(pub.calls) == 1  # no retry
+    assert unit.unconfirmed is False
+
+
+def test_mirror_already_heat_cool_needs_no_mode_await(registry, clock):
+    unit = registry.get("casita-1")
+    unit.state = {"mode": "heat_cool", "target_c": 22.0, "fan": "auto", "swing": "off"}
+    v = Verifier(registry, Recorder(), clock)
+    v.send(unit, {"mode": "auto"})
+    assert v._pending.get("casita-1") is None or "mode" not in v._pending[
+        "casita-1"].awaiting

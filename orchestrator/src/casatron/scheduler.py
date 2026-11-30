@@ -34,8 +34,8 @@ from zoneinfo import ZoneInfo
 
 from casatron.config import (
     OFF_TIMER_FOLLOWUP_DELAY_S,
-    OFF_TIMER_STEP_MIN,
     ScheduleConfig,
+    round_timer_min,
 )
 from casatron.registry import TEMP_MAX_AGE, Registry, Unit  # noqa: F401 (re-export)
 from casatron.store import Store
@@ -155,8 +155,7 @@ def off_timer_minutes(sched: ScheduleConfig, now: datetime, tz: ZoneInfo) -> int
     Rounding to nearest keeps a late-by-seconds fire on the intended time.
     """
     seconds = (next_occurrence(sched.off_time, now, tz) - now).total_seconds()
-    step = OFF_TIMER_STEP_MIN * 60
-    return int(round(seconds / step)) * OFF_TIMER_STEP_MIN
+    return round_timer_min(seconds / 60)
 
 
 def in_off_period(sched: ScheduleConfig, now: datetime, tz: ZoneInfo) -> bool:

@@ -38,6 +38,7 @@ from casatron.config import (
     VALID_COMMAND_FAN_MODES,
     VALID_COMMAND_MODES,
     VALID_SWING_MODES,
+    command_mode,
     round_timer_min,
     whole_c,
 )
@@ -54,9 +55,6 @@ _FEATURE_OF = {**{f: f for f in EXTRA_FIELDS}, "clean_toggle": "clean",
                "on_timer_min": "on_timer", "off_timer_min": "off_timer"}
 
 TURBO_NEEDS_EXTRAS = "turbo needs the casita firmware that reports extras; reflash first"
-
-# ESPHome's MQTT climate reports the "auto" command back as "heat_cool".
-_REPORTED_MODES = {"heat_cool": "auto"}
 
 
 class CommandError(ValueError):
@@ -161,15 +159,11 @@ def validate_fields(unit: Unit, body: dict, *, bridge: bool) -> dict:
     return out
 
 
-def _command_mode(mode: str | None) -> str | None:
-    return _REPORTED_MODES.get(mode, mode)
-
-
 def _mirror(unit: Unit) -> dict:
     """The node-confirmed state in command terms (auto, not heat_cool)."""
     state = dict(unit.state)
     if "mode" in state:
-        state["mode"] = _command_mode(state["mode"])
+        state["mode"] = command_mode(state["mode"])
     return state
 
 
@@ -208,18 +202,18 @@ def plan_command(unit: Unit, fields: dict, *, awaiting: bool, now: datetime) -> 
         # going where that frame sends it. Otherwise a setpoint just after an
         # ON would be "stored" (still off), and one just after an OFF would
         # carry the stale running mode and turn the unit back on.
-        mirror_mode = _command_mode(unit.last_commanded["mode"])
+        mirror_mode = command_mode(unit.last_commanded["mode"])
     running = mirror_mode not in (None, "off")
 
     # 1. Resolve the mode.
     if "mode" in fields:
         mode = fields["mode"]
     elif fields.get("power") == "on":
-        mode = _command_mode(unit.last_active_mode())
+        mode = command_mode(unit.last_active_mode())
     elif mirror_mode is not None:
         mode = mirror_mode
     else:
-        mode = _command_mode(unit.full_state({})["mode"])
+        mode = command_mode(unit.full_state({})["mode"])
 
     rest = {k: v for k, v in fields.items()
             if k not in ("power", "mode") and k not in TIMER_FIELDS}
@@ -232,7 +226,7 @@ def plan_command(unit: Unit, fields: dict, *, awaiting: bool, now: datetime) -> 
     if on_min:
         # The AC holds an on timer only while off: one OFF frame carries it,
         # turning a running unit off, and it starts later in the wake mode.
-        wake = mode if mode != "off" else _command_mode(unit.last_active_mode())
+        wake = mode if mode != "off" else command_mode(unit.last_active_mode())
         partial = {"mode": "off", "wake_mode": wake, "on_timer_min": on_min, **rest}
         if off_min:
             partial["off_timer_min"] = off_min
@@ -242,7 +236,7 @@ def plan_command(unit: Unit, fields: dict, *, awaiting: bool, now: datetime) -> 
             return send({"mode": mode, "off_timer_min": off_min, **rest})
         # The AC swallows a timer while off: turn it on, and the scheduler
         # sends the timer on a second frame once it is running.
-        on_mode = mode if mode != "off" else _command_mode(unit.last_active_mode())
+        on_mode = mode if mode != "off" else command_mode(unit.last_active_mode())
         return send({"mode": on_mode, **rest}, arm_off_timer_min=off_min)
     # An off timer given with an explicit "off" is moot: the OFF frame wins.
 

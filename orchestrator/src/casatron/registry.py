@@ -206,8 +206,18 @@ class Unit:
         self._store.set_off_timer(self.id, off_at)
 
     def clear_off_timer(self) -> None:
+        """Drop the off_timers row and its minutes, unless a wake plan with an
+        off time holds the "off" minutes (an on+off plan has no off_timers
+        row). The node's OFF echo of the frame that armed the plan lands
+        here; a plan that has started is cleared right after by
+        clear_wake_plan, which then drops the minutes."""
         self._store.clear_off_timer(self.id)
-        self._store.clear_timer_minutes(self.id, "off")
+        if not self._plan_has_off_time():
+            self._store.clear_timer_minutes(self.id, "off")
+
+    def _plan_has_off_time(self) -> bool:
+        row = self._store.get_wake_plan(self.id)
+        return row is not None and WakePlan(on_at=row[0], off_at=row[1]).has_off_time
 
     def wake_plan(self, now: datetime) -> WakePlan | None:
         """The armed on+off timer pair, until its off time passes."""

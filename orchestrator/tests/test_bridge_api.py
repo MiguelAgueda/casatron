@@ -288,6 +288,34 @@ def test_on_timer_alone_sends_off_frame_with_wake_mode(real, registry, clock):
     assert u.timer_minutes("off") is None
 
 
+def test_node_off_echo_keeps_the_plan_minutes(cfg, registry, scheduler, clock):
+    """The node echoes mode=off for the frame that armed an on+off plan; that
+    echo must not wipe the plan's "off" minutes (only its off_timers row)."""
+    from casatron.mqtt import MqttClient, bind_units, climate_state_topic
+
+    rec = Recorder()
+    verifier = Verifier(registry, rec, clock)
+    mqtt = MqttClient(cfg.mqtt)
+    bind_units(mqtt, registry, verifier, clock)
+    client = TestClient(create_app(cfg, registry, verifier, scheduler, clock))
+    u = settle(registry, mode="heat")
+
+    assert cmd(client, {"on_timer_min": 60, "off_timer_min": 240}).json()["reason"] == "sent"
+    assert (u.timer_minutes("on"), u.timer_minutes("off")) == (60, 240)
+    mqtt.dispatch(climate_state_topic(UNIT_ID, "ac", "mode"), "off")
+
+    assert not verifier.is_awaiting(UNIT_ID)
+    assert (u.timer_minutes("on"), u.timer_minutes("off")) == (60, 240)
+    assert u.wake_plan(clock.now()).has_off_time is True
+
+    # After the start (the AC running on the plan), an off report ends the
+    # plan and drops both.
+    clock.advance(120 * 60)
+    mqtt.dispatch(climate_state_topic(UNIT_ID, "ac", "mode"), "heat")
+    mqtt.dispatch(climate_state_topic(UNIT_ID, "ac", "mode"), "off")
+    assert (u.timer_minutes("on"), u.timer_minutes("off")) == (None, None)
+
+
 def test_on_timer_with_mode_wakes_in_that_mode(client, registry, verifier):
     settle(registry, mode="off")
     cmd(client, {"on_timer_min": 60, "mode": "dry"})

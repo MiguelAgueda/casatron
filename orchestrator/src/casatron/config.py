@@ -28,6 +28,12 @@ VALID_FAN_MODES = {"auto", "low", "medium", "high"}
 VALID_COMMAND_FAN_MODES = VALID_FAN_MODES | {"turbo"}
 VALID_SWING_MODES = {"off", "vertical", "horizontal", "both"}
 
+
+def command_mode(mode: str | None) -> str | None:
+    """A mode as the node reports it, in command terms: ESPHome's MQTT
+    climate reports the "auto" command back as "heat_cool"."""
+    return "auto" if mode == "heat_cool" else mode
+
 # The climate state every published command carries in full, in this order.
 # Casatron owns it (persisted per unit); the node never fills in a field from
 # its own memory, so a frame can only ever contain what Casatron decided.

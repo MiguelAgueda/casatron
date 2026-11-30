@@ -19,7 +19,7 @@ from typing import Callable
 from casatron.clock import Clock
 # DESIRED_FIELDS and whole_c are re-exported; whole_c lives in config so the
 # command planner (which must not import this module) snaps the same way.
-from casatron.config import DESIRED_FIELDS, EXTRA_FIELDS, whole_c  # noqa: F401
+from casatron.config import DESIRED_FIELDS, EXTRA_FIELDS, command_mode, whole_c  # noqa: F401
 from casatron.registry import Registry, Unit
 
 logger = logging.getLogger(__name__)
@@ -48,8 +48,11 @@ def _matches(field_name: str, expected: str, actual: str) -> bool:
 
     target_c compares numerically within TARGET_C_TOLERANCE (state arrives as a
     string like "22.0"); an unparseable value is simply "no match", never a crash.
-    Everything else compares as plain strings.
+    mode reads the node's "heat_cool" as "auto". Everything else compares as
+    plain strings.
     """
+    if field_name == "mode":
+        return command_mode(expected) == command_mode(actual)
     if field_name == "target_c":
         try:
             return abs(float(expected) - float(actual)) <= TARGET_C_TOLERANCE

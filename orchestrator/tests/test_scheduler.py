@@ -302,6 +302,9 @@ def test_off_timer_minutes_rounds_to_nearest_ten():
     # Same-day off (on 07:00, off 09:15): 2h15 -> nearest ten = 140.
     sched2 = _sched(on_time=dtime(7, 0), off_time=dtime(9, 15))
     assert off_timer_minutes(sched2, datetime(2026, 8, 25, 7, 0, 0, tzinfo=tz), tz) == 140
+    # An exact half step rounds up like every other timer (round() gave 140).
+    sched3 = _sched(on_time=dtime(7, 0), off_time=dtime(9, 25))
+    assert off_timer_minutes(sched3, datetime(2026, 8, 25, 7, 0, 0, tzinfo=tz), tz) == 150
 
 
 def test_reset_unit_recomputes_next(registry, store, clock, cfg):
