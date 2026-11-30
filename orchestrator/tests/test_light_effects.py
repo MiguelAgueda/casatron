@@ -219,3 +219,203 @@ def test_evening_turn_on_stops_effect(rig):
     assert rig.sent[0] == (GID, LIGHTS, STOP)
     assert rig.sent[1][1] is None and rig.sent[1][2]["state"] == "ON"
     assert rig.g.pattern is None and rig.g.mode == "schedule"
+
+
+# -- per-lamp set_lights: effect, gradient, transition, settings, source -----
+
+from datetime import timezone  # noqa: E402
+
+from casatron.color import Color  # noqa: E402
+from test_z2m_light import FakeHueLight  # noqa: E402
+
+RED = Color.from_hex("#ff0000")
+BLUE = Color.from_hex("#0000ff")
+
+
+def _t(rig, seconds=0):
+    t = rig.ev.on_at + timedelta(minutes=5, seconds=seconds)
+    rig.clock.set(t)
+    return t
+
+
+def _to(rig, light):
+    return [p for _g, lights, p in rig.sent if lights == (light,)]
+
+
+def test_set_effect_runs_where_configured_and_fallback_elsewhere(rig):
+    rig.turn_on()
+    rig.sent.clear()
+    t = _t(rig)
+    rig.ctl.set_lights(GID, t, lights=("play_left", "floor_lamp"), effect="sparkle",
+                       brightness_pct=40)
+    assert _to(rig, "floor_lamp") == [_effect("sparkle")]
+    assert _to(rig, "play_left") == [z2m_light.color(
+        get("sparkle").fallback, 40, 0.4)]
+    assert rig.ctl.lamp_effect(GID, "floor_lamp") == "sparkle"
+    assert rig.ctl.lamp_effect(GID, "play_left") == "none"
+    # the brightness follows a second later, for the lamp that runs the effect
+    rig.ctl.tick(t + timedelta(seconds=1))
+    assert _to(rig, "floor_lamp")[-1] == z2m_light.effect_brightness(40, 0.4)
+    assert rig.g.mode == "manual" and rig.g.manual_source == "ui"
+
+
+def test_set_effect_without_brightness_uses_fallback_level(rig):
+    rig.turn_on()
+    rig.sent.clear()
+    rig.ctl.set_lights(GID, _t(rig), lights=("play_left",), effect="sparkle")
+    assert _to(rig, "play_left") == [_fallback_at("sparkle", 0.4)]
+
+
+def _fallback_at(pattern_id, t):
+    return z2m_light.color(get(pattern_id).fallback, FALLBACK_BRIGHTNESS_PCT, t)
+
+
+def test_effect_none_stops_and_clears(rig):
+    rig.turn_on()
+    t = _t(rig)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), effect="sparkle")
+    rig.sent.clear()
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), effect="none")
+    assert rig.sent == [(GID, ("floor_lamp",), STOP)]
+    assert rig.ctl.lamp_effect(GID, "floor_lamp") == "none"
+
+
+def test_effect_unknown_name_raises(rig):
+    with pytest.raises(ValueError):
+        rig.ctl.set_lights(GID, _t(rig), effect="sunrise")
+    with pytest.raises(ValueError):
+        rig.ctl.set_lights(GID, _t(rig), effect="candle", color=RED)
+
+
+def test_plain_colour_after_effect_stops_effect_first(rig):
+    rig.turn_on()
+    lamp = FakeHueLight()
+    rig.ctl._publish_fn = lambda g, p, lights=None: lamp.apply(p, rig.clock.now())
+    t = _t(rig)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), effect="candle")
+    assert lamp.effect == "candle"
+    t2 = _t(rig, 10)
+    rig.ctl.set_lights(GID, t2, lights=("floor_lamp",), color=RED)
+    assert lamp.effect is None and lamp.color == "#ff0000"
+    assert rig.ctl.lamp_effect(GID, "floor_lamp") == "none"
+
+
+def test_off_after_effect_stops_effect_first_and_brightness_alone_keeps_it(rig):
+    rig.turn_on()
+    t = _t(rig)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), effect="candle")
+    rig.sent.clear()
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), brightness_pct=30)
+    assert [p.get("effect") for p in _to(rig, "floor_lamp")] == [None]
+    assert rig.ctl.lamp_effect(GID, "floor_lamp") == "candle"
+    rig.sent.clear()
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), state="off")
+    assert _to(rig, "floor_lamp") == [STOP, {"state": "OFF"}]
+    assert rig.ctl.lamp_effect(GID, "floor_lamp") == "none"
+
+
+def test_gradient_only_on_gradient_lights(rig):
+    rig.turn_on()
+    rig.sent.clear()
+    with pytest.raises(ValueError):
+        rig.ctl.set_lights(GID, _t(rig), lights=("play_left", "floor_lamp"),
+                           gradient=(RED, BLUE))
+    with pytest.raises(ValueError):
+        rig.ctl.set_lights(GID, _t(rig), lights=("floor_lamp",), gradient=(RED,))
+    assert rig.sent == []
+    rig.ctl.set_lights(GID, _t(rig), lights=("floor_lamp",), gradient=(RED, BLUE),
+                       brightness_pct=50)
+    assert rig.sent == [(GID, ("floor_lamp",),
+                         z2m_light.gradient((RED, BLUE), 50, 0.4))]
+
+
+def test_gradient_recorded_and_cleared_by_colour(rig):
+    rig.turn_on()
+    t = _t(rig)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), effect="candle")
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), gradient=(RED, BLUE))
+    assert rig.ctl.lamp_gradient(GID, "floor_lamp") == ("#ff0000", "#0000ff")
+    assert rig.ctl.lamp_effect(GID, "floor_lamp") == "none"   # gradient clears effect
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), effect="candle")
+    assert rig.ctl.lamp_gradient(GID, "floor_lamp") is None   # effect clears gradient
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), gradient=(RED, BLUE))
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), color=RED)
+    assert rig.ctl.lamp_gradient(GID, "floor_lamp") is None
+    assert rig.ctl.lamp_gradient(GID, "play_left") is None
+
+
+def test_transition_s_is_used(rig):
+    rig.turn_on()
+    rig.sent.clear()
+    rig.ctl.set_lights(GID, _t(rig), color=RED, transition_s=2.5)
+    assert rig.sent[-1][2]["transition"] == 2.5
+    rig.ctl.set_lights(GID, _t(rig), state="off", transition_s=2.5)
+    assert rig.sent[-1][2] == {"state": "OFF", "transition": 2.5}
+    for bad in (-1, 301, True, "1"):
+        with pytest.raises(ValueError):
+            rig.ctl.set_lights(GID, _t(rig), color=RED, transition_s=bad)
+
+
+def test_matter_source_becomes_manual_source(rig):
+    t = _start(rig, "aurora")
+    assert rig.g.pattern == "aurora"
+    rig.ctl.set_lights(GID, t, brightness_pct=30, source="matter")
+    assert rig.g.mode == "manual" and rig.g.manual_source == "matter"
+    assert rig.g.pattern is None
+
+
+def test_plain_state_keeps_a_running_pattern_even_from_matter(rig):
+    t = _start(rig, "aurora")
+    rig.ctl.set_lights(GID, t, lights=("play_left",), state="on", source="matter")
+    assert rig.g.pattern == "aurora" and rig.g.manual_source == "pattern"
+
+
+def test_settings_only_keep_mode_and_pattern(rig):
+    t = _start(rig, "aurora")
+    rig.sent.clear()
+    rig.ctl.set_lights(GID, t, settings={"effect_speed": 0.3}, source="matter")
+    assert rig.sent == [(GID, ("play_left", "play_right", "floor_lamp"),
+                         {"effect_speed": 0.3})]
+    assert rig.g.pattern == "aurora" and rig.g.manual_source == "pattern"
+
+
+def test_settings_do_not_cancel_effect_brightness_follow_up(rig):
+    rig.turn_on()
+    t = _t(rig)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), effect="candle", brightness_pct=40)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), settings={"effect_speed": 0.5})
+    rig.sent.clear()
+    rig.ctl.tick(t + timedelta(seconds=1))
+    assert _to(rig, "floor_lamp") == [z2m_light.effect_brightness(40, 0.4)]
+
+
+def test_power_on_settings_payload_and_record(rig):
+    rig.ctl.set_lights(GID, _t(rig), lights=("floor_lamp",), settings={
+        "power_on_behavior": "on", "power_on_brightness_pct": 50, "power_on_kelvin": 2700})
+    assert rig.sent[-1] == (GID, ("floor_lamp",), z2m_light.power_on("on", 50, 2700))
+    assert rig.ctl.power_on_record(GID, "floor_lamp") == {"brightness_pct": 50, "kelvin": 2700}
+    assert rig.ctl.power_on_record(GID, "play_left") == {"brightness_pct": None, "kelvin": None}
+    rig.ctl.set_lights(GID, _t(rig), lights=("floor_lamp",),
+                       settings={"power_on_behavior": "previous"})
+    assert rig.sent[-1][2] == {"power_on_behavior": "previous"}
+    assert rig.ctl.power_on_record(GID, "floor_lamp")["brightness_pct"] == 50
+
+
+def test_settings_validated_before_anything_is_sent(rig):
+    rig.turn_on()
+    rig.sent.clear()
+    for bad in ({"nope": 1}, {"effect_speed": 2}, {"gradient_scale": 0.3},
+                {"power_on_kelvin": 50}, {"identify": False}, {"identify_effect": "x"}):
+        with pytest.raises(ValueError):
+            rig.ctl.set_lights(GID, _t(rig), color=RED, settings=bad)
+    assert rig.sent == []
+    assert rig.ctl.power_on_record(GID, "floor_lamp")["kelvin"] is None
+
+
+def test_identify_and_effect_colour_and_gradient_settings(rig):
+    rig.ctl.set_lights(GID, _t(rig), lights=("floor_lamp",), settings={
+        "identify": True, "identify_effect": "okay", "effect_color": "#00ff00",
+        "gradient_style": "mirrored", "gradient_scale": 1.5})
+    assert [p for _g, _l, p in rig.sent] == [
+        {"effect_color": "#00ff00", "gradient_style": "mirrored", "gradient_scale": 1.5},
+        {"identify": "identify"}, {"effect": "okay"}]

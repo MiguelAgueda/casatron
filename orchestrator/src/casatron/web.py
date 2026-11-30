@@ -56,6 +56,7 @@ from casatron.wake import plan_minutes
 from casatron.evening import evening_for, target_at
 from casatron.ladder import brightness_pct_of, kelvin_of
 from casatron import patterns as patterns_mod
+from casatron import z2m_light
 from casatron.color import Color, display_of
 from casatron.lights import LightGroup, LightRegistry
 from casatron.registry import Registry, Unit
@@ -271,6 +272,45 @@ def _is_int(v: Any) -> bool:
 
 def _is_num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+SETTING_FIELDS = ("power_on_behavior", "power_on_brightness_pct", "power_on_kelvin",
+                  "identify", "identify_effect", "effect_speed", "effect_color",
+                  "gradient_style", "gradient_scale", "gradient_offset")
+SET_FIELDS = {"lights", "state", "color", "brightness_pct", "effect", "gradient",
+              "transition_s", *SETTING_FIELDS}
+
+
+def _check_setting(key: str, v: Any) -> str | None:
+    """Why `v` is not a valid value for the lamp setting `key`, or None."""
+    if key == "power_on_behavior":
+        return None if v in z2m_light.POWER_ON_BEHAVIORS else (
+            "power_on_behavior must be one of " + ", ".join(z2m_light.POWER_ON_BEHAVIORS))
+    if key == "power_on_brightness_pct":
+        return None if _is_int(v) and 1 <= v <= 100 else (
+            "power_on_brightness_pct must be an integer from 1 to 100")
+    if key == "power_on_kelvin":
+        return None if _is_int(v) and 1000 <= v <= 10000 else (
+            "power_on_kelvin must be an integer from 1000 to 10000")
+    if key == "identify":
+        return None if v is True else "identify must be true"
+    if key == "identify_effect":
+        return None if v in z2m_light.IDENTIFY_EFFECTS else (
+            "identify_effect must be one of " + ", ".join(z2m_light.IDENTIFY_EFFECTS))
+    if key == "effect_speed":
+        return None if _is_num(v) and 0 <= v <= 1 else "effect_speed must be a number from 0 to 1"
+    if key == "effect_color":
+        try:
+            Color.from_hex(v)
+        except ValueError:
+            return "effect_color must be a hex string like #rrggbb"
+        return None
+    if key == "gradient_style":
+        return None if v in z2m_light.GRADIENT_STYLES else (
+            "gradient_style must be one of " + ", ".join(z2m_light.GRADIENT_STYLES))
+    # gradient_scale, gradient_offset
+    return None if _is_num(v) and 0 <= v <= 31 and (v * 8) == int(v * 8) else (
+        f"{key} must be a number from 0 to 31 in steps of 0.125")
 
 
 def _check_ladder_body(body: Any) -> str | None:
@@ -698,7 +738,7 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         body = await request.json()
         if not isinstance(body, dict):
             return _error(422, "set body must be an object")
-        extra = set(body) - {"lights", "state", "color", "brightness_pct"}
+        extra = set(body) - SET_FIELDS
         if extra:
             return _error(422, f"unknown fields {sorted(extra)}")
         names = None
@@ -745,15 +785,61 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
                     color = Color(kelvin=c["kelvin"])
                 except ValueError as exc:
                     return _error(422, str(exc))
-        if state is None and color is None and bri is None:
-            return _error(422, "one of state, color, brightness_pct is required")
-        if state == "off" and (color is not None or bri is not None):
-            return _error(422, "state off cannot be combined with color or brightness_pct")
-        logger.info("light set group=%s lights=%s state=%s color=%s brightness_pct=%s",
-                    group_id, names, state, color, bri)
+        extras: dict[str, Any] = {}
+        if "effect" in body:
+            eff = body["effect"]
+            if not isinstance(eff, str) or (eff != "none" and eff not in patterns_mod.HUE_EFFECTS):
+                return _error(422, "effect must be 'none' or one of "
+                                   + ", ".join(patterns_mod.HUE_EFFECTS))
+            extras["effect"] = eff
+        if "gradient" in body:
+            gr = body["gradient"]
+            if (not isinstance(gr, list)
+                    or not 2 <= len(gr) <= patterns_mod.GRADIENT_MAX):
+                return _error(422, f"gradient must be a list of 2 to "
+                                   f"{patterns_mod.GRADIENT_MAX} hex colours")
+            try:
+                extras["gradient"] = tuple(Color.from_hex(h) for h in gr)
+            except ValueError as exc:
+                return _error(422, str(exc))
+        if "transition_s" in body:
+            ts = body["transition_s"]
+            if not _is_num(ts) or not 0 <= ts <= 300:
+                return _error(422, "transition_s must be a number from 0 to 300")
+            extras["transition_s"] = ts
+        settings: dict[str, Any] = {}
+        for key in SETTING_FIELDS:
+            if key not in body:
+                continue
+            v = body[key]
+            msg = _check_setting(key, v)
+            if msg:
+                return _error(422, msg)
+            settings[key] = v
+        if (state is None and color is None and bri is None and not settings
+                and "effect" not in extras and "gradient" not in extras):
+            return _error(422, "one of state, color, brightness_pct, effect, gradient "
+                               "or a lamp setting is required")
+        if state == "off" and (color is not None or bri is not None
+                               or "effect" in extras or "gradient" in extras):
+            return _error(422, "state off cannot be combined with color, brightness_pct, "
+                               "effect or gradient")
+        if "effect" in extras and (color is not None or "gradient" in extras):
+            return _error(422, "effect cannot be combined with color or gradient")
+        if "gradient" in extras and color is not None:
+            return _error(422, "gradient cannot be combined with color")
+        if extras.get("effect") == "none" and bri is not None:
+            return _error(422, "effect none cannot be combined with brightness_pct")
+        if settings:
+            extras["settings"] = settings
+        if request.headers.get("x-casatron-source") == "matter":
+            extras["source"] = "matter"
+        logger.info("light set group=%s lights=%s state=%s color=%s brightness_pct=%s %s",
+                    group_id, names, state, color, bri, extras)
         try:
             lights.set_lights(group_id, clock.now(), lights=names, state=state,
-                              color=color, brightness_pct=bri, color_name=color_name)
+                              color=color, brightness_pct=bri, color_name=color_name,
+                              **extras)
         except (ValueError, KeyError) as exc:
             return _error(422, str(exc))
         return {"ok": True}

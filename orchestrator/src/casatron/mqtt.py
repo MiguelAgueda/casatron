@@ -383,6 +383,7 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
             if state not in ("ON", "OFF"):
                 logger.warning("group %s: ignoring state payload %r", group.id, payload)
                 return
+            group.group_state = data
             group.reported_on = state == "ON"
             brightness = data.get("brightness")
             if isinstance(brightness, int) and not isinstance(brightness, bool):

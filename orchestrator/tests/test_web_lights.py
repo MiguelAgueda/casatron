@@ -412,3 +412,71 @@ def test_patterns_json_without_effects_config_lists_only_scripted(tmp_path, stor
     p.write_text(LIGHTS_YAML)
     g = LightGroup(load_config(p).light_groups[0], store)
     assert {r["kind"] for r in patterns_json(g)} == {"scripted"}
+
+
+# -- per-lamp fields and the source header --------------------------------
+
+VALID_NEW = [
+    {"effect": "sparkle"}, {"effect": "none"}, {"gradient": ["#ff0000", "#00ff00"]},
+    {"color": {"hex": "#ff0000"}, "transition_s": 2.5}, {"transition_s": 0, "state": "on"},
+    {"power_on_behavior": "toggle"}, {"power_on_brightness_pct": 50},
+    {"power_on_kelvin": 2700}, {"identify": True}, {"identify_effect": "breathe"},
+    {"effect_speed": 0.5}, {"effect_color": "#00ff00"}, {"gradient_style": "scattered"},
+    {"gradient_scale": 1.5}, {"gradient_offset": 31}, {"effect": "candle", "brightness_pct": 30},
+]
+INVALID_NEW = [
+    {"effect": 3}, {"effect": "sunrise"}, {"effect": "candle", "color": {"hex": "#ff0000"}},
+    {"effect": "none", "brightness_pct": 5}, {"gradient": ["#ff0000"]},
+    {"gradient": ["#ff0000"] * 10}, {"gradient": ["#ff0000", "red"]}, {"gradient": "x"},
+    {"gradient": ["#ff0000", "#00ff00"], "color": {"hex": "#ff0000"}},
+    {"state": "on", "transition_s": -1}, {"state": "on", "transition_s": 301},
+    {"state": "on", "transition_s": True},
+    {"power_on_behavior": "dim"}, {"power_on_brightness_pct": 0},
+    {"power_on_brightness_pct": 101}, {"power_on_kelvin": 999}, {"power_on_kelvin": 10001},
+    {"identify": False}, {"identify": "yes"}, {"identify_effect": "candle"},
+    {"effect_speed": 1.1}, {"effect_speed": -0.1}, {"effect_color": "red"},
+    {"gradient_style": "wavy"}, {"gradient_scale": 0.3}, {"gradient_scale": 32},
+    {"gradient_offset": -0.125},
+    {"state": "off", "effect": "candle"}, {"state": "off", "gradient": ["#ff0000", "#00ff00"]},
+]
+
+
+@pytest.mark.parametrize("body", VALID_NEW)
+def test_set_new_fields_valid(client, stub, body):
+    assert client.post(f"/api/lights/{GID}/set", json=body).status_code == 200
+    (_, _, kw), = stub.calls
+    assert "source" not in kw
+
+
+@pytest.mark.parametrize("body", INVALID_NEW)
+def test_set_new_fields_validation(client, stub, body):
+    r = client.post(f"/api/lights/{GID}/set", json=body)
+    assert r.status_code == 422 and r.json()["detail"]
+    assert stub.calls == []
+
+
+def test_set_new_fields_reach_the_controller(client, stub):
+    client.post(f"/api/lights/{GID}/set", json={
+        "lights": ["floor_lamp"], "effect": "sparkle", "transition_s": 3,
+        "power_on_kelvin": 2700, "effect_speed": 0.25})
+    (_, _, kw), = stub.calls
+    assert kw["effect"] == "sparkle" and kw["transition_s"] == 3
+    assert kw["settings"] == {"power_on_kelvin": 2700, "effect_speed": 0.25}
+    client.post(f"/api/lights/{GID}/set", json={"gradient": ["#ff0000", "#00ff00"]})
+    assert stub.calls[-1][2]["gradient"] == (Color(rgb=(255, 0, 0)), Color(rgb=(0, 255, 0)))
+
+
+def test_source_header_reaches_manual_source(client, stub):
+    for value, expect in (("matter", "matter"), ("other", None), ("", None)):
+        stub.calls.clear()
+        client.post(f"/api/lights/{GID}/set", json={"state": "on"},
+                    headers={"X-Casatron-Source": value})
+        (_, _, kw), = stub.calls
+        assert kw.get("source") == expect
+
+
+def test_set_effect_unknown_name_422(client, stub):
+    r = client.post(f"/api/lights/{GID}/set", json={"effect": "disco"})
+    assert r.status_code == 422 and "effect" in r.json()["detail"]
+    assert stub.calls == []
+
