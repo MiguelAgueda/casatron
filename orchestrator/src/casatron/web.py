@@ -27,6 +27,7 @@ import hashlib
 import logging
 from datetime import datetime, timedelta
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -61,7 +62,12 @@ from casatron.color import Color, display_of
 from casatron.light_controller import SETTING_KEYS
 from casatron.lights import LightGroup, LightRegistry
 from casatron.registry import Registry, Unit
-from casatron.sensors import ZIGBEE_TEMP_MAX_AGE, SensorRegistry, SensorState
+from casatron.sensors import (
+    ZIGBEE_TEMP_MAX_AGE,
+    SensorRegistry,
+    SensorState,
+    validate_sensor_settings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -359,11 +365,13 @@ def _check_schedule_body(body: Any) -> str | None:
 
 def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, clock: Clock,
                light_registry: LightRegistry | None = None, lights: Any = None,
-               sensors: SensorRegistry | None = None, motion: Any = None) -> FastAPI:
+               sensors: SensorRegistry | None = None, motion: Any = None,
+               sensor_publish: Callable[[str, dict], None] | None = None) -> FastAPI:
     """``lights`` is the duck-typed LightController: command / resume / reapply.
     ``sensors`` defaults to the registry's own, which the units read.
     ``motion`` is the duck-typed MotionController: ids / state_json /
-    update_settings."""
+    update_settings. ``sensor_publish(sensor_id, changes)`` sends validated
+    sensor settings to the sensor's Z2M set topic."""
     if sensors is None:
         sensors = registry.sensors
     app = FastAPI()
@@ -447,6 +455,18 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             motion.update_settings(motion_id, body, clock.now(), source=source)
         except (ValueError, ConfigError) as exc:
             return _error(422, str(exc))
+        return {"ok": True}
+
+    @app.post("/api/sensors/{sensor_id}/settings")
+    async def api_sensor_settings(sensor_id: str, request: Request) -> dict:
+        if sensor_publish is None or sensor_id not in sensors.ids:
+            raise _NotFound(sensor_id, "sensor")
+        body = await request.json()
+        try:
+            changes = validate_sensor_settings(body)
+        except ValueError as exc:
+            return _error(422, str(exc))
+        sensor_publish(sensor_id, changes)
         return {"ok": True}
 
     @app.post("/api/units/{unit_id}/command")

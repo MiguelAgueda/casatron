@@ -18,6 +18,7 @@ from typing import Callable
 
 import paho.mqtt.client as paho
 
+from casatron import z2m_light
 from casatron.config import EXTRA_FIELDS, LightGroupConfig, MotionLightConfig, MqttConfig
 from casatron.lights import LightRegistry
 from casatron.registry import Registry, TempReading
@@ -120,6 +121,20 @@ def publish_light_command(client: MqttClient, group: LightGroupConfig, payload: 
     the send to a subset; None means every light."""
     for name in (lights if lights is not None else group.lights or (group.z2m_group,)):
         client.publish_json(z2m_set_topic(name), payload)
+
+
+def sensor_settings_payload(changes: dict) -> dict:
+    """A Z2M /set payload for a motion sensor's settings. `identify: true`
+    becomes the identify command (built in z2m_light, the one place that
+    knows it); everything else goes as-is."""
+    out = {k: v for k, v in changes.items() if k != "identify"}
+    if changes.get("identify") is True:
+        out.update(z2m_light.identify())
+    return out
+
+
+def publish_sensor_settings(client: MqttClient, sensor_id: str, changes: dict) -> None:
+    client.publish_json(z2m_set_topic(sensor_id), sensor_settings_payload(changes))
 
 
 Z2M_BRIDGE_EVENT_TOPIC = f"{Z2M_BASE}/bridge/event"   # device_joined/announce/interview...

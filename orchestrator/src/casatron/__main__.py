@@ -30,6 +30,7 @@ from casatron.mqtt import (
     bind_units,
     climate_set_topic,
     publish_light_command,
+    publish_sensor_settings,
     request_light_group_states,
     z2m_set_topic,
 )
@@ -126,6 +127,7 @@ def main() -> None:
         cfg, registry, verifier, scheduler, clock,
         light_registry=light_registry, lights=light_controller, sensors=sensors,
         motion=motion,
+        sensor_publish=lambda sid, ch: publish_sensor_settings(client, sid, ch),
     )
     uvicorn.run(app, host=cfg.web.bind, port=cfg.web.port, log_config=None)
 
