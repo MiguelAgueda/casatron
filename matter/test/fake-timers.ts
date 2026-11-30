@@ -11,6 +11,7 @@ export class FakeTimers implements Timers {
   #now = 0;
   #next = 1;
   #pending: Pending[] = [];
+  #waiters: (() => void)[] = [];
 
   now(): number {
     return this.#now;
@@ -19,7 +20,17 @@ export class FakeTimers implements Timers {
   setTimeout(fn: () => void, ms: number): unknown {
     const id = this.#next++;
     this.#pending.push({ id, at: this.#now + Math.max(0, ms), fn });
+    const waiters = this.#waiters;
+    this.#waiters = [];
+    for (const w of waiters) w();
     return id;
+  }
+
+  /** Resolves when the next timer is scheduled. Ask before the code that
+   *  schedules it runs, so an async step (a `set()` that commits through
+   *  storage) is awaited for as long as it takes, not polled. */
+  nextTimer(): Promise<void> {
+    return new Promise((resolve) => this.#waiters.push(resolve));
   }
 
   clearTimeout(h: unknown): void {

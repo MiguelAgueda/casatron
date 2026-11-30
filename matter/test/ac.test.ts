@@ -586,7 +586,7 @@ test("test_apply_makes_zero_calls", async () => {
   assert.equal(real.other(), 0);
 });
 
-test("test_prime_system_modes_makes_zero_calls", async () => {
+test("test_prime_system_modes_makes_zero_calls", { timeout: 10_000 }, async () => {
   const spec = acSpec();
   const ep = await add(buildAc(spec, acDev(), NOW));
   const rr = recordingRouter();
@@ -597,9 +597,12 @@ test("test_prime_system_modes_makes_zero_calls", async () => {
   ep.events.thermostat.systemMode$Changed.on((v: number) => void seen.push(v));
 
   const timers = new FakeTimers();
-  /** Each mode is set before its 500 ms timer starts. */
+  // Each mode is set (and committed) before its 500 ms timer starts, so the
+  // timer being scheduled marks the step; ask for it before it can happen.
+  let next = timers.nextTimer();
   const nextStep = async () => {
-    for (let i = 0; i < 100 && timers.pending === 0; i++) await settle();
+    await next;
+    next = timers.nextTimer();
     assert.equal(timers.pending, 1);
   };
   const done = primeSystemModes(ep, timers);
@@ -621,6 +624,7 @@ test("test_prime_system_modes_makes_zero_calls", async () => {
 
   // Without a snapshot it goes back to where it was.
   seen.length = 0;
+  next = timers.nextTimer();
   const again = primeSystemModes(ep, timers);
   for (let i = 0; i < 2; i++) {
     await nextStep();

@@ -727,7 +727,7 @@ test("test_restore_never_throws", async () => {
 
 // -- node lifecycle ------------------------------------------------------------------------------
 
-test("test_prime_system_modes_on_commissioned_and_catch_rejection", async () => {
+test("test_prime_system_modes_on_commissioned_and_catch_rejection", { timeout: 10_000 }, async () => {
   const h = await setup();
   const rejections: unknown[] = [];
   const onRejection = (err: unknown) => void rejections.push(err);
@@ -737,18 +737,28 @@ test("test_prime_system_modes_on_commissioned_and_catch_rejection", async () => 
     const ac = find(h, AC_ID);
     const modes: number[] = [];
     ac.events.thermostat.systemMode$Changed.on((v: number) => void modes.push(v));
+    /** Resolves once `n` modes have been shown (event-driven, not polled). */
+    const shown = (n: number) => new Promise<void>((resolve) => {
+      const check = () => void (modes.length >= n && resolve());
+      check();
+      ac.events.thermostat.systemMode$Changed.on(check);
+    });
     hookLifecycle(h.t.node, h.bridge, (msg) => void h.logs.push(msg));
 
-    /** The walk sets a mode, then waits 500 ms on the bridge's timers. */
+    /** The walk sets a mode, then waits 500 ms on the bridge's timers: the
+     *  timer being scheduled marks the step. `next` is asked for before the
+     *  walk (or its previous step) can schedule it. */
+    let next = h.timers.nextTimer();
     const step = async () => {
-      for (let i = 0; i < 200 && h.timers.pending === 0; i++) await settle();
+      await next;
+      next = h.timers.nextTimer();
       assert.equal(h.timers.pending, 1);
       h.timers.advance(500);
     };
     h.t.node.lifecycle.commissioned.emit({} as never);
     await step();
     await step();
-    for (let i = 0; i < 200 && modes.length < 3; i++) await settle();
+    await shown(3);
     assert.deepEqual(modes, [8, 7, 4]);
     assert.equal(h.calls.length, 0);
 
@@ -756,6 +766,7 @@ test("test_prime_system_modes_on_commissioned_and_catch_rejection", async () => 
     // (matter.js logs the failed set at ERROR; expected here, so kept out of the output.)
     Logger.level = LogLevel.FATAL;
     try {
+      next = h.timers.nextTimer();
       const prime = h.bridge.primeAcModes();
       await step();
       await ac.delete();
