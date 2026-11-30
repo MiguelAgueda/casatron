@@ -15,6 +15,10 @@ production, stub objects in tests):
 A wake plan (POST /api/units/{id}/wake_plan) needs no scheduler call: it is
 one frame, and the scheduler reads the plan from the store to stand aside.
 
+The Matter bridge commands an AC only through POST
+/api/bridge/units/{id}/command; casatron.ac_command decides whether that
+becomes a frame, and _execute_plan carries the decision out.
+
 This module must not import casatron.verify or casatron.scheduler.
 """
 from __future__ import annotations
@@ -31,23 +35,21 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from casatron.ac_command import CommandError, CommandPlan, plan_command, validate_fields
 from casatron.clock import Clock
 from casatron.config import (
+    DESIRED_FIELDS,
     Config,
     ConfigError,
     Location,
     OFF_TIMER_FOLLOWUP_DELAY_S,
     OFF_TIMER_MAX_MIN,
     OFF_TIMER_MIN_MIN,
-    OFF_TIMER_STEP_MIN,
-    SETPOINT_MAX_C,
-    SETPOINT_MIN_C,
     TEMP_SOURCE_NODE,
-    VALID_COMMAND_MODES,
     VALID_FAN_MODES,
     VALID_SCHEDULE_MODES,
-    VALID_SWING_MODES,
     parse_hhmm,
+    round_timer_min,
     validate_setpoint,
 )
 from casatron.wake import plan_minutes
@@ -100,6 +102,7 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
     return {
         "id": unit.id,
         "name": unit.name,
+        "features": list(unit.cfg.features),
         "available": unit.available,
         "last_seen": unit.last_seen.isoformat() if unit.last_seen else None,
         # False => remote-only unit; the UI hides the temperature hero and the
@@ -118,10 +121,11 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
         # When the AC will shut itself down on its own off timer, whether the
         # schedule armed it or the UI did. None once it has elapsed.
         "off_timer_at": off_timer_at.isoformat() if off_timer_at else None,
-        # An armed on+off timer pair the AC has not started on yet; after the
-        # start it shows up as off_timer_at instead.
+        # An armed on timer (with its off time, if the plan has one) the AC
+        # has not started on yet; after the start it shows up as off_timer_at.
         "wake_plan": (
-            {"on_at": plan.on_at.isoformat(), "off_at": plan.off_at.isoformat()}
+            {"on_at": plan.on_at.isoformat(),
+             "off_at": plan.off_at.isoformat() if plan.has_off_time else None}
             if plan is not None and not plan.started(now) else None
         ),
         # The row's last-armed times and start settings, to prefill it.
@@ -406,53 +410,53 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
 
     @app.post("/api/units/{unit_id}/command")
     async def api_command(unit_id: str, request: Request) -> dict:
+        # The page sends on every call, even a repeat (invariant 4); only the
+        # bridge route below drops a command that changes nothing.
         unit = _unit_or_404(unit_id)
         body = await request.json()
-        if not isinstance(body, dict) or not body:
-            return _error(422, "command body must be a non-empty object")
-
-        if "off_timer_min" in body:
-            # One body, one payload, one send: the off-unit case needs two
-            # frames five seconds apart, so it gets its own endpoint.
-            return _error(422, "use POST /api/units/{id}/off_timer")
-        if "on_timer_min" in body or "wake_mode" in body:
-            return _error(422, "use POST /api/units/{id}/wake_plan")
-
-        payload: dict[str, Any] = {}
-
-        if "mode" in body:
-            mode = body["mode"]
-            if mode not in VALID_COMMAND_MODES:
-                return _error(422, f"mode must be one of {sorted(VALID_COMMAND_MODES)}")
-            payload["mode"] = mode
-
-        if "target_c" in body:
-            try:
-                target_c = float(body["target_c"])
-            except (TypeError, ValueError):
-                return _error(422, "target_c must be a number")
-            if not SETPOINT_MIN_C <= target_c <= SETPOINT_MAX_C:
-                return _error(422, f"target_c must be between {SETPOINT_MIN_C} and {SETPOINT_MAX_C}")
-            payload["target_c"] = target_c
-
-        if "fan" in body:
-            fan = body["fan"]
-            if fan not in VALID_FAN_MODES:
-                return _error(422, f"fan must be one of {sorted(VALID_FAN_MODES)}")
-            payload["fan"] = fan
-
-        if "swing" in body:
-            swing = body["swing"]
-            if swing not in VALID_SWING_MODES:
-                return _error(422, f"swing must be one of {sorted(VALID_SWING_MODES)}")
-            payload["swing"] = swing
-
-        if not payload:
-            return _error(422, "no valid command fields provided")
-
+        try:
+            payload = validate_fields(unit, body, bridge=False)
+        except CommandError as exc:
+            return _error(422, str(exc))
         logger.info("command unit=%s payload=%s", unit_id, payload)
         verifier.send(unit, payload)
         return {"ok": True}
+
+    def _execute_plan(unit: Unit, plan: CommandPlan, source: str) -> None:
+        """Carry out ac_command's decision: at most one frame."""
+        logger.info(
+            "command unit=%s source=%s reason=%s payload=%s store=%s arm_off_min=%s clear=%s",
+            unit.id, source, plan.reason, plan.payload, plan.store,
+            plan.arm_off_timer_min, plan.clear,
+        )
+        if plan.payload is not None:
+            verifier.send(unit, plan.payload)
+        if plan.store:
+            full = unit.full_state(plan.store)
+            unit.set_desired_state({k: full[k] for k in DESIRED_FIELDS})
+        if plan.arm_off_timer_min:
+            scheduler.arm_off_timer(unit.id, plan.arm_off_timer_min,
+                                    delay_s=OFF_TIMER_FOLLOWUP_DELAY_S)
+        if plan.clear == "off_timer":
+            unit.clear_off_timer()
+        elif plan.clear == "wake_plan":
+            unit.clear_wake_plan()
+
+    @app.post("/api/bridge/units/{unit_id}/command")
+    async def api_bridge_command(unit_id: str, request: Request) -> dict:
+        """The only way the Matter bridge commands an AC (spec 8.2)."""
+        if not cfg.matter.enabled:
+            return _error(404, "the Matter bridge is not enabled (matter.enabled)")
+        unit = _unit_or_404(unit_id)
+        body = await request.json()
+        try:
+            fields = validate_fields(unit, body, bridge=True)
+        except CommandError as exc:
+            return _error(422, str(exc))
+        plan = plan_command(unit, fields, awaiting=verifier.is_awaiting(unit_id),
+                            now=clock.now())
+        _execute_plan(unit, plan, "matter")
+        return {"ok": True, "sent": plan.payload is not None, "reason": plan.reason}
 
     @app.post("/api/units/{unit_id}/schedule")
     async def api_schedule(unit_id: str, request: Request) -> dict:
@@ -480,8 +484,8 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
                 422, f"minutes must be between {OFF_TIMER_MIN_MIN} and {OFF_TIMER_MAX_MIN}"
             )
         # The AC's timer floors to 10-minute steps, so round half up here and
-        # report the effective time back: round() would make 45 into 40.
-        minutes = ((raw + OFF_TIMER_STEP_MIN // 2) // OFF_TIMER_STEP_MIN) * OFF_TIMER_STEP_MIN
+        # report the effective time back.
+        minutes = round_timer_min(raw)
         off_at = clock.now() + timedelta(minutes=minutes)
 
         mode = unit.state.get("mode")
@@ -573,6 +577,39 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
         })
         return {"ok": True, "on_at": on_at.isoformat(), "off_at": off_at.isoformat(),
                 "turned_off": turned_off}
+
+    @app.post("/api/units/{unit_id}/on_timer")
+    async def api_on_timer(unit_id: str, request: Request) -> dict:
+        """The AC's own on timer by itself: "on in N minutes", optionally in
+        `mode` (else the last running mode). One OFF frame carries it, so a
+        running unit turns off now."""
+        unit = _unit_or_404(unit_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _error(422, "on timer body must be an object")
+        extra = set(body) - {"minutes", "mode"}
+        if extra:
+            return _error(422, f"unknown fields {sorted(extra)}")
+        if body.get("minutes") == 0:
+            return _error(422, "minutes must be at least 10; DELETE cancels")
+        fields = {"on_timer_min": body.get("minutes")}
+        if "mode" in body:
+            fields["mode"] = body["mode"]
+        try:
+            fields = validate_fields(unit, fields, bridge=True)
+        except CommandError as exc:
+            return _error(422, str(exc).replace("on_timer_min", "minutes"))
+        now = clock.now()
+        turned_off = unit.state.get("mode") not in (None, "off")
+        plan = plan_command(unit, fields, awaiting=verifier.is_awaiting(unit_id), now=now)
+        _execute_plan(unit, plan, "page")
+        on_at = now + timedelta(minutes=fields["on_timer_min"])
+        return {"ok": True, "on_at": on_at.isoformat(), "turned_off": turned_off}
+
+    @app.delete("/api/units/{unit_id}/on_timer")
+    async def api_cancel_on_timer(unit_id: str) -> dict:
+        # An on timer is recorded as a wake plan, so it cancels like one.
+        return await api_cancel_wake_plan(unit_id)
 
     @app.delete("/api/units/{unit_id}/wake_plan")
     async def api_cancel_wake_plan(unit_id: str) -> dict:

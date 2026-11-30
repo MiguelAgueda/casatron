@@ -165,7 +165,8 @@ def test_command_valid_sends_exact_payload(client, verifier):
     assert len(verifier.sent) == 1
     unit_id, payload = verifier.sent[0]
     assert unit_id == UNIT_ID
-    assert payload == {"mode": "cool", "target_c": 22.5}
+    # Whole °C, half up, as the firmware sends it.
+    assert payload == {"mode": "cool", "target_c": 23.0}
     assert isinstance(payload["target_c"], float)
 
 
@@ -182,7 +183,7 @@ def test_command_target_c_out_of_range_422(client, verifier):
 
 
 def test_command_bad_fan_422(client, verifier):
-    resp = client.post(f"/api/units/{UNIT_ID}/command", json={"fan": "turbo"})
+    resp = client.post(f"/api/units/{UNIT_ID}/command", json={"fan": "sideways"})
     assert resp.status_code == 422
     assert verifier.sent == []
 
@@ -477,6 +478,79 @@ def test_command_rejects_off_timer_min(client, verifier):
     assert resp.status_code == 422
     assert "off_timer" in resp.json()["detail"]
     assert verifier.sent == []
+
+
+def test_page_command_accepts_turbo_and_extras_and_always_sends(client, registry, verifier):
+    u = unit(registry)
+    u.extras_seen = True
+    body = {"fan": "turbo", "quiet": True, "sleep": True}
+    u.state = {"mode": "cool", "target_c": 22.0, "fan": "turbo", "swing": "off",
+               "quiet": True, "sleep": True}
+    for _ in range(2):  # invariant 4: the page resends even what the mirror shows
+        resp = client.post(f"/api/units/{UNIT_ID}/command", json=body)
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True}
+    assert verifier.sent == [(UNIT_ID, body), (UNIT_ID, body)]
+
+
+def test_page_command_turbo_needs_extras_and_features_apply(client, registry, verifier):
+    resp = client.post(f"/api/units/{UNIT_ID}/command", json={"fan": "turbo"})
+    assert resp.status_code == 422
+    assert "reflash" in resp.json()["detail"]
+    resp = client.post(f"/api/units/{UNIT_ID}/command", json={"ion": True})
+    assert resp.status_code == 422
+    assert verifier.sent == []
+
+
+@pytest.mark.parametrize("body", [
+    {"power": "on"},
+    {"mode": "cool", "on_timer_min": 60},
+    {"mode": "cool", "off_timer_min": 60},
+    {"mode": "cool", "wake_mode": "heat"},
+    {"mode": "cool", "nope": 1},
+])
+def test_page_command_rejects_power_and_timers(client, verifier, body):
+    resp = client.post(f"/api/units/{UNIT_ID}/command", json=body)
+    assert resp.status_code == 422
+    assert verifier.sent == []
+
+
+def test_page_on_timer_routes(client, registry, verifier, clock):
+    u = unit(registry)
+    u.state = {"mode": "heat"}
+
+    resp = client.post(f"/api/units/{UNIT_ID}/on_timer", json={"minutes": 60})
+
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True,
+                           "on_at": (clock.now() + timedelta(minutes=60)).isoformat(),
+                           "turned_off": True}
+    (_, p), = verifier.sent
+    assert (p["mode"], p["wake_mode"], p["on_timer_min"]) == ("off", "heat", 60)
+    assert "off_timer_min" not in p
+
+    u.state = {"mode": "off"}
+    resp = client.post(f"/api/units/{UNIT_ID}/on_timer", json={"minutes": 125, "mode": "cool"})
+    assert resp.json()["turned_off"] is False
+    p = verifier.sent[-1][1]
+    assert (p["mode"], p["wake_mode"], p["on_timer_min"]) == ("off", "cool", 130)
+
+    for bad in ({"minutes": 0}, {"minutes": 5}, {"minutes": "60"}, {"minutes": 1441},
+                {"minutes": 60, "mode": "banana"}, {"minutes": 60, "fan": "low"}, {}, []):
+        assert client.post(f"/api/units/{UNIT_ID}/on_timer", json=bad).status_code == 422
+    assert len(verifier.sent) == 2
+
+    # DELETE is the wake plan's cancel: an armed, unstarted plan gets one OFF.
+    u.set_wake_plan(clock.now() + timedelta(hours=1), clock.now() + timedelta(hours=1))
+    assert client.delete(f"/api/units/{UNIT_ID}/on_timer").json() == {"ok": True}
+    assert verifier.sent[-1] == (UNIT_ID, {"mode": "off"})
+    assert client.post("/api/units/nope/on_timer", json={"minutes": 60}).status_code == 404
+    assert client.delete("/api/units/nope/on_timer").status_code == 404
+
+
+def test_unit_json_lists_features(registry, clock):
+    assert unit_json(unit(registry), clock.now())["features"] == [
+        "turbo", "quiet", "sleep", "on_timer", "off_timer"]
 
 
 def test_unit_json_omits_elapsed_off_timer(registry, clock):

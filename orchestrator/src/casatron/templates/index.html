@@ -1016,7 +1016,7 @@ function toLocalInput(d) {
 /* Fields the node acts on but never reports back on a state topic; mirrors
    verify.UNVERIFIABLE_FIELDS. Without this they stay "pending" forever, so
    the halo pulses and the action line sticks on "sending…" all night. */
-const UNVERIFIABLE_FIELDS = new Set(["off_timer_min", "on_timer_min", "wake_mode"]);
+const UNVERIFIABLE_FIELDS = new Set(["off_timer_min", "on_timer_min", "wake_mode", "clean_toggle"]);
 
 /* Which commanded fields the node has not echoed yet — the same comparison
    the server's verifier makes, and only meaningful while the verifier is
@@ -1322,8 +1322,9 @@ function updateCard(entry, unit, nowIso) {
      itself the plan reads as the ordinary "Off at …" row above. */
   const plan = unit.wake_plan;
   const wakeLabel = $(root, "wake-label");
+  /* An on timer by itself (set from SmartThings) has no off time. */
   wakeLabel.textContent = plan
-    ? `On at ${clockOf(plan.on_at)} · off at ${clockOf(plan.off_at)}`
+    ? `On at ${clockOf(plan.on_at)}${plan.off_at ? ` · off at ${clockOf(plan.off_at)}` : ""}`
     : "Wake plan";
   wakeLabel.classList.toggle("armed", !!plan);
   root.querySelector('[data-action="cancel-wake"]').hidden = !plan;

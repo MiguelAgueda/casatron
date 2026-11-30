@@ -11,14 +11,15 @@ lives.
 from __future__ import annotations
 
 import logging
-import math
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable
 
 from casatron.clock import Clock
-from casatron.config import DESIRED_FIELDS, EXTRA_FIELDS  # noqa: F401 -- DESIRED_FIELDS re-exported
+# DESIRED_FIELDS and whole_c are re-exported; whole_c lives in config so the
+# command planner (which must not import this module) snaps the same way.
+from casatron.config import DESIRED_FIELDS, EXTRA_FIELDS, whole_c  # noqa: F401
 from casatron.registry import Registry, Unit
 
 logger = logging.getLogger(__name__)
@@ -33,16 +34,6 @@ UNVERIFIABLE_FIELDS = {"off_timer_min", "on_timer_min", "wake_mode", "clean_togg
 
 # Performs the actual atomic-set MQTT publish for `unit` with the given payload.
 PublishFn = Callable[[Unit, dict], None]
-
-
-def whole_c(value) -> float:
-    """Snap a setpoint to the AC's whole-°C resolution, half away from zero.
-
-    Mirrors the firmware's std::lround (samsung_aqv.cpp), so what Casatron
-    records and awaits is exactly what goes out on IR. Python's round() is
-    half-to-even (26.5 -> 26) and would disagree with the firmware (-> 27).
-    """
-    return float(math.floor(float(value) + 0.5))
 
 
 def _wire(value) -> str:
@@ -160,13 +151,22 @@ class Verifier:
         it ends the plan: an OFF goes out as the extended frame with zero
         timers (the AC's cancel shape), and an ON before the start time means
         the owner took over.
+
+        The armed durations are recorded too (Unit.timer_minutes), for the
+        bridge's timer endpoints; the clears in Unit drop them with the rows.
+        An on timer with no off timer is a plan whose off time equals its on
+        time (WakePlan.has_off_time is False).
         """
         now = self._clock.now()
         on_min = payload.get("on_timer_min")
         if on_min:
-            off_min = payload.get("off_timer_min") or on_min
-            unit.set_wake_plan(now + timedelta(minutes=on_min), now + timedelta(minutes=off_min))
+            off_min = payload.get("off_timer_min")
+            unit.set_wake_plan(now + timedelta(minutes=on_min),
+                               now + timedelta(minutes=off_min or on_min))
             unit.clear_off_timer()
+            unit.set_timer_minutes("on", on_min)
+            if off_min:
+                unit.set_timer_minutes("off", off_min)
             return
 
         mode = payload.get("mode")
@@ -175,6 +175,7 @@ class Verifier:
         minutes = payload.get("off_timer_min")
         if minutes:
             unit.set_off_timer(now + timedelta(minutes=minutes))
+            unit.set_timer_minutes("off", minutes)
         elif minutes == 0 or mode == "off":
             unit.clear_off_timer()
 

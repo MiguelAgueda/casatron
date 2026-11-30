@@ -207,6 +207,7 @@ class Unit:
 
     def clear_off_timer(self) -> None:
         self._store.clear_off_timer(self.id)
+        self._store.clear_timer_minutes(self.id, "off")
 
     def wake_plan(self, now: datetime) -> WakePlan | None:
         """The armed on+off timer pair, until its off time passes."""
@@ -219,7 +220,21 @@ class Unit:
         self._store.set_wake_plan(self.id, on_at, off_at)
 
     def clear_wake_plan(self) -> None:
+        """Drop the plan, its on-timer minutes, and its off-timer minutes when
+        the plan held the off time (no off_timers row: that row's minutes are
+        its own)."""
+        if self._store.get_off_timer(self.id) is None:
+            self._store.clear_timer_minutes(self.id, "off")
         self._store.clear_wake_plan(self.id)
+        self._store.clear_timer_minutes(self.id, "on")
+
+    def timer_minutes(self, kind: str) -> int | None:
+        """The duration the "off" or "on" timer was last armed with; cleared
+        with its record (clear_off_timer / clear_wake_plan)."""
+        return self._store.get_timer_minutes(self.id, kind)
+
+    def set_timer_minutes(self, kind: str, minutes: int) -> None:
+        self._store.set_timer_minutes(self.id, kind, minutes)
 
     def wake_plan_settings(self) -> dict:
         """What the wake plan row last armed, to prefill it: the on/off wall

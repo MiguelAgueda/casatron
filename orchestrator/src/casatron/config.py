@@ -55,6 +55,26 @@ OFF_TIMER_MAX_MIN = 1440
 OFF_TIMER_FOLLOWUP_DELAY_S = 5.0
 
 
+def round_timer_min(minutes: float) -> int:
+    """Minutes rounded to the AC's 10-minute timer step, half up.
+
+    The AC floors whatever it is sent, so a value is always a whole step;
+    rounding to the nearest keeps the effective time as close as possible to
+    the one asked for. round() would make 45 into 40 (half to even).
+    """
+    return int((minutes + OFF_TIMER_STEP_MIN / 2) // OFF_TIMER_STEP_MIN) * OFF_TIMER_STEP_MIN
+
+
+def whole_c(value) -> float:
+    """Snap a setpoint to the AC's whole-°C resolution, half away from zero.
+
+    Mirrors the firmware's std::lround (samsung_aqv.cpp), so what Casatron
+    records and awaits is exactly what goes out on IR. Python's round() is
+    half-to-even (26.5 -> 26) and would disagree with the firmware (-> 27).
+    """
+    return float(math.floor(float(value) + 0.5))
+
+
 # Ambient light limits (see the ambient-lights plan, Global Constraints).
 KELVIN_MIN = 2000
 KELVIN_MAX = 6500
@@ -228,6 +248,22 @@ class MotionLightConfig:
     effects: tuple[str, ...] = field(default_factory=_all_hue_effects)
 
 
+MATTER_LAYOUTS = ("composed", "flat")
+MATTER_GRADIENT_STOPS_MIN = 2
+MATTER_GRADIENT_STOPS_MAX = 9
+
+
+@dataclass(frozen=True)
+class MatterConfig:
+    """The optional `matter:` block: what the SmartThings Matter bridge sees.
+    Disabled by default; the /api/bridge/* routes are 404 until enabled."""
+    enabled: bool = False
+    exclude: tuple[str, ...] = ()           # Casatron ids kept out of the bridge
+    layout: str = "composed"                # MATTER_LAYOUTS
+    gradient_stops: int = 5                 # per gradient lamp
+    ac_off_timer_presets_min: tuple[int, ...] = ()  # extra one-tap "off in N" switches
+
+
 @dataclass(frozen=True)
 class Config:
     mqtt: MqttConfig
@@ -242,6 +278,7 @@ class Config:
     motion_lights: list[MotionLightConfig] = field(default_factory=list)
     # Z2M friendly name -> display name, from the optional `sensors:` map.
     sensor_names: dict[str, str] = field(default_factory=dict)
+    matter: MatterConfig = MatterConfig()
 
 
 def tracked_sensor_ids(sensor_names: dict[str, str],
@@ -570,6 +607,46 @@ def _sensor_names(raw: object) -> dict[str, str]:
     return dict(raw)
 
 
+_MATTER_KEYS = {"enabled", "exclude", "layout", "gradient_stops", "ac_off_timer_presets_min"}
+
+
+def _matter(raw: object) -> MatterConfig:
+    if raw is None:
+        return MatterConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError(f"matter: expected a mapping, got {raw!r}")
+    unknown = set(raw) - _MATTER_KEYS
+    if unknown:
+        raise ConfigError(f"matter: unknown keys {sorted(map(str, unknown))} "
+                          f"(known: {', '.join(sorted(_MATTER_KEYS))})")
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"matter.enabled: expected true or false, got {enabled!r}")
+    exclude = raw.get("exclude", [])
+    if not isinstance(exclude, list) or not all(isinstance(x, str) and x for x in exclude):
+        raise ConfigError(f"matter.exclude: expected a list of Casatron ids, got {exclude!r}")
+    layout = raw.get("layout", "composed")
+    if layout not in MATTER_LAYOUTS:
+        raise ConfigError(f"matter.layout: {layout!r} not in {list(MATTER_LAYOUTS)}")
+    stops = _int_in(raw.get("gradient_stops", 5), MATTER_GRADIENT_STOPS_MIN,
+                    MATTER_GRADIENT_STOPS_MAX, "matter.gradient_stops")
+    presets = raw.get("ac_off_timer_presets_min", [])
+    if not isinstance(presets, list):
+        raise ConfigError(f"matter.ac_off_timer_presets_min: expected a list, got {presets!r}")
+    for i, minutes in enumerate(presets):
+        ctx = f"matter.ac_off_timer_presets_min[{i}]"
+        v = _int_in(minutes, OFF_TIMER_MIN_MIN, OFF_TIMER_MAX_MIN, ctx)
+        if v % OFF_TIMER_STEP_MIN:
+            raise ConfigError(f"{ctx}: {v} is not a multiple of {OFF_TIMER_STEP_MIN}")
+    return MatterConfig(
+        enabled=enabled,
+        exclude=tuple(exclude),
+        layout=layout,
+        gradient_stops=stops,
+        ac_off_timer_presets_min=tuple(int(m) for m in presets),
+    )
+
+
 def _check_temp_source(u: UnitConfig, ctx: str, tracked: list[str]) -> None:
     src = u.temp_source
     if src is not None:
@@ -680,4 +757,5 @@ def load_config(path: str | Path) -> Config:
         house=house,
         motion_lights=motion_lights,
         sensor_names=sensor_names,
+        matter=_matter(raw.get("matter")),
     )
