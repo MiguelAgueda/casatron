@@ -1,0 +1,20 @@
+{
+  "name": "casatron-matter",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@matter/main": "0.18.1",
+    "@matter/nodejs": "0.18.1"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "@types/node": "22.20.7"
+  }
+}

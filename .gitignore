@@ -10,3 +10,6 @@ firmware/**/.esphome/
 .playwright-mcp/
 firmware/tests/.build/
 .superpowers/
+matter/node_modules/
+backups/
+.matter-local/
