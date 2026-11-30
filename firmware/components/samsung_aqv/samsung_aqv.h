@@ -21,6 +21,11 @@ namespace esphome::samsung_aqv {
  *    next transmitted frame. 0 explicitly clears any timer the AC holds.
  *  - set_on_timer_minutes() + set_wake_mode() on an OFF frame arm the AC's
  *    on timer, so it starts itself later with no IR (the "wake plan").
+ *  - Fan "turbo" is an ESPHome custom fan mode (fan code 7), published on
+ *    the fan_mode state topic as `turbo`.
+ *  - set_extras() holds the remote's on/off functions for every later frame;
+ *    after every transmit the node publishes them, retained, on
+ *    <device>/climate/ac/extras/state.
  */
 class SamsungAQVClimate : public climate_ir::ClimateIR {
  public:
@@ -55,6 +60,15 @@ class SamsungAQVClimate : public climate_ir::ClimateIR {
     this->wake_mode_pending_ = true;
   }
 
+  /* The remote's on/off functions, kept in memory (all false after boot)
+   * and sent on this and every later frame. powerful, breeze and econo
+   * share one field on the wire, so if more than one is true the first of
+   * powerful > breeze > econo wins (Casatron never sends more than one). */
+  void set_extras(bool quiet, bool sleep, bool powerful, bool econo, bool breeze, bool display, bool ion);
+  /* One-shot: the clean bits ride on the next transmit_state() only. The
+   * unit treats them as a toggle, so they are never kept or echoed. */
+  void trigger_clean_toggle() { this->clean_toggle_pending_ = true; }
+
   /* True while the AC is counting down an off timer that this node armed.
    * The AC will shut itself down when it elapses, so the dead-man's switch
    * must not transmit a redundant OFF (and chime) in the meantime. */
@@ -70,10 +84,15 @@ class SamsungAQVClimate : public climate_ir::ClimateIR {
   bool on_receive(remote_base::RemoteReceiveData data) override;
 
  protected:
+  /* ClimateIR::control() copies only the enum fan mode, so a custom one
+   * ("turbo") would be dropped and could never be left again. */
+  void control(const climate::ClimateCall &call) override;
   void transmit_state() override;
   void send_frame_(const uint8_t *frame, size_t len);
   /* Publish {"bytes":..,"len":..[,extra]} on <device>/ir/<kind>. No-op without MQTT. */
   void publish_ir_(const char *kind, const uint8_t *frame, size_t len, const char *extra);
+  /* Publish the extras JSON, retained, on <device>/climate/ac/extras/state. */
+  void publish_extras_();
   /* Mirror an off timer the AC is now counting down: flip to OFF when it ends. */
   void arm_off_mirror_(uint16_t minutes);
 
@@ -85,6 +104,12 @@ class SamsungAQVClimate : public climate_ir::ClimateIR {
   climate::ClimateMode wake_mode_{climate::CLIMATE_MODE_COOL};
   uint16_t off_timer_min_{0};
   uint16_t on_timer_min_{0};
+  bool quiet_{false};
+  bool sleep_{false};
+  bool display_{false};
+  bool ion_{false};
+  samsung_aqv_fan_special_t fan_special_{SAMSUNG_AQV_FAN_SPECIAL_OFF};
+  bool clean_toggle_pending_{false};
 };
 
 }  // namespace esphome::samsung_aqv
