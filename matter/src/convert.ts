@@ -17,6 +17,17 @@ export const kelvinToMireds = (kelvin: number, min: number, max: number): number
 
 // -- colour (formulas of orchestrator/src/casatron/color.py) -------------------
 
+const round = (x: number): number => Math.floor(x + 0.5);
+
+/** The display colour of a white (color.py `_kelvin_to_hex`, Tanner Helland's fit). */
+export function kelvinToHex(kelvin: number): string {
+  const t = clamp(kelvin, 1000, 40000) / 100;
+  const r = t <= 66 ? 255 : 329.698727446 * (t - 60) ** -0.1332047592;
+  const g = t <= 66 ? 99.4708025861 * Math.log(t) - 161.1195681661 : 288.1221695283 * (t - 60) ** -0.0755148492;
+  const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+  return "#" + [r, g, b].map((c) => clamp(round(c), 0, 255).toString(16).padStart(2, "0")).join("");
+}
+
 const byte = (v: number): number => clamp(Math.floor(v * 255 + 0.5), 0, 255);
 const toHex = (r: number, g: number, b: number): string =>
   "#" + [r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("");

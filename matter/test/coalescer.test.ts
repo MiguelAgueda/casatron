@@ -158,3 +158,18 @@ test("the window length is configurable", () => {
   timers.advance(1);
   assert.equal(calls.length, 1);
 });
+
+test("an empty window sends nothing and reports a skipped outcome", async () => {
+  const { timers, calls, co } = setup();
+  const p = co.add("u", { fan: undefined });
+  timers.advance(700);
+  const o = await p;
+  assert.equal(calls.length, 0);
+  assert.equal(o.ok, false);
+  assert.deepEqual(o.body, {});
+  assert.equal(!o.ok && o.skipped, true);
+  // The next add opens a fresh window that does send.
+  co.add("u", { mode: "cool" });
+  timers.advance(700);
+  assert.equal(calls.length, 1);
+});

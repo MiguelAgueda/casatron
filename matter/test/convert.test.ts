@@ -13,6 +13,7 @@ import {
   hexToHs,
   hexToXy,
   hsToHex,
+  kelvinToHex,
   kelvinToMireds,
   levelToPct,
   luxToMeasured,
@@ -60,6 +61,15 @@ test("mireds <-> kelvin", () => {
   assert.equal(kelvinToMireds(10000, 153, 500), 153);
   assert.equal(kelvinToMireds(1000, 153, 500), 500);
   assert.equal(kelvinToMireds(2700, 153, 500), 370);
+});
+
+test("kelvin to hex matches color.py _kelvin_to_hex", () => {
+  const want: [number, string][] = [
+    [1000, "#ff4400"], [1900, "#ff8400"], [2200, "#ff9227"], [2700, "#ffa757"], [2703, "#ffa758"],
+    [4000, "#ffcea6"], [6500, "#fffefa"], [6536, "#fffffb"], [10000, "#cadaff"],
+  ];
+  for (const [k, hex] of want) assert.equal(kelvinToHex(k), hex, String(k));
+  assert.equal(kelvinToHex(500), "#ff4400"); // clamped to 1000 K
 });
 
 test("colour: hs, enhanced hs, xy to hex", () => {

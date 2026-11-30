@@ -5,14 +5,16 @@
 // Ruling P8: the caller sees each window's outcome. `add` returns the
 // window's promise (the same object for every add in one window), which
 // never rejects: it resolves to `{ok: true, result}` or `{ok: false, error}`,
-// so an ignored add can never become an unhandled rejection. Nothing is
-// queued or retried here.
+// so an ignored add can never become an unhandled rejection. A window whose
+// merged body is empty sends nothing and resolves `{ok: false, skipped: true}`.
+// Nothing is queued or retried here.
 import type { Timers } from "./timers.ts";
 import type { AcBody } from "./types.ts";
 
 export type AcOutcome<R = unknown> =
   | { ok: true; body: AcBody; result: R }
-  | { ok: false; body: AcBody; error: unknown };
+  /** `skipped`: the window's merged body was empty, so nothing was sent. */
+  | { ok: false; body: AcBody; error: unknown; skipped?: true };
 
 interface Window<R> {
   body: AcBody;
@@ -56,6 +58,11 @@ export class AcCoalescer<R = unknown> {
     this.#open.delete(unit);
     const body: AcBody = { ...w.body };
     if (body.mode !== undefined) delete body.power;
+    if (Object.keys(body).length === 0) {
+      // Every write in the window was `undefined`: there is nothing to command.
+      w.settle({ ok: false, body, error: new Error("empty AC window: nothing to send"), skipped: true });
+      return;
+    }
     let p: Promise<R>;
     try {
       p = this.#send(unit, body);

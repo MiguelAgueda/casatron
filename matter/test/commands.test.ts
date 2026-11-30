@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CasatronCommands, CommandError } from "../src/commands.ts";
+import { CasatronCommands, CommandError, CommandTimeoutError } from "../src/commands.ts";
+import { FakeTimers } from "./fake-timers.ts";
 
 interface Seen {
   method: string;
@@ -110,4 +111,56 @@ test("CommandError carries status and detail", () => {
   assert.equal(e.detail, "");
   assert.ok(e instanceof Error);
   assert.equal(e.name, "CommandError");
+});
+
+// A fetch that never answers on its own; it rejects only if `honourSignal` and the signal aborts.
+function hungFetch(honourSignal: boolean) {
+  const signals: AbortSignal[] = [];
+  let calls = 0;
+  const fn = ((_input: string | URL | Request, init?: RequestInit) => {
+    calls++;
+    return new Promise<Response>((_res, rej) => {
+      const s = init?.signal;
+      if (s) signals.push(s);
+      if (honourSignal && s) s.addEventListener("abort", () => rej(s.reason));
+    });
+  }) as typeof fetch;
+  return { fn, signals, calls: () => calls };
+}
+
+test("test_request_times_out_after_10s_once", async () => {
+  for (const honourSignal of [true, false]) {
+    const timers = new FakeTimers();
+    const { fn, signals, calls } = hungFetch(honourSignal);
+    const c = new CasatronCommands("http://casatron.test", fn, { timers });
+    const outcome: { v: unknown } = { v: "pending" };
+    const p = c.lightSet("living-room", { state: "on" }).then(
+      () => (outcome.v = "resolved"),
+      (e: unknown) => (outcome.v = e),
+    );
+    timers.advance(9999);
+    await new Promise((r) => setImmediate(r));
+    const now = (): unknown => outcome.v;
+    assert.equal(now(), "pending");
+    timers.advance(1);
+    await p;
+    const err = now();
+    assert.ok(err instanceof CommandTimeoutError, String(err));
+    assert.equal(err.ms, 10000);
+    assert.equal(signals[0]!.aborted, true);
+    assert.equal(calls(), 1);
+    // A timeout, not a retry.
+    timers.advance(60_000);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls(), 1);
+    assert.equal(timers.pending, 0);
+  }
+});
+
+test("an answered request clears its timeout", async () => {
+  const timers = new FakeTimers();
+  const { fn } = fakeFetch(() => json(200, { ok: true }));
+  const c = new CasatronCommands("http://casatron.test", fn, { timers, timeoutMs: 500 });
+  await c.motionSettings("stairs", { mode: "on" });
+  assert.equal(timers.pending, 0);
 });
