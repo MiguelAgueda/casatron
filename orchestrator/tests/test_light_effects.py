@@ -419,3 +419,79 @@ def test_identify_and_effect_colour_and_gradient_settings(rig):
     assert [p for _g, _l, p in rig.sent] == [
         {"effect_color": "#00ff00", "gradient_style": "mirrored", "gradient_scale": 1.5},
         {"identify": "identify"}, {"effect": "okay"}]
+
+
+# -- an effect started by set_lights ends when another path changes the look --
+
+def _lamp_effect_then(rig):
+    rig.turn_on()
+    t = _t(rig)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), effect="candle")
+    rig.sent.clear()
+    return t
+
+
+def test_resume_after_lamp_effect_stops_it_then_ladder_white(rig):
+    t = _lamp_effect_then(rig)
+    rig.ctl.on_remote(GID, "resume", t)
+    assert _to(rig, "floor_lamp")[0] == STOP
+    assert len(rig.sent) == 2 and rig.sent[0][1] == ("floor_lamp",)
+    assert rig.sent[1][1] is None and rig.sent[1][2]["state"] == "ON"
+    assert rig.ctl.lamp_effect(GID, "floor_lamp") == "none"
+
+
+def test_evening_turn_on_stops_a_lamp_effect(rig):
+    rig.tick_at(rig.ev.on_at - timedelta(minutes=30))
+    rig.ctl.set_lights(GID, rig.clock.now(), lights=("floor_lamp",), effect="candle")
+    rig.sent.clear()
+    rig.tick_at(rig.ev.on_at)
+    assert rig.sent[0] == (GID, ("floor_lamp",), STOP)
+    assert rig.ctl.lamp_effect(GID, "floor_lamp") == "none"
+
+
+def test_remote_up_and_off_stop_a_lamp_effect_and_clear_gradient(rig):
+    t = _lamp_effect_then(rig)
+    rig.ctl.on_remote(GID, "up", t)
+    assert rig.sent[0] == (GID, ("floor_lamp",), STOP)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), gradient=(RED, BLUE))
+    rig.sent.clear()
+    rig.ctl.command(GID, t, state="off")
+    assert rig.ctl.lamp_gradient(GID, "floor_lamp") is None
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), effect="candle")
+    rig.sent.clear()
+    rig.ctl.command(GID, t, state="off")
+    assert rig.sent[0] == (GID, ("floor_lamp",), STOP)
+    assert rig.ctl.lamp_effect(GID, "floor_lamp") == "none"
+
+
+def test_start_pattern_stops_a_lamp_effect_and_clears_gradient(rig):
+    t = _lamp_effect_then(rig)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), gradient=(RED, BLUE))
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), effect="candle")
+    rig.sent.clear()
+    rig.ctl.start_pattern(GID, "aurora", t)
+    assert rig.sent[0] == (GID, ("floor_lamp",), STOP)
+    assert rig.ctl.lamp_effect(GID, "floor_lamp") == "none"
+    assert rig.ctl.lamp_gradient(GID, "floor_lamp") is None
+
+
+def test_ladder_white_clears_gradient_record(rig):
+    rig.turn_on()
+    t = _t(rig)
+    rig.ctl.set_lights(GID, t, lights=("floor_lamp",), gradient=(RED, BLUE))
+    rig.ctl.command(GID, t, position=0.5)
+    assert rig.ctl.lamp_gradient(GID, "floor_lamp") is None
+
+
+def test_state_on_carries_transition(rig):
+    rig.ctl.set_lights(GID, _t(rig), lights=("floor_lamp",), state="on", transition_s=2)
+    assert rig.sent[-1][2] == {"state": "ON", "transition": 2}
+    rig.ctl.set_lights(GID, _t(rig), lights=("floor_lamp",), state="on")
+    assert rig.sent[-1][2] == {"state": "ON"}
+
+
+def test_settings_on_a_group_without_lights_list(tmp_path, store, clock):
+    p = tmp_path / "c.yaml"
+    p.write_text(LIGHTS_YAML.replace("    lights: [play_left, play_right, floor_lamp]\n", ""))
+    r = Rig(load_config(p), store, clock)
+    r.ctl.set_lights(GID, r.ev.on_at, settings={"power_on_behavior": "on"})

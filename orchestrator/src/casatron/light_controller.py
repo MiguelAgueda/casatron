@@ -85,9 +85,9 @@ POWER_DEBOUNCE_S = 0.5
 SEMANTIC_ACTIONS = {"power", "up", "down", "resume"}
 
 # Keys of set_lights(settings=...).
-SETTING_KEYS = {"power_on_behavior", "power_on_brightness_pct", "power_on_kelvin",
+SETTING_KEYS = ("power_on_behavior", "power_on_brightness_pct", "power_on_kelvin",
                 "identify", "identify_effect", "effect_speed", "effect_color",
-                "gradient_style", "gradient_scale", "gradient_offset"}
+                "gradient_style", "gradient_scale", "gradient_offset")
 
 
 def effect_pattern(name: str) -> patterns.Pattern | None:
@@ -330,7 +330,7 @@ class LightController(threading.Thread):
                     if not any(self._lights_on_locked(g).values()):
                         self._clear_pattern_locked(g, "every light off", source)
                 else:
-                    self._publish_lights_locked(g, z2m_light.on(), lights, now)
+                    self._publish_lights_locked(g, z2m_light.on(transition_s), lights, now)
             # Lamp settings go out raw: no on/off bookkeeping, and they must not
             # cancel an effect's pending brightness step.
             for msg_lights, payload in setting_msgs:
@@ -366,6 +366,7 @@ class LightController(threading.Thread):
                     g.cfg.runs_effect(n, pattern.effect) for n in g.cfg.lights):
                 raise ValueError(f"no light in {g.id} runs the Hue effect {pattern.effect!r}")
             self._enter_manual_locked(g, "pattern", now, keep_pattern=True)
+            self._end_lamp_effects_locked(g)
             logger.info("%s: pattern %s started (was %s)", g.id, pattern.id, g.pattern)
             if pattern.effect is None:
                 # Leaving an effect for frames: stop it explicitly first.
@@ -630,6 +631,17 @@ class LightController(threading.Thread):
                                      patterns.dimmed(patterns.FALLBACK_BRIGHTNESS_PCT, dim),
                                      STEP_TRANSITION_S), (light,), now)
 
+    def _end_lamp_effects_locked(self, g: LightGroup) -> None:
+        """A ladder white, off or scripted frames are about to replace what the
+        lamps show: stop the Hue effect on lamps set_lights started one on, and
+        forget those effects and gradients."""
+        running = tuple(n for n in g.cfg.lights
+                        if self._lamp_effect.get((g.id, n), "none") != "none")
+        if running:
+            logger.info("%s: stopping Hue effect on %s", g.id, ", ".join(running))
+            self._raw_publish_locked(g, z2m_light.stop_effect(), running)
+        self._clear_records(g, g.cfg.lights, effect=True, gradient=True)
+
     def _clear_records(self, g: LightGroup, targets, *, effect: bool, gradient: bool) -> None:
         for n in targets:
             if effect:
@@ -714,23 +726,23 @@ class LightController(threading.Thread):
             g.color_names[n] = None
 
     def _setting_messages(self, g: LightGroup, settings: dict, targets) -> list:
-        """Validate `settings` and build its messages as (lights, payload).
-        Nothing is recorded here; see _record_settings."""
+        """Validate `settings`, record the power-on values and build the messages
+        as (lights, payload). Nothing is sent here."""
         if not settings:
             return []
-        unknown = set(settings) - SETTING_KEYS
+        unknown = set(settings) - set(SETTING_KEYS)
         if unknown:
             raise ValueError(f"unknown settings {sorted(unknown)}")
         out: list[tuple[tuple[str, ...], dict]] = []
+        behavior = settings.get("power_on_behavior")
+        pbri = settings.get("power_on_brightness_pct")
+        pk = settings.get("power_on_kelvin")
         by_range: dict[tuple[int, int], list[str]] = {}
         for n in targets:
             by_range.setdefault(g.cfg.mired_range(n), []).append(n)
         for mr, names in by_range.items():
             names_t = tuple(names)
             merged: dict = {}
-            behavior = settings.get("power_on_behavior")
-            pbri = settings.get("power_on_brightness_pct")
-            pk = settings.get("power_on_kelvin")
             if behavior is not None or pbri is not None or pk is not None:
                 merged.update(z2m_light.power_on(behavior, pbri, pk, mr))
             if "effect_speed" in settings:
@@ -750,10 +762,10 @@ class LightController(threading.Thread):
                 out.append((names_t, z2m_light.identify()))
             if settings.get("identify_effect") is not None:
                 out.append((names_t, z2m_light.identify_effect(settings["identify_effect"])))
-        if (pbri is not None and (isinstance(pbri, bool) or not isinstance(pbri, (int, float))
-                                  or not 1 <= pbri <= 100)):
+        if pbri is not None and (isinstance(pbri, bool) or not isinstance(pbri, int)
+                                 or not 1 <= pbri <= 100):
             raise ValueError(f"power_on_brightness_pct must be 1..100, got {pbri!r}")
-        if pk is not None and (isinstance(pk, bool) or not isinstance(pk, (int, float))
+        if pk is not None and (isinstance(pk, bool) or not isinstance(pk, int)
                                or not 1000 <= pk <= 10000):
             raise ValueError(f"power_on_kelvin must be 1000..10000, got {pk!r}")
         if pbri is not None or pk is not None:
@@ -928,6 +940,7 @@ class LightController(threading.Thread):
                            ladder: LadderConfig | None = None, *,
                            now: datetime) -> None:
         ladder = ladder or g.effective_ladder()
+        self._end_lamp_effects_locked(g)
         self._publish_locked(g, on_payload(ladder, position, transition_s), None, now)
         self._last_point[g.id] = point_at(ladder, position)
         self._state_seen.add(g.id)
@@ -937,6 +950,7 @@ class LightController(threading.Thread):
             g.color_names[n] = None
 
     def _publish_off_locked(self, g: LightGroup, now: datetime) -> None:
+        self._end_lamp_effects_locked(g)
         self._publish_locked(g, z2m_light.off(), None, now)
         self._last_point[g.id] = None
         self._state_seen.add(g.id)

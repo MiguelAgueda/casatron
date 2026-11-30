@@ -74,9 +74,12 @@ def kelvin_bounds(mired_range: tuple[int, int] = (HUE_MIRED_MIN, HUE_MIRED_MAX)
 
 # -- single messages ---------------------------------------------------------
 
-def on() -> dict:
+def on(transition_s: float | None = None) -> dict:
     """On at whatever the light last showed."""
-    return {"state": "ON"}
+    p: dict = {"state": "ON"}
+    if transition_s is not None:
+        p["transition"] = transition_s
+    return p
 
 
 def off(transition_s: float | None = None) -> dict:

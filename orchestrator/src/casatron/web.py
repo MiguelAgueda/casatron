@@ -58,6 +58,7 @@ from casatron.ladder import brightness_pct_of, kelvin_of
 from casatron import patterns as patterns_mod
 from casatron import z2m_light
 from casatron.color import Color, display_of
+from casatron.light_controller import SETTING_KEYS
 from casatron.lights import LightGroup, LightRegistry
 from casatron.registry import Registry, Unit
 from casatron.sensors import ZIGBEE_TEMP_MAX_AGE, SensorRegistry, SensorState
@@ -274,9 +275,7 @@ def _is_num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-SETTING_FIELDS = ("power_on_behavior", "power_on_brightness_pct", "power_on_kelvin",
-                  "identify", "identify_effect", "effect_speed", "effect_color",
-                  "gradient_style", "gradient_scale", "gradient_offset")
+SETTING_FIELDS = SETTING_KEYS
 SET_FIELDS = {"lights", "state", "color", "brightness_pct", "effect", "gradient",
               "transition_s", *SETTING_FIELDS}
 
