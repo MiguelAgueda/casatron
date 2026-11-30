@@ -582,6 +582,33 @@ test("test_child_spec_changes_add_and_remove_children_by_id", async () => {
   }
 });
 
+test("test_switch_to_plain_keeps_main_numbers_and_lifts_stairs_motion", async () => {
+  const h = await setup();
+  try {
+    await h.bridge.applyFeed(FEED);
+    const before = numbers(h);
+    const plain = feedWith({ layout: "plain" });
+    await h.bridge.applyFeed(plain);
+    await h.bridge.settled();
+    const ids = h.bridge.summary().endpoints.map((e) => e.id);
+    assert.deepEqual(new Set(ids), new Set(planIds(plain)));
+    assert.equal(ids.length, 14, "9 devices + Stairs motion + the remote's 4 buttons");
+    // Every device keeps its endpoint number; only the parts went away.
+    for (const s of planEndpoints(plain)) if (s.kind !== "stairs_motion") assert.equal(numbers(h)[s.id], before[s.id], s.id);
+    // Stairs motion is now its own bridged device under the aggregator, named and reachable.
+    const motion = [...h.t.aggregator.parts].find((ep: any) => ep.id === "motion-stairs-motion") as any;
+    assert.ok(motion, "Stairs motion is top level");
+    assert.equal(motion.state.bridgedDeviceBasicInformation.nodeLabel, "Stairs motion");
+    assert.equal(motion.state.bridgedDeviceBasicInformation.reachable, true);
+    assert.equal(find(h, LAMP_ID).parts.size, 0);
+    assert.equal(find(h, AC_ID).parts.size, 0);
+    assert.equal(find(h, REMOTE_ID).parts.size, 4);
+    assert.equal(h.calls.length, 0, "a layout change makes no Casatron call");
+  } finally {
+    await closeTestNode(h.t);
+  }
+});
+
 test("test_ac_without_turbo_is_rebuilt_with_its_new_shape", async () => {
   const h = await setup();
   try {

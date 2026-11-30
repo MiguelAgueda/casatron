@@ -50,7 +50,7 @@ units:
 matter:
   enabled: false
   # exclude: []                   # Casatron ids to keep out of SmartThings
-  # layout: composed              # or flat; switching later re-creates the devices once
+  # layout: plain                 # one SmartThings tile per device; composed / flat expose every part
   # gradient_stops: 5             # per gradient lamp, 2..9
   # ac_off_timer_presets_min: []  # optional extra one-tap off-timer switches
 # Zigbee ambient lights (optional; sunset only needs a city-level location).

@@ -287,7 +287,7 @@ class MotionLightConfig:
         return self.color_temp_range or DEFAULT_MIRED_RANGE
 
 
-MATTER_LAYOUTS = ("composed", "flat")
+MATTER_LAYOUTS = ("plain", "composed", "flat")  # plain: one SmartThings tile per device
 MATTER_GRADIENT_STOPS_MIN = 2
 MATTER_GRADIENT_STOPS_MAX = 9
 
@@ -298,7 +298,7 @@ class MatterConfig:
     Disabled by default; the /api/bridge/* routes are 404 until enabled."""
     enabled: bool = False
     exclude: tuple[str, ...] = ()           # Casatron ids kept out of the bridge
-    layout: str = "composed"                # MATTER_LAYOUTS
+    layout: str = "plain"                   # MATTER_LAYOUTS
     gradient_stops: int = 5                 # per gradient lamp
     ac_off_timer_presets_min: tuple[int, ...] = ()  # extra one-tap "off in N" switches
 
@@ -698,7 +698,7 @@ def _matter(raw: object) -> MatterConfig:
     exclude = raw.get("exclude", [])
     if not isinstance(exclude, list) or not all(isinstance(x, str) and x for x in exclude):
         raise ConfigError(f"matter.exclude: expected a list of Casatron ids, got {exclude!r}")
-    layout = raw.get("layout", "composed")
+    layout = raw.get("layout", "plain")
     if layout not in MATTER_LAYOUTS:
         raise ConfigError(f"matter.layout: {layout!r} not in {list(MATTER_LAYOUTS)}")
     stops = _int_in(raw.get("gradient_stops", 5), MATTER_GRADIENT_STOPS_MIN,
