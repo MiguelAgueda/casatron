@@ -84,6 +84,8 @@
     align-content: start; margin-top: 0.4rem; padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
     scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
   #note { flex: none; }
+  #foot { flex: none; text-align: center; font-size: 0.75rem; padding: 0 0 calc(0.6rem + env(safe-area-inset-bottom)); }
+  #foot a { color: var(--faint); text-decoration: none; }
   .row { display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 14px;
     background: var(--card); border: 1px solid var(--line); font: inherit; font-size: 0.85rem;
     color: var(--muted); text-align: left; cursor: pointer; width: 100%; }
@@ -620,6 +622,7 @@
   <svg id="house" aria-label="House"></svg>
   <div id="note" role="status" hidden>Can't reach Casatron. Showing the last known state.</div>
   <div id="rows"></div>
+  <footer id="foot" hidden><a id="bridge-link" href="#">SmartThings bridge</a></footer>
 </main>
 <div class="scrim" id="scrim"></div>
 <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Room controls">
@@ -3081,6 +3084,11 @@ async function doRefresh() {
   for (const m of data.motion_lights || []) {
     const entry = motionCards.get(m.id) || buildMotionCard(m);
     updateMotionCard(entry, m, data.now);
+  }
+  /* the Matter bridge serves its own page (pairing code, status) on 8484 */
+  document.getElementById("foot").hidden = !data.matter_enabled;
+  if (data.matter_enabled) {
+    document.getElementById("bridge-link").href = `http://${location.hostname}:8484/`;
   }
   lastState = data;
   renderHome();

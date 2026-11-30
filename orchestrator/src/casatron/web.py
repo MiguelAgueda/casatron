@@ -32,6 +32,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -46,7 +47,6 @@ from casatron.config import (
     OFF_TIMER_FOLLOWUP_DELAY_S,
     OFF_TIMER_MAX_MIN,
     OFF_TIMER_MIN_MIN,
-    TEMP_SOURCE_NODE,
     VALID_FAN_MODES,
     VALID_SCHEDULE_MODES,
     parse_hhmm,
@@ -61,17 +61,15 @@ from casatron import z2m_light
 from casatron.color import Color, display_of
 from casatron.light_controller import SETTING_KEYS
 from casatron.lights import LightGroup, LightRegistry
-from casatron.registry import Registry, Unit
+from casatron.bridge_feed import WAIT_MAX_S, BridgeFeed
+from casatron.registry import TEMP_STALE_AFTER, Registry, Unit  # noqa: F401 (re-exported)
 from casatron.sensors import (
-    ZIGBEE_TEMP_MAX_AGE,
     SensorRegistry,
     SensorState,
     validate_sensor_settings,
 )
 
 logger = logging.getLogger(__name__)
-
-TEMP_STALE_AFTER = timedelta(minutes=5)
 
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -86,16 +84,11 @@ def unit_json(unit: Unit, now: datetime, awaiting: bool = False) -> dict:
     temp: dict[str, Any] | None = None
     reading = unit.source_reading()
     if reading is not None:
-        source = unit.temp_source()
-        if source == TEMP_SOURCE_NODE:
-            stale = (now - reading.at) > TEMP_STALE_AFTER
-        else:
-            stale = unit.source_temp() is None or (now - reading.at) > ZIGBEE_TEMP_MAX_AGE
         temp = {
             "value_c": reading.value_c,
             "at": reading.at.isoformat(),
-            "stale": stale,
-            "source": source,
+            "stale": unit.temp_stale(now),
+            "source": unit.temp_source(),
             "source_name": unit.temp_source_name(),
         }
     sched = unit.effective_schedule()
@@ -162,7 +155,7 @@ def sensor_json(s: SensorState, now: datetime) -> dict:
         "temperature": None if t is None else {
             "value_c": t.value_c,
             "at": t.at.isoformat(),
-            "stale": s.live_temperature() is None or (now - t.at) > ZIGBEE_TEMP_MAX_AGE,
+            "stale": s.temperature_stale(now),
         },
         "illuminance": None if s.illuminance is None else {
             "lux": s.illuminance,
@@ -366,17 +359,36 @@ def _check_schedule_body(body: Any) -> str | None:
 def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, clock: Clock,
                light_registry: LightRegistry | None = None, lights: Any = None,
                sensors: SensorRegistry | None = None, motion: Any = None,
-               sensor_publish: Callable[[str, dict], None] | None = None) -> FastAPI:
+               sensor_publish: Callable[[str, dict], None] | None = None,
+               feed: BridgeFeed | None = None) -> FastAPI:
     """``lights`` is the duck-typed LightController: command / resume / reapply.
     ``sensors`` defaults to the registry's own, which the units read.
     ``motion`` is the duck-typed MotionController: ids / state_json /
     update_settings. ``sensor_publish(sensor_id, changes)`` sends validated
-    sensor settings to the sensor's Z2M set topic."""
+    sensor settings to the sensor's Z2M set topic. ``feed`` is the Matter
+    bridge's feed (wait / poke); every non-GET request pokes it."""
     if sensors is None:
         sensors = registry.sensors
     app = FastAPI()
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+    if feed is not None:
+
+        @app.middleware("http")
+        async def _poke_feed(request: Request, call_next):
+            # After the route has changed state, so the bridge sees the
+            # change without waiting for an MQTT echo or the next tick. The
+            # rebuild takes locks; keep it off the event loop.
+            response = await call_next(request)
+            if request.method != "GET":
+                try:
+                    await run_in_threadpool(feed.poke)
+                except Exception:
+                    # The change is made; the ticker retries within TICK_S.
+                    logger.exception("bridge feed poke after %s %s failed",
+                                     request.method, request.url.path)
+            return response
 
     def _unit_or_404(unit_id: str) -> Unit:
         try:
@@ -431,7 +443,16 @@ def create_app(cfg: Config, registry: Registry, verifier: Any, scheduler: Any, c
             "light_groups": _light_groups_json(now),
             "sensors": [sensor_json(sensors.get(sid), now) for sid in sensors.ids],
             "motion_lights": _motion_lights_json(now),
+            "matter_enabled": cfg.matter.enabled,
         }
+
+    @app.get("/api/bridge/devices")
+    def api_bridge_devices(after: int = 0, wait: int = 0) -> dict:
+        """The Matter bridge's long-poll (spec 8.1). A sync def: FastAPI runs
+        it in its threadpool, so a waiting poll never blocks the loop."""
+        if not cfg.matter.enabled or feed is None:
+            return _error(404, "the Matter bridge is not enabled (matter.enabled)")
+        return feed.wait(after, max(0, min(WAIT_MAX_S, wait)))
 
     def _motion_lights_json(now: datetime) -> list[dict]:
         out = []

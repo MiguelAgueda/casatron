@@ -164,6 +164,8 @@ class MqttClient:
     def __init__(self, cfg: MqttConfig, client_id: str = "casatron"):
         self._cfg = cfg
         self._handlers: list[tuple[str, Handler]] = []
+        # Called with no arguments after every dispatch (the bridge feed's poke).
+        self._listeners: list[Callable[[], None]] = []
         # Handlers that also want the message's retain flag (see subscribe).
         self._retain_aware: set = set()
         self._connected = threading.Event()
@@ -196,6 +198,11 @@ class MqttClient:
         if self._connected.is_set():
             self._client.subscribe(topic_filter, qos=1)
 
+    def add_listener(self, fn: Callable[[], None]) -> None:
+        """Call `fn()` after every dispatch, once its handlers have run. A
+        listener that raises is logged and does not stop the others."""
+        self._listeners.append(fn)
+
     def publish(self, topic: str, payload: str, retain: bool = False) -> None:
         self._client.publish(topic, payload, qos=1, retain=retain)
 
@@ -211,7 +218,7 @@ class MqttClient:
         registered filter matches. Public so tests can drive it directly
         without a broker. A handler that raises is logged and does not
         prevent other handlers from running. `retain` reaches only handlers
-        subscribed with with_retain=True.
+        subscribed with with_retain=True. Listeners (add_listener) run last.
         """
         for topic_filter, handler in self._handlers:
             if paho.topic_matches_sub(topic_filter, topic):
@@ -224,6 +231,11 @@ class MqttClient:
                     logger.exception(
                         "handler for filter %r raised while handling topic %r", topic_filter, topic
                     )
+        for listener in self._listeners:
+            try:
+                listener()
+            except Exception:
+                logger.exception("dispatch listener %r raised after topic %r", listener, topic)
 
     # -- paho callbacks (CallbackAPIVersion.VERSION2 signatures) --------
 
@@ -377,7 +389,8 @@ def _parse_availability(what: str, payload: str) -> bool | None:
     return None
 
 
-def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, clock) -> None:
+def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, clock,
+                      feed=None) -> None:
     """Subscribe every light group's Z2M topics (group state, each light's and
     the remote's availability, remote state) and route them into the group's
     live attributes and the (duck-typed) controller, which need only provide
@@ -386,6 +399,9 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
     Malformed payloads are logged and ignored; nothing raises out of a handler.
     A retained remote message is a replay of an old press: its battery reading
     is kept but its action is never acted on. Group state is live either way.
+    `feed` (the Matter bridge feed, optional) gets every live remote action
+    raw, as `feed.add_remote_event(remote, action, now)`, before the
+    semantic mapping below drops the ones Casatron does not act on.
     """
     for group in registry.groups:
         gid = group.id
@@ -451,6 +467,8 @@ def bind_light_groups(client: MqttClient, registry: LightRegistry, controller, c
                 # history, not a button press: never act on it.
                 logger.info("remote %s: ignoring retained action %r", remote, action)
                 return
+            if feed is not None:
+                feed.add_remote_event(remote, action, clock.now())
             semantic = REMOTE_ACTIONS.get(action)
             if semantic is None:
                 logger.debug("remote %s: ignoring action %r", remote, action)

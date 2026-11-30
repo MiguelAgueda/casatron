@@ -36,6 +36,9 @@ logger = logging.getLogger(__name__)
 # How old a node sensor's reading may be for the gate (a Zigbee sensor's
 # limit is sensors.ZIGBEE_TEMP_MAX_AGE).
 TEMP_MAX_AGE = timedelta(minutes=10)
+# How old a node sensor's reading may be before the page and the Matter feed
+# show it as stale.
+TEMP_STALE_AFTER = timedelta(minutes=5)
 
 _TIME_KEYS = {"schedule.on_time", "schedule.off_time"}
 SCHEDULE_KEYS = {
@@ -120,6 +123,17 @@ class Unit:
         if src in (TEMP_SOURCE_NODE, TEMP_SOURCE_NONE):
             return self.source_reading()
         return self._sensors.get(src).live_temperature()
+
+    def temp_stale(self, now: datetime) -> bool:
+        """Whether source_reading() is too old (or, for a Zigbee sensor, not
+        live) to show as the room's temperature now."""
+        reading = self.source_reading()
+        if reading is None:
+            return True
+        src = self.temp_source()
+        if src == TEMP_SOURCE_NODE:
+            return now - reading.at > TEMP_STALE_AFTER
+        return self._sensors.get(src).temperature_stale(now)
 
     def temp_max_age(self) -> timedelta:
         return TEMP_MAX_AGE if self.temp_source() == TEMP_SOURCE_NODE else ZIGBEE_TEMP_MAX_AGE

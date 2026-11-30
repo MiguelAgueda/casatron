@@ -15,6 +15,7 @@ from pathlib import Path
 
 import uvicorn
 
+from casatron.bridge_feed import BridgeFeed
 from casatron.clock import SystemClock
 from casatron.config import load_config
 from casatron.heartbeat import Heartbeat
@@ -94,7 +95,6 @@ def main() -> None:
         light_controller = LightController(
             light_registry, publish_light, clock, cfg.timezone, cfg.location
         )
-        bind_light_groups(client, light_registry, light_controller, clock)
 
     motion = None
     if cfg.motion_lights:
@@ -105,6 +105,18 @@ def main() -> None:
 
         motion = MotionController(cfg.motion_lights, publish_motion, clock, store=store,
                                   sensor_names={sid: sensors.get(sid).name for sid in sensors.ids})
+
+    # The Matter bridge's feed reads the controllers; MQTT dispatch, mutating
+    # requests and its own ticker poke it.
+    feed = None
+    if cfg.matter.enabled:
+        feed = BridgeFeed(cfg, registry, verifier, clock, light_registry=light_registry,
+                          lights=light_controller, sensors=sensors, motion=motion)
+        client.add_listener(feed.poke)
+
+    if light_controller is not None:
+        bind_light_groups(client, light_registry, light_controller, clock, feed=feed)
+    if motion is not None:
         bind_motion_lights(client, cfg.motion_lights, motion, clock)
 
     client.connect()
@@ -120,6 +132,9 @@ def main() -> None:
     if motion is not None:
         motion.start()
 
+    if feed is not None:
+        feed.start()
+
     heartbeat = Heartbeat(client.publish, clock)
     heartbeat.start()
 
@@ -128,11 +143,14 @@ def main() -> None:
         light_registry=light_registry, lights=light_controller, sensors=sensors,
         motion=motion,
         sensor_publish=lambda sid, ch: publish_sensor_settings(client, sid, ch),
+        feed=feed,
     )
     uvicorn.run(app, host=cfg.web.bind, port=cfg.web.port, log_config=None)
 
     log.info("shutting down")
     heartbeat.stop()
+    if feed is not None:
+        feed.stop()
     scheduler.stop()
     if light_controller is not None:
         light_controller.stop()

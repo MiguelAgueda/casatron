@@ -91,6 +91,12 @@ class SensorState:
             return self.temperature
         return None
 
+    def temperature_stale(self, now: datetime) -> bool:
+        """True unless the temperature is live and younger than
+        ZIGBEE_TEMP_MAX_AGE: what the page greys out and the feed nulls."""
+        t = self.live_temperature()
+        return t is None or now - t.at > ZIGBEE_TEMP_MAX_AGE
+
 
 def _num(v: object) -> float | None:
     if isinstance(v, (int, float)) and not isinstance(v, bool):
