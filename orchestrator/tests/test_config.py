@@ -32,7 +32,7 @@ def test_loads_full_config(cfg):
     u = cfg.units[0]
     assert u.id == "casita-1"
     assert u.climate_object_id == "ac"
-    assert u.schedule.on_time.hour == 21
+    assert u.schedule.on_time.hour == 22
     assert u.schedule.on_time.minute == 30
     assert u.schedule.temp_gate.above_c == 24.5
 

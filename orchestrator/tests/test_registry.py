@@ -25,7 +25,7 @@ def test_effective_schedule_merges_overrides(registry):
     assert s.mode == "heat"
     assert s.on_time.hour == 20
     assert s.temp_gate.enabled is False
-    assert s.off_time.hour == 6          # untouched fields keep config values
+    assert s.off_time.hour == 7          # untouched fields keep config values
     assert s.setpoint_c == 22.0
 
 
@@ -47,7 +47,7 @@ def test_invalid_update_persists_nothing(registry):
     u = unit(registry)
     with pytest.raises(ValueError):
         u.update_schedule({"schedule.on_time": "20:00", "schedule.mode": "banana"})
-    assert u.effective_schedule().on_time.hour == 21  # nothing applied
+    assert u.effective_schedule().on_time.hour == 22  # nothing applied
 
 
 def test_suspension_lifecycle(registry, clock):

@@ -45,7 +45,7 @@ dashboards, no continuous control loops.
    while off); the armed instant is persisted, so the card reads "Off at …"
    whichever path armed it, and a restart mid-timer neither re-transmits it
    nor fires the missed-off rule.
-   The **wake plan** (e.g. "on at 05:30, off at 08:00") uses the AC's on timer and
+   The **wake plan** (e.g. "on at 06:00, off at 09:00") uses the AC's on timer and
    off timer together: one OFF frame at bedtime, sent when you tap Arm,
    carries both durations and the mode, setpoint and fan to start in (picked
    on the row, independent of the schedule), and the unit starts and
@@ -63,8 +63,8 @@ dashboards, no continuous control loops.
 
 `config.yaml` (see `orchestrator/config.example.yaml`) defines defaults: MQTT
 connection, timezone, web bind address, and the unit registry with each unit's
-schedule. Runtime edits made from the UI — display names, schedule fields,
-suspensions — persist to the SQLite store at `db_path` as flat override keys
+schedule. Runtime edits made from the UI (schedule fields,
+suspensions and the like) persist to the SQLite store at `db_path` as flat override keys
 and **win over the config file on restart**. The merge is intentionally
 simple: at startup, load the file, then apply any store overrides for a unit
 on top of it, key by key. There's no partial-merge logic for nested schedule

@@ -56,14 +56,14 @@ class StubScheduler:
 
 
 def test_minutes_from_bedtime():
-    now = local(2026, 11, 8, 22, 30)
+    now = local(2026, 11, 8, 23, 30)
     assert plan_minutes(dtime(5, 0), dtime(9, 0), now, LA) == (330, 570)
 
 
 def test_minutes_round_to_nearest_step_half_up():
     # 05:00 from 23:37 is 323 min -> 320 (04:57); from 23:35 it is 325 -> 330.
-    assert plan_minutes(dtime(5), dtime(9), local(2026, 11, 8, 22, 37), LA)[0] == 320
-    assert plan_minutes(dtime(5), dtime(9), local(2026, 11, 8, 22, 35), LA)[0] == 330
+    assert plan_minutes(dtime(5), dtime(9), local(2026, 11, 8, 23, 37), LA)[0] == 320
+    assert plan_minutes(dtime(5), dtime(9), local(2026, 11, 8, 23, 35), LA)[0] == 330
 
 
 def test_off_time_is_the_next_one_after_the_on_time():
@@ -75,13 +75,13 @@ def test_off_time_is_the_next_one_after_the_on_time():
 
 
 def test_after_midnight_arm_uses_todays_times():
-    now = local(2026, 11, 9, 1, 0)
+    now = local(2026, 11, 9, 2, 0)
     assert plan_minutes(dtime(5), dtime(9), now, LA) == (180, 420)
 
 
 def test_dst_fall_back_night_counts_real_minutes():
     # 2026-11-01: clocks fall back at 02:00. 23:00 -> 05:00 is 7 real hours.
-    now = local(2026, 10, 31, 22, 0)
+    now = local(2026, 10, 31, 23, 0)
     assert plan_minutes(dtime(5), dtime(9), now, LA) == (7 * 60, 11 * 60)
 
 
@@ -231,7 +231,7 @@ def web(cfg, registry, clock):
 
 def test_arm_sends_one_off_frame_with_both_timers(web, registry, clock):
     client, verifier = web
-    clock.set(local(2026, 11, 8, 22, 30))
+    clock.set(local(2026, 11, 8, 23, 30))
     registry.get(UNIT_ID).state = {"mode": "off"}
 
     resp = client.post(f"/api/units/{UNIT_ID}/wake_plan",
@@ -288,7 +288,7 @@ def test_arm_while_running_reports_turning_off(web, registry):
 
 def test_arm_normalizes_and_remembers_times(web, registry):
     client, _ = web
-    client.post(f"/api/units/{UNIT_ID}/wake_plan", json={"on_time": "4:5", "off_time": "8:00"})
+    client.post(f"/api/units/{UNIT_ID}/wake_plan", json={"on_time": "5:5", "off_time": "9:00"})
     s = registry.get(UNIT_ID).wake_plan_settings()
     assert (s["on_time"], s["off_time"]) == ("05:05", "09:00")
 

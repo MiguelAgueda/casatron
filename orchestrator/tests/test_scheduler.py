@@ -165,14 +165,14 @@ def test_next_occurrence_same_day(cfg):
 
 def test_next_occurrence_next_day(cfg):
     tz = cfg.timezone
-    now = datetime(2026, 8, 26, 5, 0, tzinfo=timezone.utc)  # 22:00 PDT (past 22:30)
+    now = datetime(2026, 8, 26, 6, 0, tzinfo=timezone.utc)  # 23:00 PDT (past 22:30)
     result = next_occurrence(dtime(22, 30), now, tz)
     assert result == datetime(2026, 8, 26, 22, 30, tzinfo=tz)
 
 
 def test_next_occurrence_dst_spring_forward():
     tz = ZoneInfo("America/Los_Angeles")
-    now_local = datetime(2026, 3, 7, 22, 0, tzinfo=tz)  # PST, evening before DST starts
+    now_local = datetime(2026, 3, 7, 23, 0, tzinfo=tz)  # PST, evening before DST starts
     now = now_local.astimezone(timezone.utc)
     result = next_occurrence(dtime(22, 30), now, tz)
     assert result.astimezone(tz) == datetime(2026, 3, 8, 22, 30, tzinfo=tz)
@@ -201,7 +201,7 @@ def test_in_off_period_no_wrap():
     sched = _sched(on_time=dtime(22, 30), off_time=dtime(7, 0))
     assert in_off_period(sched, datetime(2026, 8, 26, 10, 0, tzinfo=tz), tz) is True
     assert in_off_period(sched, datetime(2026, 8, 25, 23, 0, tzinfo=tz), tz) is False
-    assert in_off_period(sched, datetime(2026, 8, 26, 6, 0, tzinfo=tz), tz) is True
+    assert in_off_period(sched, datetime(2026, 8, 26, 7, 0, tzinfo=tz), tz) is True
     assert in_off_period(sched, datetime(2026, 8, 25, 22, 30, tzinfo=tz), tz) is False
 
 
@@ -388,9 +388,9 @@ def test_startup_no_missed_off_when_suspended(registry, store, clock, cfg):
 
 def test_startup_never_backfires_on(registry, store, clock, cfg):
     u = unit(registry)
-    # Just after 22:30 PDT on 2026-08-25 -> 04:35 UTC on 2026-08-26, inside
+    # Just after 22:30 PDT on 2026-08-25 -> 05:35 UTC on 2026-08-26, inside
     # the on-period, so no missed off is fired either.
-    now = datetime(2026, 8, 26, 4, 35, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 26, 5, 35, tzinfo=timezone.utc)
     clock.set(now)
     store.set_last_mode("casita-1", "cool")
     verifier = RecorderVerifier()

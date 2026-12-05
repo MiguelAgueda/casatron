@@ -1127,11 +1127,11 @@ def test_unknown_persisted_pattern_is_cleared(rig):
 
 
 # Captured from the controller before per-light commands existed (264dbd4).
-SCHEDULE_ONLY_GOLDEN = (132, "1a1d04d7c2b7a8a9a64922ec174fa9a843268a6d1ac4c8c05dc52b4cc68e4323")
-# Re-captured 2026-11-07 when a remote press became 10% (PRESS_STEPS = 11) instead
-# of 1/9 (the old default 10 steps); with PRESS_STEPS = 10 the old hash
-# 2304c0db...0e891e still matches, so only the press payload changed.
-SCHEDULE_MIXED_GOLDEN = (111, "08de6d5f2c620ece7c9c815669780b95bd4dcd094c37b8a38cf9041cd6f2881a")
+SCHEDULE_ONLY_GOLDEN = (162, "3cb027a0d5f312d24d8488c92f411ccf47c772159db00510a01199a4cc82f427")
+# Re-captured when a remote press became 10% (PRESS_STEPS = 11) instead of 1/9
+# (the old default 10 steps). Both goldens were re-captured again when the
+# default end_time moved to 22:00; the evening is longer, nothing else changed.
+SCHEDULE_MIXED_GOLDEN = (141, "70a2d60af9b7f072741b49381c780c89896faa2f5fafa46afb6f353ed5619cdf")
 
 
 def _fingerprint(calls):
