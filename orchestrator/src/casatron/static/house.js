@@ -24,8 +24,7 @@
    fade; it is only valid when CasatronHouse.shape(rooms) is unchanged since
    the render (otherwise render again).
 
-   Geometry and colors follow the approved mockup
-   (docs/superpowers/specs/2026-11-06-dollhouse-ui/dollhouse-mockup.html). */
+   Geometry and colors follow the approved dollhouse mockup. */
 (function () {
   "use strict";
   const NS = "http://www.w3.org/2000/svg";

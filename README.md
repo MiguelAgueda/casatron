@@ -51,7 +51,7 @@ Home Assistant — no discovery, no dashboards, no continuous control loops.
    on the row, independent of the schedule), and the unit starts and
    stops itself with nothing transmitted overnight. While a plan is armed the
    scheduler sends nothing to that unit (no on-job, no follow-up, no startup
-   missed-off). Design: `docs/superpowers/specs/2026-11-08-wake-plan-design.md`.
+   missed-off).
    The lights' glide (see Lights) is the one deliberate exception: it
    republishes every two minutes during the evening, because a fade needs a
    target that moves.
@@ -71,15 +71,13 @@ and each +/− press on the page or the remote moves 10% of the way. The schedul
 can glide in a straight line or on an "even-looking" curve (the brightness's
 cube root falls linearly), and a shortest glide stretches the end past
 `end_time` when a late summer sunset leaves too little time. Setup, including the dongle, is in
-`docs/zigbee-setup.md`; the design is
-`docs/superpowers/specs/2026-11-05-ambient-lights-design.md`.
+`docs/zigbee-setup.md`.
 
 Per-light control, colors and named patterns are overrides on the schedule;
 the Hue button returns to it. The web page uses `POST /api/lights/{id}/set`
 and `POST` / `DELETE` `/api/lights/{id}/pattern`.
 
-Patterns come in two kinds (design:
-`docs/superpowers/specs/2026-11-07-hue-effects-and-synced-patterns-design.md`):
+Patterns come in two kinds:
 
 - **Hue effects** (Fireplace, Candlelight, Color loop, Sparkle, …) run inside
   the lights. Casatron sends each light `{"effect": …}` once and
@@ -210,9 +208,8 @@ commands from the UI landing on `fake_casita`'s log lines within ~1s.
 
 Broker: Mosquitto on the Pi, username/password auth. ESPHome publishes under a
 per-device prefix equal to the device name; topic shapes are centralized in
-`orchestrator/src/casatron/mqtt.py` so a version drift is a one-line fix. See
-the spec (`docs/superpowers/specs/2026-08-25-casatron-spec.md`, §3) for the
-full topic table.
+`orchestrator/src/casatron/mqtt.py` so a version drift is a one-line fix; that
+file has the full topic table.
 
 The one command path Casatron uses is the atomic
 `<device>/climate/<object_id>/set` JSON topic — never the individual per-field
@@ -298,7 +295,7 @@ deploy/setup-pi.sh pi@raspberrypi.local casita-1   # extra args = extra MQTT use
 Afterwards edit `/etc/casatron/config.yaml` on the Pi so `mqtt.password`
 matches the `casatron` password you set and `web.port` is `80` (the systemd
 unit grants `CAP_NET_BIND_SERVICE`, so no root and no proxy), then
-`sudo systemctl restart casatron`. The UI is then at http://raspberrypi.local/.
+`sudo systemctl restart casatron`. The UI is then at http://<pi-host>/.
 
 Or manually:
 
@@ -339,7 +336,6 @@ belong in the UI instead, since those persist to SQLite already).
 presents Casatron to SmartThings as one Matter bridge. Your SmartThings hub
 commissions it; every light, group, sensor, remote, the stairs light and each AC
 appear as devices. It talks only to Casatron's HTTP API and never touches MQTT.
-Design: `docs/superpowers/specs/2026-11-29-matter-bridge-design.md`.
 
 Not goals: no cloud, no second source of truth (Casatron decides, the bridge
 mirrors), no automatic AC transmissions (an AC command goes out only in
@@ -387,10 +383,9 @@ frames but exposed only once a go-live capture confirms the remote has them
 **Go-live order: firmware first, then Casatron, then the bridge.** Flash the
 node (it adds the extras topic and the new IR bits), `make deploy` Casatron
 with the `matter:` block, then `make deploy-matter`. Casatron refuses turbo until the
-node has reported extras once, which the old firmware never does. The full
-checklist is in `docs/superpowers/plans/2026-11-29-matter-bridge.md`.
+node has reported extras once, which the old firmware never does.
 
-**Deploying the bridge** is `make deploy-matter PI_HOST=<user>@<pi-host>`,
+**Deploying the bridge** is `make deploy-matter` (set `PI_HOST` in `local.mk`),
 deliberately separate from `make deploy`: restarting the bridge makes every
 device blink offline in SmartThings, so it is not bounced on every Casatron
 deploy. It rsyncs `matter/` to `/opt/casatron/matter`, runs `npm ci` only when
@@ -398,7 +393,7 @@ the lock file changed, installs `casatron-matter.service` and restarts it.
 State (fabric keys, passcode, endpoint numbers) lives in
 `/var/lib/casatron-matter`, outside the rsync target.
 
-**Pairing.** The page at `http://raspberrypi.local:8484/` shows the manual code
+**Pairing.** The page at `http://<pi-host>:8484/` shows the manual code
 and QR only while the bridge is uncommissioned. `make matter-pair` prints the
 bare 11-digit code, or says it is already commissioned. In SmartThings: Add
 device, Matter, then the manual code, with your SmartThings hub as the commissioner.
@@ -437,7 +432,9 @@ two-line `<device-name>.yaml` (substitutions for the name, then the package)
 and its own `secrets.yaml` with that node's broker user. The device name is the
 ESPHome name, the MQTT topic prefix, and the `units[].id` in the Pi config.
 
-Nodes are named `casita-1`, `casita-2` and so on.
+Start from `firmware/example/`: copy it to `firmware/<device-name>/`. Your own
+device directories are gitignored, and so is `local.mk`, where you can set
+`DEVICE` and `PI_HOST` once instead of passing them to every `make`.
 
 ```
 cp firmware/casita-1/secrets.example.yaml firmware/<device>/secrets.yaml

@@ -1,7 +1,7 @@
 # Zigbee ambient lights: one-time setup
 
 Human checklist for putting the three Hue lights and the Hue Dimmer remote
-under Casatron. Design: `docs/superpowers/specs/2026-11-05-ambient-lights-design.md`.
+under Casatron.
 Do the steps in order. Hardware is a Sonoff ZBDongle-E (a USB stick; there is
 no pin wiring), plugged into the Pi through a short USB extension cable so the
 radio sits away from the Pi's USB 3 and WiFi noise.
@@ -58,7 +58,7 @@ journal lines, then warns if Z2M has not logged "Connected to MQTT server".
 Re-running is safe and never touches an existing configuration or network key.
 
 Afterwards confirm the journal says the adapter started (no "unsupported
-firmware" or serial errors). The Z2M frontend is at `http://raspberrypi.local:8081/`
+firmware" or serial errors). The Z2M frontend is at `http://<pi-host>:8081/`
 (private-network trust boundary, no auth, like the rest of Casatron). Back up
 `/opt/zigbee2mqtt/data/configuration.yaml` (it holds the generated network key)
 and never commit it. A 1 GB Pi 3 can be slow during `pnpm install`; let it run.
@@ -236,7 +236,7 @@ On the Pi, edit `/etc/casatron/config.yaml`:
 - `mqtt.password` must be correct for the `casatron` user, which can read and
   write the `zigbee2mqtt/#` topics (the shared broker config has no ACLs).
 
-Then `sudo systemctl restart casatron` and open `http://raspberrypi.local/`; the
+Then `sudo systemctl restart casatron` and open `http://<pi-host>/`; the
 Timeline card shows the group and each light's reachability.
 
 ## 11. First-night checks
