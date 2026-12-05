@@ -17,13 +17,13 @@ units:
   - id: casita-1     # must match the ESPHome device name
     name: "Bedroom"
     climate_object_id: ac
-    # The ESPHome sensor object publishing this room's temperature. Set to
-    # `null` for a "remote-only" unit -- one Casatron commands but that
-    # reports no temperature (no sensor on the node). A remote-only unit
-    # hides the temperature readout in the UI and may not enable temp_gate;
-    # doing so is rejected at startup, since a gate with no sensor could
-    # never pass. Omitting the key entirely keeps the default below.
-    temp_sensor_object_id: room_temperature
+    # The ESPHome sensor object publishing this room's temperature from the
+    # board itself. The shipped firmware has no temperature sensor, so this is
+    # `null` and the room temperature comes from a Zigbee sensor (temp_source
+    # below). Set it to your sensor's object id only if you add one to your
+    # board's firmware. With neither, the UI shows no temperature and
+    # temp_gate must stay disabled (startup rejects it otherwise).
+    temp_sensor_object_id: null
     # Which IR functions the Matter bridge exposes for this unit. Names:
     # turbo, quiet, sleep, powerful, econo, breeze, display, ion, clean,
     # on_timer, off_timer. Default (when the key is absent):
@@ -31,9 +31,9 @@ units:
     # display, ion and clean are encoded in the frames but stay off this list
     # until a capture confirms the remote has them (docs/wiring.md).
     # features: [turbo, quiet, sleep, on_timer, off_timer]
-    # temp_source: node     # where the schedule's temp gate reads from: node (this
-    #                       # casita's sensor), none, or a Zigbee sensor id from
-    #                       # `sensors:` / motion_lights. The web page can change it.
+    temp_source: bedroom_sensor   # where the temperature comes from: node (this
+    #                             # casita's own sensor), none, or a Zigbee sensor id from
+    #                             # `sensors:` / motion_lights. The web page can change it.
     schedule:
       enabled: true
       on_time: "23:00"
@@ -84,6 +84,7 @@ light_groups:
 # Z2M friendly name -> name shown on the page. Motion-light sensors are read
 # even if not listed here. Any of them can feed an AC unit's temp gate.
 sensors:
+  bedroom_sensor: "Bedroom"
   stairs_motion_top: "Stairs top"
   stairs_motion_bottom: "Stairs bottom"
 # Lights that follow motion sensors. The web page's Stairs card edits all of

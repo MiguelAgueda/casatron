@@ -35,7 +35,7 @@ from casatron.store import Store
 from casatron.web import create_app
 
 HERE = Path(__file__).parent
-LA = ZoneInfo("America/New_York")
+TZ = ZoneInfo("America/New_York")  # config.example.yaml's timezone
 SCENARIOS = ("evening", "off", "offline", "paused", "nohouse", "colors", "pattern")
 
 
@@ -132,7 +132,7 @@ def build(scenario: str):
     if scenario == "nohouse":
         cfg = dataclasses.replace(cfg, house=None)
     hour, minute = (14, 15) if scenario == "off" else (19, 42)
-    clock = FixedClock(datetime(2026, 11, 6, hour, minute, tzinfo=LA))
+    clock = FixedClock(datetime(2026, 11, 6, hour, minute, tzinfo=TZ))
     now = clock.now()
     store = Store(":memory:")
     registry = Registry(cfg, store)
@@ -156,8 +156,11 @@ def build(scenario: str):
 
     for u in registry.units:
         u.available = scenario != "offline"
-        u.last_seen = datetime(2026, 11, 6, 19, 31, tzinfo=LA).astimezone(timezone.utc)
+        u.last_seen = datetime(2026, 11, 6, 19, 31, tzinfo=TZ).astimezone(timezone.utc)
         u.temp = TempReading(value_c=25.78 if on else 26.17, at=now - timedelta(minutes=1))
+        if u.temp_source() not in ("node", "none"):   # a Zigbee sensor reads the room
+            registry.sensors.on_state(u.temp_source(), {"temperature": u.temp.value_c},
+                                      now - timedelta(minutes=1), retained=False)
         u.state = ({"mode": "cool", "target_c": 22.2, "fan": "auto", "swing": "off"} if on
                    else {"mode": "off", "target_c": 22.2, "fan": "auto", "swing": "off"})
     for g in lreg.groups:
