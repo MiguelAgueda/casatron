@@ -17,8 +17,8 @@ cp -r firmware/example firmware/<device>
 mv firmware/<device>/example.yaml firmware/<device>/<device>.yaml   # set device_name, friendly_name, timezone
 cp firmware/<device>/secrets.example.yaml firmware/<device>/secrets.yaml
 # edit secrets.yaml: real WiFi/OTA creds, and this node's broker user
-cd firmware/<device> && ../.venv/bin/esphome config <device>.yaml   # validate first
-make flash DEVICE=<device> PORT=/dev/ttyACM0                         # USB only, see Makefile
+(cd firmware/<device> && ../.venv/bin/esphome config <device>.yaml)   # validate first
+make flash DEVICE=<device> PORT=/dev/ttyACM0                           # USB only, see Makefile
 ```
 
 A new node also needs a broker user on the Pi (`sudo mosquitto_passwd
@@ -32,11 +32,14 @@ The AC is driven by an in-tree ESPHome external component,
 `samsung_aqv_frame.h` is a pure, C-compatible encoder for the Samsung AQV
 14/21-byte frames (layout and checksum per IRremoteESP8266's captures);
 `samsung_aqv.cpp` is the thin `climate_ir` subclass that turns bytes into
-marks and spaces. Frame shape is stateless: OFF and timer frames are the
-21-byte extended form, everything else (power ON included) the 14-byte short
-form, exactly as the OEM remote was captured doing. The node keeps no memory
-of what it sent before, so a reboot cannot change the next frame. `make firmware-test` compiles the encoder with plain gcc and
-checks it byte-for-byte against real remote captures; run it before flashing.
+marks and spaces. Frame length depends only on the command: OFF and timer
+frames are the 21-byte extended form, everything else (power ON included) the
+14-byte short form, exactly as the OEM remote was captured doing. The node
+does remember the last active mode, which goes into OFF frames (see below),
+and restores its climate state after a reboot. `make firmware-test` compiles
+the encoder with plain gcc and checks it byte-for-byte against real remote
+captures, apart from a few known differences the test lists; run it before
+flashing.
 
 Why not heatpumpir: its Samsung encoder is stateless and hardcodes mode=HEAT
 into every power-OFF frame. The AC remembers that byte, so every Casatron OFF

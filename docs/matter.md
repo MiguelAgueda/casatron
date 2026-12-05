@@ -10,9 +10,10 @@ mirrors), no automatic AC transmissions (an AC command goes out only in
 response to a controller command: no queue, no retry, no replay), and no
 control surface of its own (its page is read-only).
 
-**Before you start.** The bridge needs Node.js 22 on the Pi:
-`deploy/setup-zigbee.sh` installs it, so on a Pi without Zigbee install Node 22
-yourself. `deploy/casatron-matter.service` assumes Casatron is on port 80
+**Before you start.** The bridge needs Node.js 22.13 or newer on the Pi (check
+with `node --version`). `deploy/setup-zigbee.sh` installs a new enough one when
+Node is missing, but keeps an older 22.x it finds, and a Pi without Zigbee needs
+Node installed by hand. `deploy/casatron-matter.service` assumes Casatron is on port 80
 (`CASATRON_URL`) and the Pi is on ethernet (`MATTER_MDNS_NETWORKINTERFACE=eth0`;
 use `wlan0` on wifi). Change them there before `make deploy-matter` if yours
 differ.
@@ -98,6 +99,7 @@ and a reboot.
 
 Make targets: `matter-test` (npm test and typecheck), `matter-run-local`
 (against a local Casatron on :8080), `deploy-matter`, `matter-pair`,
-`matter-backup`, `matter-reset`.
+`matter-backup`, `matter-reset`. Run `cd matter && npm ci` once before the
+local ones.
 
 [← Back to the README](../README.md)

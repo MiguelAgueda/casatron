@@ -95,7 +95,9 @@ follows a second later. A test fails if any other module builds a light
 payload, and payload tests check the result on a model of the light
 (`tests/test_z2m_light.py`), not the bytes sent.
 The schedule never turns lights off by itself, and a missed turn-on is never
-fired after `end_time`.
+fired after the evening's end (normally `end_time`; a minimum glide can move
+it later). Manual control lasts until you hand the lights back, or until the
+next evening's scheduled turn-on.
 
 
 [← Back to the README](../README.md)

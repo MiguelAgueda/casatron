@@ -110,7 +110,9 @@ ids" off, Home Assistant is disabled). These names are the exact strings in
 | Zigbee group | `living_room` | `z2m_group` |
 
 If you pick different names, change `config.yaml` to match; a mismatch means
-Casatron silently sees no state.
+Casatron silently sees no state. A light's name also appears in
+`gradient_lights`, `effects`, `light_names` and the house's light `fixtures`,
+and the group's id in `house.devices`; rename them together.
 
 ## 5. Create the group, and set retain on it
 
@@ -141,10 +143,12 @@ Casatron silently sees no state.
    Start it again afterwards. (The `version: 5` line at the top of the file
    enables per-entity retain.)
 4. `sudo systemctl restart zigbee2mqtt`, toggle the group once, then check from
-   the Pi with `mosquitto_sub -u casatron -W 5 -v -C 1 -t zigbee2mqtt/living_room`
-   (no `-P`, so it prompts for the password instead of leaving it in your shell
-   history or `ps`). It should print a state immediately, which means the message
-   is retained.
+   the Pi with `mosquitto_sub -W 5 -v -C 1 -t zigbee2mqtt/living_room`. It
+   should print a state immediately, which means the message is retained. To
+   keep the password out of shell history and `ps`, put `-u casatron` and
+   `-P <password>` on two lines in `~/.config/mosquitto_sub` and
+   `~/.config/mosquitto_pub` (mode 600); the clients read them as default
+   options (see the man pages' configuration file section).
 
 ## 6. Pair the remote, bind only on/off to the group
 
@@ -231,8 +235,8 @@ On the Pi, edit `/etc/casatron/config.yaml`:
 
 - `location: {lat: ..., lon: ...}` set to your real coordinates (sunset only).
 - `light_groups:` with `z2m_group`, `lights` and `remote` equal to the friendly
-  names from step 4, and the ladder from step 9. Remove the block if you do not
-  want lights.
+  names from step 4, and the ladder from step 9. Without lights, remove
+  `light_groups` and the house's light device that points at it.
 - `mqtt.password` must be correct for the `casatron` user, which can read and
   write the `zigbee2mqtt/#` topics (the shared broker config has no ACLs).
 
@@ -241,36 +245,38 @@ Timeline card shows the group and each light's reachability.
 
 ## 11. First-night checks
 
-- Watch `sudo journalctl -u casatron -f` at turn-on: one ON publish with
-  `state`, `brightness`, `color_temp`, `transition`, then one every 2 minutes.
+- Watch the commands at turn-on with `mosquitto_sub -v -t 'zigbee2mqtt/+/set'`:
+  one ON per light with `state`, `brightness`, `color_temp`, `transition`,
+  then one per light every 2 minutes.
 - Press + / - and the Hue button on the remote and check the card's mode.
 - Pull a light's power: it shows unreachable, and nothing retries per light.
 - Restart Casatron during the evening: it resumes the glide, and never turns
-  lights on after `end_time`.
+  lights on after the evening's end (normally `end_time`).
 
 ## Motion lights and Zigbee sensors
 
 The example config has a light strip on its stairs with a Hue motion sensor at
-each end (`stairs_strip`, `stairs_motion_bottom`, `stairs_motion_top`); use
-your own names. Tested with Z2M 2.14.3.
+each end (`stairs_strip`, `stairs_motion_bottom`, `stairs_motion_top`) and a
+sensor in the bedroom (`bedroom_sensor`) that the AC reads; use your own names.
+Tested with Z2M 2.14.3.
 
 1. Pair the strip first, where it will live: it is mains-powered and routes,
    so the battery sensors join through it when paired in place.
 2. Pair the sensors where they will live. To tell them apart, watch
    `zigbee2mqtt/<ieee>` and wave at one: it reports `"occupancy": true`.
-3. **Temperature reporting.** Out of the box Z2M configures these sensors to
+3. **Temperature reporting.** Out of the box Z2M configures Hue motion sensors to
    report temperature only on a 1.00 °C change (`reportable_change: 100`, in
    hundredths) or hourly. Casatron's AC temperature gate can read them, so set
-   both to report any 0.1 °C change (min 60 s, max
+   any sensor an AC reads to report any 0.1 °C change (min 60 s, max
    3600 s unchanged). Re-apply this after any re-pair, battery swap or Z2M
    re-configure, which restores the defaults:
 
    ```
-   mosquitto_pub -u casatron -P '<password>' -t zigbee2mqtt/bridge/request/device/reporting/configure \
-     -m '{"id":"stairs_motion_top","endpoint":2,"cluster":"msTemperatureMeasurement","attribute":"measuredValue","minimum_report_interval":60,"maximum_report_interval":3600,"reportable_change":10}'
+   mosquitto_pub -t zigbee2mqtt/bridge/request/device/reporting/configure \
+     -m '{"id":"<sensor>","endpoint":2,"cluster":"msTemperatureMeasurement","attribute":"measuredValue","minimum_report_interval":60,"maximum_report_interval":3600,"reportable_change":10}'
    ```
 
-   (and the same for `stairs_motion_bottom`). Z2M answers on
+   (credentials from `~/.config/mosquitto_pub`, see section 5, step 4). Z2M answers on
    `zigbee2mqtt/bridge/response/device/reporting/configure` with
    `"status":"ok"`; `configured_reportings` in `zigbee2mqtt/bridge/devices`
    shows the result. Casatron logs `sensor <name>: temperature unchanged for

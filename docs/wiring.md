@@ -6,11 +6,12 @@ assignments here match `firmware/packages/casita.yaml`; change both together or
 neither. Check every pad against Seeed's own XIAO ESP32-C6 pinout
 (https://wiki.seeedstudio.com/xiao_esp32c6_getting_started/) before wiring.
 
-The TMP102 temperature sensor is optional. With it, keep
-`temp_sensor_object_id: room_temperature` on the unit as in
-`config.example.yaml`. Without it, set `temp_sensor_object_id: null`; a Zigbee
-sensor can still feed the schedule's temperature gate (`temp_source`, see
-[lights.md](lights.md)).
+The shipped firmware has no temperature sensor; the room temperature comes
+from a Zigbee sensor (`temp_source`, see [lights.md](lights.md)). The TMP102
+wiring below is for adding one to the board yourself. The firmware does not
+configure it, so you would also add an ESPHome `i2c:` block and a `tmp102`
+sensor to your board's YAML, and set the unit's `temp_sensor_object_id` to
+that sensor's object id.
 
 ## Pin map
 
@@ -19,8 +20,8 @@ YAML wants.
 
 | Pad   | GPIO | Net      | Connects to                              |
 |-------|------|----------|------------------------------------------|
-| D4    | 22   | I²C SDA  | TMP102 `SDA` (integrated build only)     |
-| D5    | 23   | I²C SCL  | TMP102 `SCL` (integrated build only)     |
+| D4    | 22   | I²C SDA  | TMP102 `SDA` (optional, see above)       |
+| D5    | 23   | I²C SCL  | TMP102 `SCL` (optional, see above)       |
 | D9    | 20   | IR_RX    | TSOP38238 output net                     |
 | D10   | 18   | IR_TX    | 330 Ω → transistor base net              |
 | 3V3   | —    | +3V3     | TMP102 supply; TSOP supply via 100 Ω     |
@@ -48,7 +49,7 @@ no boot-mode trap to design around.
 IR transmitter goes dark while everything else keeps working, which looks like a
 protocol fault and isn't one.
 
-**TMP102 breakout** — *integrated build only; not fitted on `casita-1`.*
+**TMP102 breakout** — *optional; the shipped firmware does not configure it.*
 Silkscreen-labeled, so pads are named directly.
 
 | Pad    | Goes to | Note                                          |
@@ -101,15 +102,16 @@ already cost one debugging session.
 | Component        | Value           | Why                                                                                                                    |
 |------------------|-----------------|------------------------------------------------------------------------------------------------------------------------|
 | Base resistor    | 330 Ω           | (3.3 − 0.7) ÷ 330 ≈ 7.9 mA base drive; forced β ≈ 13 at 100 mA, so the transistor saturates hard. A 1 kΩ gives only ~2.6 mA — switches, but doesn't saturate, and costs range. |
-| Series resistor  | 22 Ω            | (5 − 1.35 LED − 0.2 sat) ÷ 22 ≈ 157 mA peak (145 mA at the 1.6 V max VF), under the TSAL6400's 200 mA peak rating at 50% duty. 47 Ω (~70 mA) works but noticeably shortens range. 10 Ω would exceed the rating with one LED. |
+| Series resistor  | 22 Ω            | (5 − 1.35 LED − 0.2 sat) ÷ 22 ≈ 157 mA peak with typical VF. The worst case is the highest supply (USB allows up to 5.25 V) with the lowest VF: about 170 mA at typical VF, so check the datasheet's minimum VF against the TSAL6400's 200 mA peak rating at 50% duty. 47 Ω (~70 mA) works but noticeably shortens range. 10 Ω would exceed the rating with one LED. |
 | Bulk capacitance | 100 µF + 0.1 µF | Local reserve so 100 mA bursts don't sag VBUS and brown out the radio.                                                  |
 | TSOP supply      | 100 Ω + 0.1 µF  | Vishay's recommended supply filter.                                                                                     |
 
 The LED is a Vishay TSAL6400 (`datasheets/tsal6400.pdf`, rev 2.1). Its limits:
 100 mA continuous; 200 mA peak at 50% duty (Fig. 3 holds that line flat for any
 pulse length, and our 38 kHz carrier is exactly a 50% duty train inside each
-mark); 1.5 A single 100 µs surge, irrelevant here. VF is 1.35 V typical but
-1.6 V max at 100 mA, so budget the resistor with 1.6 V. Radiant intensity at
+mark); 1.5 A single 100 µs surge, irrelevant here. VF is 1.35 V typical and
+1.6 V max at 100 mA. A higher VF only lowers the current; size the resistor
+for the highest supply and lowest VF, so the peak stays under the rating. Radiant intensity at
 100 mA is 25 to 125 mW/sr, a 5x part-to-part spread, and roughly proportional
 to current (Fig. 5), so a weak specimen at 100 mA can emit less than a good
 one at 30 mA; range problems can be the part, not the circuit. Half-intensity
@@ -128,9 +130,9 @@ Power up between stages rather than building the whole thing and hoping.
 
 1. **Rails only.** Flash and confirm WiFi associates and MQTT connects with
    nothing else attached.
-2. **TMP102** *(integrated build only)*. Watch for the I²C scan finding `0x48`
+2. **TMP102** *(only if you added it to your firmware)*. Watch for the I²C scan finding `0x48`
    and a plausible `Got Temperature=` line. Nothing found means SDA/SCL swapped
-   or no supply. Skip this stage on a remote-only node.
+   or no supply. Skip this stage otherwise.
 3. **IR transmitter.** Send a command and confirm the AC responds.
 4. **TSOP receiver.** Optional; add `dump: raw` under `remote_receiver:`
    temporarily to capture the OEM remote, then remove it — it's noisy.
@@ -156,7 +158,8 @@ verified physically. The node logs every frame it sends
 (`samsung_aqv.climate: TX ...` with the hex bytes), and it also
 publishes each transmitted frame and each frame its own receiver decodes (see
 "IR self-check" in [mqtt.md](mqtt.md)): `IR self-check ok` in the Casatron log proves
-the LED emitted a correct frame, and `IR self-check FAILED` proves it did not.
+the LED emitted a correct frame. `IR self-check FAILED` means the receiver did
+not see the echo: either nothing left the LED, or the receiver missed it.
 
 **Range margin is thin, and it shrinks while the AC runs.** An indoor unit's
 receiver needs more light while its fan and inverter are running, so a node
@@ -219,13 +222,15 @@ lacks, or the unit ignores, stays out. The table is a worksheet for your unit.
 Work outward from the pad, since everything upstream is cheap to verify.
 
 1. **Is the software path good?** `curl` `/api/state` as above. `available: true`
-   and `unconfirmed: false` means browser → orchestrator → MQTT → node →
-   `ClimateCall` all work, and the fault is physical.
+   and `unconfirmed: false` mean the last command was confirmed. Check that
+   it is the one you just sent (its `TX` line in the node log, and the IR
+   self-check for it) before concluding the fault is physical.
 2. **Is GPIO18 toggling?** Scope the D10 pad while sending a command.
 3. **Is base drive landing?** Scope the transistor lead the 330 Ω feeds. You want
    the signal **clamped to ~0.6–0.8 V**, not the full 3.3 V swing seen at D10.
-   That clamp is the base-emitter junction conducting, and it confirms which lead
-   is the base without reading a datasheet. A full unclamped swing means nothing
+   That clamp is a junction conducting. It hints that the lead is the base, but
+   it does not prove the pinout: check the leads against the datasheet for
+   the exact part. A full unclamped swing means nothing
    is loading the pin — wrong lead, or an open junction.
 4. **Is the transistor saturating?** Scope the lead going to the LED. Idle sits
    near 5 V; during a burst it should slam to ~0.2–0.3 V.

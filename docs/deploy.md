@@ -18,10 +18,11 @@ unit grants `CAP_NET_BIND_SERVICE`, so no root and no proxy), then
 Or manually:
 
 ```
-sudo apt install mosquitto
+sudo apt install mosquitto mosquitto-clients python3-venv rsync
 sudo cp deploy/mosquitto.conf /etc/mosquitto/conf.d/casatron.conf
-sudo mosquitto_passwd -c /etc/mosquitto/passwd casatron       # orchestrator's user
-sudo mosquitto_passwd /etc/mosquitto/passwd casita-1    # one per casita, if desired
+sudo mosquitto_passwd -c /etc/mosquitto/passwd casatron   # -c creates the file: first user only
+sudo mosquitto_passwd /etc/mosquitto/passwd casita-1      # one per casita
+sudo chown root:mosquitto /etc/mosquitto/passwd && sudo chmod 640 /etc/mosquitto/passwd
 sudo systemctl restart mosquitto
 ```
 

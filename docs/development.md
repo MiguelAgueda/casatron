@@ -2,13 +2,15 @@
 
 ## Quickstart (laptop)
 
+Needs Python 3.11 or newer.
+
 ```
 make venv         # creates orchestrator/.venv, pip installs -e "orchestrator[dev]"
 make test         # unit tests, no broker required
 ```
 
-Then, in three terminals (a fourth, `make fake-z2m`, adds pretend Zigbee
-lights, remote and sensors):
+Then, in three terminals (a fourth, `make fake-z2m`, adds a pretend Zigbee
+light group and remote; it simulates no sensors):
 
 ```
 # terminal A — a local broker (any Mosquitto works; anonymous is fine for this)
@@ -22,8 +24,9 @@ make run-local
 ```
 
 Open http://localhost:8080 — you should see the "Bedroom" unit from
-`orchestrator/config.example.yaml`, its simulated temperature drifting, and
-commands from the UI landing on `fake_casita`'s log lines within ~1s.
+`orchestrator/config.example.yaml` and commands from the UI landing on `fake_casita`'s log lines within ~1s. The example
+unit reads its temperature from a Zigbee sensor that no simulator provides, so
+it shows none here; the UI preview below shows one.
 
 To look at the web UI with pretend devices and no broker at all:
 

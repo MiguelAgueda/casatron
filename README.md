@@ -20,14 +20,14 @@
 ## What it does
 
 - **Puts IR-only wall ACs on a schedule.** A small ESP32 board ("casita") next
-  to each AC sends the IR frames and reports the room temperature. Casatron
-  turns the AC on at a set time, only if the room is warm (or cold) enough,
+  to each AC sends the IR frames. Casatron turns the AC on at a set time,
+  only if the room is warm (or cold) enough by a Zigbee temperature sensor,
   and lets the AC's own timer switch it off silently.
 - **Checks every command.** Each command is one complete IR frame, confirmed
   by the board and checked against its own IR receiver.
 - **Runs evening lights.** Zigbee lights come on before sunset and glide from
   white to a soft orange; a Hue remote, colors, Hue effects and patterns
-  override the schedule until you hand it back.
+  override the schedule until you hand it back or the next evening starts.
 - **Follows motion.** A light strip turns on while motion sensors see someone,
   with its own look for motion and for "locked on".
 - **Draws your home.** The home screen is a dollhouse of your floor plan,
@@ -56,11 +56,12 @@ lose the Pi for six hours they switch their AC off once and wait. More in
 ## What you need
 
 - A Raspberry Pi (a Pi 3 is enough) running Raspberry Pi OS.
-- Per AC: one casita board, a Seeed XIAO ESP32-C6 with an IR LED, an IR
-  receiver and a temperature sensor ([wiring](docs/wiring.md)). The IR encoder
+- Per AC: one casita board, a Seeed XIAO ESP32-C6 with an IR LED and an IR
+  receiver ([wiring](docs/wiring.md)). The IR encoder
   speaks the Samsung AQV protocol used by Samsung wall units.
-- Optional, for lights: a Zigbee USB dongle (Sonoff ZBDongle-E) and Zigbee
-  lights, remotes and sensors (tested with Philips Hue).
+- Optional: a Zigbee USB dongle (Sonoff ZBDongle-E) for Zigbee lights,
+  remotes and sensors (tested with Philips Hue). A Zigbee sensor in an AC's
+  room lets its schedule check the temperature first.
 
 ## Get started
 

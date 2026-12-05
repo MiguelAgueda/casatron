@@ -44,8 +44,9 @@ timer frame is silently rejected), and it floors the value to 10 minutes. The
 field is one-shot and has no state topic; the verifier publishes it but never
 waits on it. The node mirrors the countdown locally and flips its climate
 entity to `off` when it elapses, so the state topics agree with the AC.
-`"on_timer_min": N` and `"wake_mode": "cool"` ride on an OFF frame (sent only
-by `POST /api/units/{id}/wake_plan`): the AC starts itself in that mode N
+`"on_timer_min": N` and `"wake_mode": "cool"` ride on an OFF frame (sent by
+`POST /api/units/{id}/wake_plan`, `POST /api/units/{id}/on_timer` or the
+Matter bridge's AC command; arming one switches a running AC off): the AC starts itself in that mode N
 minutes from now, and `off_timer_min`, also counted from now, stops it. The
 node mirrors both countdowns, so its climate entity reads the mode at the
 start and `off` at the end.

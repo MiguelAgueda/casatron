@@ -39,7 +39,10 @@ dashboards, no continuous control loops.
    Off is silent: the on-time job sends ON, then five seconds later the same
    mode plus the AC's off timer set to the gap until off_time. Nothing is
    transmitted at off_time. The only OFF frames Casatron ever sends are a
-   manual Off from the UI, a suspension, and the startup missed-off rule.
+   manual Off (from the UI or SmartThings), a suspension, the startup
+   missed-off rule, and a frame that arms the on timer (the wake plan,
+   `POST /api/units/{id}/on_timer`, or a SmartThings timer), which also
+   switches a running AC off.
    The UI's "off in N minutes" is the third way that same timer gets armed
    (turning the unit on first if it was off, since the AC rejects a timer
    while off); the armed instant is persisted, so the card reads "Off at …"
