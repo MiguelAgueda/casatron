@@ -9,13 +9,13 @@ Wants=network-online.target time-sync.target
 
 [Service]
 Type=simple
-# Adjust if the service should run as a different user.
-User=pi
+# deploy.sh replaces __USER__ with the ssh user.
+User=__USER__
 WorkingDirectory=/opt/casatron
 ExecStart=/opt/casatron/venv/bin/python -m casatron --config /etc/casatron/config.yaml
 Restart=always
 RestartSec=5
-# Serve on port 80 (http://raspberrypi.local/) without running as root: grant
+# Serve on port 80 (http://<pi-host>/) without running as root: grant
 # only the bind-privileged-port capability. Pair with `web.port: 80` in
 # /etc/casatron/config.yaml.
 AmbientCapabilities=CAP_NET_BIND_SERVICE

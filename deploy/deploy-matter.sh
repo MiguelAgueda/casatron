@@ -6,8 +6,8 @@
 # this is separate from deploy.sh.
 #
 # Usage:
-#   deploy/deploy-matter.sh <user>@<pi-host>
-#   PI_HOST=<user>@<pi-host> deploy/deploy-matter.sh
+#   deploy/deploy-matter.sh pi@raspberrypi.local
+#   PI_HOST=pi@raspberrypi.local deploy/deploy-matter.sh
 set -euo pipefail
 
 usage() {
@@ -32,8 +32,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 REMOTE_DIR=/opt/casatron
 MATTER_DIR="$REMOTE_DIR/matter"
 
-# Assume the ssh user is also the service user (casatron-matter.service
-# runs as User=pi; adjust both together if you use a different account).
+# The ssh user is also the service user: casatron-matter.service gets it in
+# place of __USER__.
 REMOTE_USER="${HOST%@*}"
 if [[ "$REMOTE_USER" == "$HOST" ]]; then
   REMOTE_USER="$(ssh "$HOST" whoami)"
@@ -64,8 +64,8 @@ fi
 EOF
 
 echo "==> Installing systemd unit"
-ssh "$HOST" "sudo tee /etc/systemd/system/casatron-matter.service >/dev/null" \
-  < "$REPO_ROOT/deploy/casatron-matter.service"
+sed "s|__USER__|$REMOTE_USER|" "$REPO_ROOT/deploy/casatron-matter.service" \
+  | ssh "$HOST" "sudo tee /etc/systemd/system/casatron-matter.service >/dev/null"
 ssh "$HOST" bash -s <<'EOF'
 set -euo pipefail
 sudo systemctl daemon-reload

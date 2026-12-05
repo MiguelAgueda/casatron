@@ -29,8 +29,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 REMOTE_DIR=/opt/casatron
 
-# Assume the ssh user is also the service user (matches casatron.service's
-# default User=pi; adjust both together if you use a different account).
+# The ssh user is also the service user: casatron.service gets it in place
+# of __USER__.
 REMOTE_USER="${HOST%@*}"
 if [[ "$REMOTE_USER" == "$HOST" ]]; then
   REMOTE_USER="$(ssh "$HOST" whoami)"
@@ -77,7 +77,7 @@ EOF
 echo "==> Installing systemd unit"
 ssh "$HOST" bash -s <<EOF
 set -euo pipefail
-sudo cp "$REMOTE_DIR/deploy/casatron.service" /etc/systemd/system/casatron.service
+sed "s|__USER__|$REMOTE_USER|" "$REMOTE_DIR/deploy/casatron.service" | sudo tee /etc/systemd/system/casatron.service >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable casatron
 sudo systemctl restart casatron

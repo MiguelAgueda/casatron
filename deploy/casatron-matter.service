@@ -8,7 +8,8 @@ Wants=network-online.target casatron.service time-sync.target
 
 [Service]
 Type=simple
-User=pi
+# deploy-matter.sh replaces __USER__ with the ssh user.
+User=__USER__
 WorkingDirectory=/opt/casatron/matter
 Environment=CASATRON_URL=http://127.0.0.1:80 MATTER_STORAGE_PATH=/var/lib/casatron-matter MATTER_MDNS_NETWORKINTERFACE=eth0 MATTER_ENDPOINT_VALIDATION=strict
 # Creates /var/lib/casatron-matter (fabric keys, passcode, endpoint numbers),
