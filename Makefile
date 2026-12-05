@@ -6,14 +6,21 @@ VENV ?= orchestrator/.venv
 PIP := $(VENV)/bin/pip
 PYTEST := $(VENV)/bin/pytest
 PI_HOST ?= pi@raspberrypi.local
-DEVICE ?= example             # which firmware/<device>/ to flash
+# Which firmware/<device>/ to flash; set it here, in local.mk or on the command line.
+DEVICE ?=
+ESPHOME_VERSION ?= 2026.8.2
 MOSQ_PORT ?= 18830
 
-.PHONY: venv test integration run-local fake-casita fake-z2m deploy flash firmware-test matter-test matter-run-local deploy-matter matter-pair matter-backup matter-reset
+.PHONY: venv firmware-venv test integration run-local fake-casita fake-z2m deploy flash firmware-test matter-test matter-run-local deploy-matter matter-pair matter-backup matter-reset
 
 venv:
 	$(PY) -m venv $(VENV)
 	$(PIP) install -e "orchestrator[dev]"
+
+# ESPHome, pinned to the version the firmware is tested with.
+firmware-venv:
+	$(PY) -m venv firmware/.venv
+	firmware/.venv/bin/pip install "esphome==$(ESPHOME_VERSION)"
 
 test:
 	$(PYTEST) orchestrator/tests -v
@@ -41,6 +48,7 @@ deploy:
 # e.g. make flash DEVICE=casita-1 PORT=/dev/ttyACM0
 PORT ?= /dev/ttyACM0
 flash:
+	@test -n "$(DEVICE)" || { echo "Set DEVICE, e.g. make flash DEVICE=casita-1 (or put it in local.mk)"; exit 1; }
 	cd firmware/$(DEVICE) && ../.venv/bin/esphome run $(DEVICE).yaml --device $(PORT)
 
 # Host-side check of the Samsung AQV IR frame encoder against real remote
