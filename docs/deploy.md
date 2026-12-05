@@ -44,17 +44,16 @@ to `/etc/casatron/config.yaml` **only if that file doesn't already exist**
 restarts the service — printing `systemctl status` and the last 20 journal
 lines as a smoke check. It's idempotent; re-run it any time.
 
-After the first deploy, edit `/etc/casatron/config.yaml` on the Pi directly
-for schedule/unit changes that should ship as defaults (day-to-day tweaks
-belong in the UI instead, since those persist to SQLite already).
+**After the first deploy**, edit `/etc/casatron/config.yaml` on the Pi. It
+starts as a copy of `config.example.yaml`, a made-up example house. Set
+`mqtt.password`, `web.port`, `timezone` and `location`; replace `units:` with
+your own boards; and change or remove `house`, `light_groups`, `motion_lights`
+and `sensors` to match what you have. Then `sudo systemctl restart casatron`.
+Later changes that should stay as defaults go in this file too; day-to-day
+tweaks belong in the UI, which saves them on the Pi.
 
 Put your own `PI_HOST` (and `DEVICE` for flashing) in a `local.mk` file at the
 repo root; it is gitignored and the Makefile reads it, so a plain
 `make deploy` targets your Pi.
-
-On a first install `deploy.sh` copies `config.example.yaml` to
-`/etc/casatron/config.yaml`, and that file now ships a live `light_groups`
-block and a placeholder `location`. A fresh install must edit or remove them
-before relying on the lights; an existing config is never overwritten.
 
 [← Back to the README](../README.md)

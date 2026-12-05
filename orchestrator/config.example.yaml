@@ -61,7 +61,7 @@ light_groups:
     z2m_group: living_room                        # Z2M group friendly name
     lights: [play_left, play_right, floor_lamp]   # Z2M friendly names; Casatron commands each one
     remote: living_room_dimmer                    # Z2M friendly name
-    remote_power: binding                         # who handles the remote's on/off: binding or pi (see spec section 5.3)
+    remote_power: binding                         # who handles the remote's on/off: binding or pi (see docs/lights.md)
     light_names:                                  # UI labels for lights (default: the Z2M name, prettified)
       play_left: Play left
       play_right: Play right
@@ -80,8 +80,6 @@ light_groups:
       end_time: "22:30"
       curve: linear          # or "even": dims faster early so each minute looks alike
       min_glide_min: 0       # e.g. 90: the glide lasts at least this long (summer sunsets)
-# Lights that follow motion sensors: on while any sensor sees motion, off
-# off_after_s after every sensor reports no motion. Names are Z2M friendly names.
 # Zigbee sensors Casatron reads (temperature, light level, motion, battery):
 # Z2M friendly name -> name shown on the page. Motion-light sensors are read
 # even if not listed here. Any of them can feed an AC unit's temp gate.

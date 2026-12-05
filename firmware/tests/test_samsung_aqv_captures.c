@@ -3,11 +3,10 @@
  * capture_frames[] by gen_capture_vectors.py). Each frame's fields are read
  * out of its bytes; encoding those fields must give the remote's bytes back.
  *
- * KNOWN_DIFFERENCES are the frames today's encoder does not reproduce (plan,
- * "Decisions beyond the spec" item 1): the remote sets bit 0 of data byte 5
+ * KNOWN_DIFFERENCES are the frames today's encoder does not reproduce: the remote sets bit 0 of data byte 5
  * in fan-only low, heat low and auto, and sends fan code 0 rather than AUTO2
  * in auto. Those frames are asserted to differ only in data byte 5 and its
- * section's checksum nibbles. Settling them is a go-live capture item; the
+ * section's checksum nibbles. Settling them needs more captures; the
  * encoder is not changed for them here.
  *
  * Build + run:  make firmware-test

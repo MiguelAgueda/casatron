@@ -42,10 +42,8 @@ ota:
   - platform: esphome
     password: !secret ota_password
 
-# Required for json::parse_json() used below (drift fix: the spec's original
-# draft used json::parse_json without declaring this component; current
-# ESPHome docs are explicit that `json:` must be present at the root level
-# for that helper to be available). https://esphome.io/components/json/
+# Required for json::parse_json() used below: ESPHome only provides that
+# helper when `json:` is declared at the root. https://esphome.io/components/json/
 json:
 
 mqtt:

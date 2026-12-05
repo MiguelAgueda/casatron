@@ -31,7 +31,7 @@ not a state); it is never persisted and never awaited. The node confirms the
 seven flags on a retained topic, `<device>/climate/<object_id>/extras/state`,
 published after every transmit:
 `{"quiet":false,"sleep":false,"powerful":false,"econo":false,"breeze":false,"display":false,"ion":false}`.
-The old firmware never publishes it, so Casatron refuses `turbo` until the node
+Firmware from before this topic never publishes it, so Casatron refuses `turbo` until the node
 has reported extras once. The verifier reads the node's `heat_cool` mode as
 `auto`, so an Auto command confirms.
 

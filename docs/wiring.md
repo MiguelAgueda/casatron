@@ -1,15 +1,16 @@
-# Casita node wiring (casita-1)
+# Casita wiring
 
 Physical build for a casita node: a Seeed XIAO ESP32-C6 driving a Samsung wall
-AC over IR, with a TSOP38238 for capture and debug. Pin assignments here match
-`firmware/casita-1/casita-1.yaml` — change both together or neither.
+AC over IR, with a TSOP38238 receiver for the IR self-check and debugging. Pin
+assignments here match `firmware/packages/casita.yaml`; change both together or
+neither. Check every pad against Seeed's own XIAO ESP32-C6 pinout
+(https://wiki.seeedstudio.com/xiao_esp32c6_getting_started/) before wiring.
 
-**`casita-1` is remote-only**: it carries no temperature sensor. Room
-temperature is intended to come from a separate standalone sensor node that can
-be sited away from the AC (or outside). The TMP102 wiring is kept below for the
-integrated build, which is still supported — set `temp_sensor_object_id` in the
-orchestrator config to `null` for a remote-only unit, or to the sensor's object
-id for an integrated one.
+The TMP102 temperature sensor is optional. With it, keep
+`temp_sensor_object_id: room_temperature` on the unit as in
+`config.example.yaml`. Without it, set `temp_sensor_object_id: null`; a Zigbee
+sensor can still feed the schedule's temperature gate (`temp_source`, see
+[lights.md](lights.md)).
 
 ## Pin map
 
@@ -26,8 +27,7 @@ YAML wants.
 | 5V    | —    | VBUS     | IR LED series resistor; bulk caps        |
 | GND   | —    | GND      | common return for all three blocks       |
 
-**Two GPIOs on this board are unusable and were placeholders in the original
-spec:**
+**Two GPIOs on this board are unusable:**
 
 - `GPIO3` is the RF antenna switch power. Not a pad, and driving it fights the
   antenna.
@@ -100,8 +100,8 @@ already cost one debugging session.
 
 | Component        | Value           | Why                                                                                                                    |
 |------------------|-----------------|------------------------------------------------------------------------------------------------------------------------|
-| Base resistor    | 330 Ω           | (3.3 − 0.7) ÷ 330 ≈ 7.9 mA base drive; forced β ≈ 13 at 100 mA, so the transistor saturates hard. The 1 kΩ in the original spec gives only ~2.6 mA — switches, but doesn't saturate, and costs range. |
-| Series resistor  | 22 Ω            | (5 − 1.35 LED − 0.2 sat) ÷ 22 ≈ 157 mA peak (145 mA at the 1.6 V max VF), under the TSAL6400's 200 mA peak rating at 50% duty. Fitted 2026-09-07. Until then the board carried 47 Ω (~70 mA), not the 33 Ω (~105 mA) this table used to claim, and that shortfall was a large part of the range failure that day. 10 Ω would exceed the rating with one LED. |
+| Base resistor    | 330 Ω           | (3.3 − 0.7) ÷ 330 ≈ 7.9 mA base drive; forced β ≈ 13 at 100 mA, so the transistor saturates hard. A 1 kΩ gives only ~2.6 mA — switches, but doesn't saturate, and costs range. |
+| Series resistor  | 22 Ω            | (5 − 1.35 LED − 0.2 sat) ÷ 22 ≈ 157 mA peak (145 mA at the 1.6 V max VF), under the TSAL6400's 200 mA peak rating at 50% duty. 47 Ω (~70 mA) works but noticeably shortens range. 10 Ω would exceed the rating with one LED. |
 | Bulk capacitance | 100 µF + 0.1 µF | Local reserve so 100 mA bursts don't sag VBUS and brown out the radio.                                                  |
 | TSOP supply      | 100 Ω + 0.1 µF  | Vishay's recommended supply filter.                                                                                     |
 
@@ -117,8 +117,7 @@ angle is ±25°: aim matters. Peak current buys range; average dissipation over 
 handful of 250 ms frames a day is negligible.
 
 Substitutions, if the exact values aren't on hand: 18–27 Ω keeps the LED near
-its rated peak; anything up to 47 Ω still works but costs range (47 Ω is what
-failed at distance on 2026-09-07). Parallel what you have if needed — 2×47 Ω,
+its rated peak; anything up to 47 Ω still works but costs range. Parallel what you have if needed — 2×47 Ω,
 3×68 Ω. The 0.1 µF on the 5 V rail can be skipped since a 38 kHz carrier is slow
 enough for the 100 µF to cover alone; the one on the TSOP supply is not fussy and
 any 0.01–1 µF ceramic, or even an electrolytic, does the job.
@@ -143,11 +142,11 @@ peripheral stops feeding output after a few seconds while the device keeps
 running perfectly. `esphome logs ... --device /dev/ttyACM0` will silently go
 quiet and looks exactly like a crashed or unresponsive node. It isn't.
 
-Use MQTT instead — ESPHome publishes to `casita-1/debug` by default and
+Use MQTT instead — ESPHome publishes to `<device>/debug` by default and
 reads broker credentials from `secrets.yaml` itself:
 
 ```
-cd firmware/casita-1 && ../.venv/bin/esphome logs casita-1.yaml --device MQTT
+cd firmware/<device> && ../.venv/bin/esphome logs <device>.yaml --device MQTT
 ```
 
 **IR transmits blind.** The AC sends nothing back. A confirmed climate state in
@@ -159,14 +158,10 @@ publishes each transmitted frame and each frame its own receiver decodes (see
 "IR self-check" in [mqtt.md](mqtt.md)): `IR self-check ok` in the Casatron log proves
 the LED emitted a correct frame, and `IR self-check FAILED` proves it did not.
 
-**Range margin is thin, and it shrinks while the AC runs (2026-09-07).** The
-AC ignored every node frame for two hours while the self-check confirmed each
-one left the LED correctly, and the OEM remote worked throughout. Node frames
-had landed only when the AC was off. The remote held at the node's own position
-turned the unit off, so the signal, not the line of sight, was short: the
-receiver in the indoor unit needs more light while its fan and inverter are
-running than the LED delivered from its original spot. Moving the node about
-two feet closer fixed it on the spot. Lessons: site the node as close to the
+**Range margin is thin, and it shrinks while the AC runs.** An indoor unit's
+receiver needs more light while its fan and inverter are running, so a node
+that lands every frame on an idle AC can miss them once it runs, even while the
+IR self-check confirms each frame left the LED. Site the node as close to the
 receiver window as the room allows, test it with the AC *running* (an ON from
 the off state is the easiest frame to land and proves nothing about the rest),
 and if range is ever marginal again, measure the actual LED current before
@@ -185,38 +180,39 @@ instead. If the unit ever powers on in the wrong mode again, read the last
 **The orchestrator's `/api/state` is the fastest way to check the software half:**
 
 ```
-curl -s http://<pi-host>:8080/api/state | python3 -m json.tool
+curl -s http://<pi-host>/api/state | python3 -m json.tool
 ```
 
 `available`, `last_seen`, `temp.stale`, and `unconfirmed` between them tell you
 whether the whole UI → orchestrator → MQTT → node path is healthy, without
 touching a scope.
 
-## Remote functions (spec 7.3)
+## Remote functions
 
 Each IR function the Matter bridge can expose is encoded in the firmware
-(`samsung_aqv_frame.h`) from IRremoteESP8266's bit map, but nothing is exposed
-until a capture of the OEM remote confirms it and the unit reacts. Fill a row
-in once all four columns are checked, then add the name to the unit's
-`features:` in `/etc/casatron/config.yaml`. A function the remote lacks, or
-the unit ignores, stays out of `features:`.
+(`samsung_aqv_frame.h`) from IRremoteESP8266's bit map, but remotes and units
+differ. The default `features:` (turbo, quiet, sleep, on_timer, off_timer) are
+the common ones. Before adding another to the unit's `features:` in
+`/etc/casatron/config.yaml`, capture the OEM remote sending it, check the
+encoder makes the same bytes, and watch the unit react. A function the remote
+lacks, or the unit ignores, stays out. The table is a worksheet for your unit.
 
 | Function | Capture file | Frame bytes | Encoder matches | Unit response | Exposed |
 |---|---|---|---|---|---|
-| turbo | | | | | pending (go-live) |
-| quiet | | | | | pending (go-live) |
-| sleep | | | | | pending (go-live) |
-| powerful | | | | | pending (go-live) |
-| econo | | | | | pending (go-live) |
-| breeze | | | | | pending (go-live) |
-| display | | | | | pending (go-live) |
-| ion | | | | | pending (go-live) |
-| clean | | | | | pending (go-live) |
-| on timer alone | | | | | pending (go-live) |
-| swing vertical | | | | | pending (go-live) |
-| swing horizontal | | | | | pending (go-live) |
-| swing both | | | | | pending (go-live) |
-| data byte 5 bit 0 | | | | | pending (go-live) |
+| turbo | | | | |  |
+| quiet | | | | |  |
+| sleep | | | | |  |
+| powerful | | | | |  |
+| econo | | | | |  |
+| breeze | | | | |  |
+| display | | | | |  |
+| ion | | | | |  |
+| clean | | | | |  |
+| on timer alone | | | | |  |
+| swing vertical | | | | |  |
+| swing horizontal | | | | |  |
+| swing both | | | | |  |
+| data byte 5 bit 0 | | | | |  |
 
 ## Troubleshooting: no response from the AC
 

@@ -1,7 +1,8 @@
 # Zigbee ambient lights: one-time setup
 
-Human checklist for putting the three Hue lights and the Hue Dimmer remote
-under Casatron.
+Checklist for putting a group of Zigbee lights (written for Philips Hue) and a
+Hue Dimmer remote under Casatron. The names below (`living_room`,
+`living_room_dimmer`, ...) match `orchestrator/config.example.yaml`; use your own.
 Do the steps in order. Hardware is a Sonoff ZBDongle-E (a USB stick; there is
 no pin wiring), plugged into the Pi through a short USB extension cable so the
 radio sits away from the Pi's USB 3 and WiFi noise.
@@ -66,7 +67,7 @@ and never commit it. A 1 GB Pi 3 can be slow during `pnpm install`; let it run.
 **Confirm once that the broker accepted the password.** The script pipes the
 password (twice) into `mosquitto_passwd` on stdin, so it never appears in a
 command line, `ps` or sudo's log. This relies on the Pi's `mosquitto_passwd`
-reading a non-tty stdin, which has not yet been checked on the Pi. If it works,
+reading a non-tty stdin. If it works,
 the script carries on past "zigbee2mqtt MQTT user" and Z2M logs "Connected to
 MQTT server".
 
@@ -113,7 +114,7 @@ Casatron silently sees no state.
 
 ## 5. Create the group, and set retain on it
 
-1. Frontend, Groups tab: create group `living_room` and add all three lights.
+1. Frontend, Groups tab: create group `living_room` and add all the lights.
 2. Casatron reads the group's state, and the remote's on/off is bound to the
    group. Casatron's own commands go to each light directly (the `lights` list
    in `config.yaml`), because group commands are Zigbee broadcasts and the
@@ -203,15 +204,14 @@ Rollback: re-add the genOnOff binding to `living_room`, set
 ## 7. Power-on behavior: previous
 
 Hue's factory default turns the lights on after a power cut, which would mean
-lights on at 3am after a blip. For **each** of the three lights, in the frontend
+lights on at 3am after a blip. For **each** light, in the frontend
 (Exposes), set `power_on_behavior` to `previous` and confirm it sticks.
 
 ## 8. Record each light's color-temp range
 
 In each light's Exposes tab, read the reported `color_temp` min/max (mireds),
-and note the equivalent kelvin (`1,000,000 / mireds`). The floor lamp model is
-unknown and may have a different range than the Plays. Write the three ranges
-down.
+and note the equivalent kelvin (`1,000,000 / mireds`). Different models can have different ranges. Write
+each range down.
 
 ## 9. Check the ladder ends sit inside every light's range
 
@@ -220,7 +220,7 @@ The default ladder is bright = 100 % / 4000 K (250 mireds) to soft = 25 % /
 ends: its min mireds at or below 250, its max at or above about 455. If any
 light cannot reach an end, narrow the ladder (in `config.yaml`, or from the web
 page's Timeline card) so it stays inside the **smallest common range**.
-Otherwise that light would clamp at its limit and the three would not match.
+Otherwise that light would clamp at its limit and the lights would not match.
 
 ## 10. Tell Casatron
 

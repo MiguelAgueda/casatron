@@ -7,7 +7,8 @@ make venv         # creates orchestrator/.venv, pip installs -e "orchestrator[de
 make test         # unit tests, no broker required
 ```
 
-Then, in three terminals:
+Then, in three terminals (a fourth, `make fake-z2m`, adds pretend Zigbee
+lights, remote and sensors):
 
 ```
 # terminal A — a local broker (any Mosquitto works; anonymous is fine for this)

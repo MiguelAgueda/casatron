@@ -2,17 +2,19 @@
 
 One firmware, many nodes. The whole node lives in `firmware/packages/casita.yaml`;
 each physical board gets a directory `firmware/<device-name>/` holding a
-two-line `<device-name>.yaml` (substitutions for the name, then the package)
+short `<device-name>.yaml` (substitutions for the name and timezone, then the
+package)
 and its own `secrets.yaml` with that node's broker user. The device name is the
 ESPHome name, the MQTT topic prefix, and the `units[].id` in the Pi config.
 
 Start from `firmware/example/`: copy it to `firmware/<device-name>/`. Your own
 device directories are gitignored, and so is `local.mk`, where you can set
 `DEVICE` and `PI_HOST` once instead of passing them to every `make`.
+Install ESPHome once with `make firmware-venv` (it creates `firmware/.venv`).
 
 ```
 cp -r firmware/example firmware/<device>
-mv firmware/<device>/example.yaml firmware/<device>/<device>.yaml   # set device_name inside
+mv firmware/<device>/example.yaml firmware/<device>/<device>.yaml   # set device_name, friendly_name, timezone
 cp firmware/<device>/secrets.example.yaml firmware/<device>/secrets.yaml
 # edit secrets.yaml: real WiFi/OTA creds, and this node's broker user
 cd firmware/<device> && ../.venv/bin/esphome config <device>.yaml   # validate first

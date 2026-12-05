@@ -40,8 +40,9 @@ remote's Zigbee binding toggles the group directly, and Casatron only goes
 manual. With `remote_power: pi`, Casatron toggles the lights itself, so the
 button needs the Pi, broker and Z2M up.
 
-Motion lights (`motion_lights:` in config, `casatron/motion.py`): the stairs
-strip has three modes, set from the page's Stairs card. **Auto** follows the
+Motion lights (`motion_lights:` in config, `casatron/motion.py`): a motion
+light (the example has a stairs strip) has three modes, set from its card on
+the page. **Auto** follows the
 two Hue motion sensors: on while either sees motion, off `off_after_s` after
 both clear, and with dark-only it turns on only if the sensor that saw the
 motion reads below `dark_below_lux`. **Lock on** / **Lock off** hold it

@@ -2,13 +2,20 @@
 
 `matter/` is a separate Node service (matter.js, `casatron-matter`) that
 presents Casatron to SmartThings as one Matter bridge. Your SmartThings hub
-commissions it; every light, group, sensor, remote, the stairs light and each AC
-appear as devices. It talks only to Casatron's HTTP API and never touches MQTT.
+commissions it; every light, group, sensor, remote, motion light and AC appears as a
+device. It talks only to Casatron's HTTP API and never touches MQTT.
 
 Not goals: no cloud, no second source of truth (Casatron decides, the bridge
 mirrors), no automatic AC transmissions (an AC command goes out only in
 response to a controller command: no queue, no retry, no replay), and no
 control surface of its own (its page is read-only).
+
+**Before you start.** The bridge needs Node.js 22 on the Pi:
+`deploy/setup-zigbee.sh` installs it, so on a Pi without Zigbee install Node 22
+yourself. `deploy/casatron-matter.service` assumes Casatron is on port 80
+(`CASATRON_URL`) and the Pi is on ethernet (`MATTER_MDNS_NETWORKINTERFACE=eth0`;
+use `wlan0` on wifi). Change them there before `make deploy-matter` if yours
+differ.
 
 **Enable it in Casatron.** The bridge's inventory comes from the `matter:` block
 of `/etc/casatron/config.yaml`; without `enabled: true` the `/api/bridge/*`
@@ -26,15 +33,16 @@ matter:
 **What SmartThings shows (`plain`, the default).**
 
 - **One tile per device**, with what SmartThings' stock drivers draw for it:
-  - lamps, the group and the stairs strip: on/off, brightness, colour and white temperature;
+  - lamps, groups and motion lights: on/off, brightness, colour and white temperature;
   - each motion sensor: motion, lux, temperature and battery;
   - the remote: one tile with four buttons, for routines;
   - the AC: power, mode, setpoint, fan mode, fan speed (100 % is turbo) and sleep.
-- **One extra tile, "Stairs motion".** On means the strip follows motion.
+- **One extra tile per motion light, "<name> motion".** On means the light
+  follows motion.
 - **On Casatron's page only:** effects, gradients, the sensor LED and
   settings, and the AC's swing, quiet and timers. Stock SmartThings draws no
   control for these. Its light driver makes every extra On/Off part a
-  numbered tile of its own ("Stairs 1" … "Stairs 8"), and no stock driver
+  numbered tile of its own ("Stairs 1", "Stairs 2", ...), and no stock driver
   renders Mode Select.
 - **`composed` and `flat` put every part back** for a controller that draws them.
 
@@ -45,13 +53,12 @@ remove the bridge in SmartThings and pair it again.
 Per AC, `features:` on the unit picks which IR functions are exposed (names in
 `config.example.yaml`). The default is `[turbo, quiet, sleep, on_timer,
 off_timer]`. Powerful, econo, breeze, display, ion and clean are encoded in the
-frames but exposed only once a go-live capture confirms the remote has them
+frames but exposed only once you have checked that your remote has them
 ([wiring.md](wiring.md), "Remote functions").
 
-**Go-live order: firmware first, then Casatron, then the bridge.** Flash the
-node (it adds the extras topic and the new IR bits), `make deploy` Casatron
-with the `matter:` block, then `make deploy-matter`. Casatron refuses turbo until the
-node has reported extras once, which the old firmware never does.
+**Order: firmware first, then Casatron, then the bridge.** Flash each node,
+`make deploy` Casatron with the `matter:` block, then `make deploy-matter`.
+Casatron refuses turbo until a node has reported its extras topic once.
 
 **Deploying the bridge** is `make deploy-matter` (set `PI_HOST` in `local.mk`),
 deliberately separate from `make deploy`: restarting the bridge makes every
