@@ -36,7 +36,7 @@ units:
     #                       # `sensors:` / motion_lights. The web page can change it.
     schedule:
       enabled: true
-      on_time: "22:30"
+      on_time: "23:00"
       off_time: "07:00"
       mode: cool           # what the schedule commands: cool (summer) / heat (winter)
       setpoint_c: 22
@@ -77,7 +77,7 @@ light_groups:
     schedule:
       enabled: true
       on_offset_min: 20                           # minutes before sunset
-      end_time: "22:00"
+      end_time: "22:30"
       curve: linear          # or "even": dims faster early so each minute looks alike
       min_glide_min: 0       # e.g. 90: the glide lasts at least this long (summer sunsets)
 # Lights that follow motion sensors: on while any sensor sees motion, off
@@ -107,10 +107,10 @@ motion_lights:
     gradient: true         # the strip is a Hue gradient lamp (gradient looks, stops in SmartThings)
     effects: [candle, fireplace, colorloop, sparkle, opal, glisten, underwater, cosmos, sunbeam, enchant]
 # The dollhouse home screen's floor plan (optional; without it the page shows
-# a plain list). Plan units are arbitrary.
-# Each floor's origin is its top-left corner, x to the right, y down the page.
-# Floors stack in order, ground first; `offset` shifts a floor in plan and
-# `lift` raises it. Rooms are rect: [x, y, width, height].
+# a plain list). This is a made-up house: draw your own. Plan units are
+# arbitrary. Each floor's origin is its top-left corner, x to the right, y down
+# the page. Floors stack in order, ground first; `offset` shifts a floor in
+# plan and `lift` raises it. Rooms are rect: [x, y, width, height].
 #   devices: ties a configured unit, light group or motion light to a room. An AC sits on a
 #     wall (left/right/top/bottom), `at` units from the room's top/left corner
 #     along that wall. Light fixtures are keyed by Z2M light name, in floor

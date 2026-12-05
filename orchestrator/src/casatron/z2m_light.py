@@ -13,12 +13,12 @@ What is known about Z2M 2.14.3 and the Hue lights, with its evidence:
   nothing.
 - **Starting a Hue effect resets the light's brightness** to the effect's
   own level, so a brightness in the same message is always lost, and so is
-  one published straight after it. Measured on a Hue Flux strip
-  2026-11-28: brightness sent 0 s after the effect was lost (1 of 1); sent
-  0.5-2.5 s after, it held (8 of 8). So the brightness is a separate step, EFFECT_BRIGHTNESS_AFTER_S
+  one published straight after it. Measured on a Hue Flux strip:
+  brightness sent 0 s after the effect was lost (1 of 1); sent 0.5-2.5 s
+  after, it held (8 of 8). A Hue gradient floor lamp behaves the same. So the brightness is a separate step, EFFECT_BRIGHTNESS_AFTER_S
   later.
-- **A brightness-only message keeps a running effect** (living-room pattern
-  dimmer, 2026-11; stairs, 2026-11-28).
+- **A brightness-only message keeps a running effect** (measured on a
+  floor lamp and a light strip).
 - **`stop_hue_effect` ends an effect**; a plain look after an effect is
   preceded by it.
 - RGB colours go as {"color": {"hex": ...}}: zigbee-herdsman-converters

@@ -158,7 +158,7 @@ const partTag = (spec: EndpointSpec): number => (spec.kind === "ac_switch" ? SWI
 // -- build ---------------------------------------------------------------------------------
 
 function buildPart(spec: EndpointSpec, d: AcDevice, now: number, flat: boolean): Endpoint {
-  // Composed, the part's label is "quiet"; flat, it is already "Bedroom quiet".
+  // Composed, the part's label is "quiet"; flat, it is already "Bedroom AC quiet".
   const label = flat ? spec.label : `${d.name} ${spec.label}`;
   const value = partValue(spec, d, now);
   const description = TIMER_DESCRIPTION[spec.kind];

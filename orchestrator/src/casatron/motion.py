@@ -1,6 +1,6 @@
 """Motion lights: on while any sensor sees motion, off a while after all clear.
 
-Lights that follow Zigbee motion sensors. Casatron is the
+A light strip and one or more motion sensors. Casatron is the
 brain here as everywhere: no Zigbee binding from sensor to light, no Z2M
 automation. Each motion light has a mode:
 
