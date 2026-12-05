@@ -120,7 +120,7 @@ def test_full_on_verify_off_cycle(rig):
     scheduler.startup()
 
     # Jump to tonight's 22:30 PDT on-check.
-    clock.set(datetime(2026, 8, 26, 4, 30, 1, tzinfo=timezone.utc))
+    clock.set(datetime(2026, 8, 26, 5, 30, 1, tzinfo=timezone.utc))
     # Re-stamp the temp reading as fresh at the compressed "now".
     from casatron.registry import TempReading
     unit.temp = TempReading(unit.temp.value_c, clock.now())
@@ -140,6 +140,8 @@ def test_full_on_verify_off_cycle(rig):
     timer_cmd = json.loads(set_commands[-1])
     # Full state on every frame (Casatron owns it), plus the one-shot timer.
     assert timer_cmd == {"mode": "cool", "target_c": 22.0, "fan": "auto", "swing": "off",
+                         "quiet": False, "sleep": False, "powerful": False, "econo": False,
+                         "breeze": False, "display": False, "ion": False,
                          "off_timer_min": 510}
     # The timer field has no state topic; it must not leave the unit unconfirmed.
     _pump(scheduler, clock, seconds=11.0)
@@ -148,7 +150,7 @@ def test_full_on_verify_off_cycle(rig):
 
     # Jump to 07:00 PDT off job (on-check also due but fails harmlessly on stale temp).
     # Off is silent: nothing is published, the AC is on its own timer.
-    clock.set(datetime(2026, 8, 26, 13, 0, 1, tzinfo=timezone.utc))
+    clock.set(datetime(2026, 8, 26, 14, 0, 1, tzinfo=timezone.utc))
     scheduler.tick(clock.now())
     _pump(scheduler, clock, seconds=32.0, step=1.0)
     time.sleep(0.5)
