@@ -1,6 +1,6 @@
 """Units: config+store merge, runtime MQTT-derived state, schedule edits.
 
-Merge rule (documented in README): the store holds flat override keys
+Merge rule (documented in docs/architecture.md): the store holds flat override keys
 ("schedule.on_time", "schedule.temp_gate.above_c", ...). The
 effective value of any field is the override if present, else the config
 file default. Overrides therefore win over the file on restart.

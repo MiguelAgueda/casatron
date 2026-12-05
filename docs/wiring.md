@@ -154,9 +154,9 @@ cd firmware/casita-1 && ../.venv/bin/esphome logs casita-1.yaml --device MQTT
 the orchestrator means the node executed the transmit call — not that photons
 left the LED, and not that the AC heard it. Everything past GPIO18 has to be
 verified physically. The node logs every frame it sends
-(`samsung_aqv.climate: TX ...` with the hex bytes), and since 2026-09-07 it also
+(`samsung_aqv.climate: TX ...` with the hex bytes), and it also
 publishes each transmitted frame and each frame its own receiver decodes (see
-"IR self-check" in the README): `IR self-check ok` in the Casatron log proves
+"IR self-check" in [mqtt.md](mqtt.md)): `IR self-check ok` in the Casatron log proves
 the LED emitted a correct frame, and `IR self-check FAILED` proves it did not.
 
 **Range margin is thin, and it shrinks while the AC runs (2026-09-07).** The

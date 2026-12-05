@@ -44,7 +44,7 @@ units:
       temp_gate:           # fire only if room temp is beyond threshold
         enabled: true
         above_c: 24.5      # mode=cool: fire if temp > value; mode=heat: fire if temp < value
-# SmartThings Matter bridge (optional; see README "SmartThings (Matter bridge)").
+# SmartThings Matter bridge (optional; see docs/matter.md).
 # Off by default: without `enabled: true` the /api/bridge/* routes return 404
 # and the bridge idles.
 matter:

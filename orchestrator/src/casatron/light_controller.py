@@ -45,7 +45,7 @@ Hard rules (spec section 4):
   pattern never turns a light on (spec 5.4).
 
 Unlike the AC scheduler this is a small continuous loop (deliberate exception
-to README invariant 3): while in control with the lights on, it publishes the
+to invariant 3 in docs/architecture.md): while in control with the lights on, it publishes the
 ladder state every GLIDE_INTERVAL_S with an equal Zigbee transition.
 """
 from __future__ import annotations
