@@ -1,0 +1,11 @@
+# An example casita. Copy this directory to firmware/<device-name>/, rename
+# the yaml to match, and set the names below. Your own device directories are
+# gitignored; everything they run lives in ../packages/casita.yaml.
+# Flash with: make flash DEVICE=<device-name>
+substitutions:
+  device_name: casita-1
+  friendly_name: Casita 1
+  timezone: UTC                 # e.g. America/New_York
+
+packages:
+  casita: !include ../packages/casita.yaml

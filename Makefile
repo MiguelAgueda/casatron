@@ -1,9 +1,12 @@
+# Personal overrides (PI_HOST, DEVICE, ...) go in local.mk, which is gitignored.
+-include local.mk
+
 PY ?= python3
 VENV ?= orchestrator/.venv
 PIP := $(VENV)/bin/pip
 PYTEST := $(VENV)/bin/pytest
 PI_HOST ?= pi@raspberrypi.local
-DEVICE ?= casita-1      # which firmware/<device>/ to flash
+DEVICE ?= example             # which firmware/<device>/ to flash
 MOSQ_PORT ?= 18830
 
 .PHONY: venv test integration run-local fake-casita fake-z2m deploy flash firmware-test matter-test matter-run-local deploy-matter matter-pair matter-backup matter-reset
@@ -35,7 +38,7 @@ deploy:
 
 # Always pick the USB port; every casita shares one firmware and an OTA
 # target chosen by mDNS name could land on the wrong board while two are up.
-# e.g. make flash DEVICE=casita-2 PORT=/dev/ttyACM0
+# e.g. make flash DEVICE=casita-1 PORT=/dev/ttyACM0
 PORT ?= /dev/ttyACM0
 flash:
 	cd firmware/$(DEVICE) && ../.venv/bin/esphome run $(DEVICE).yaml --device $(PORT)

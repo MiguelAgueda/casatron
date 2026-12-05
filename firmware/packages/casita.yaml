@@ -1,14 +1,18 @@
 # The casita firmware, shared by every node. A device config is just:
 #
 #   substitutions:
-#     device_name: casita-<room>      # ESPHome name, MQTT topic prefix, broker user
-#     friendly_name: Casita <Room>
+#     device_name: casita-1           # ESPHome name, MQTT topic prefix, broker user
+#     friendly_name: Casita 1
+#     timezone: America/New_York      # optional, defaults to UTC
 #   packages:
 #     casita: !include ../packages/casita.yaml
 #
-# plus a secrets.yaml next to it (see casita-1/secrets.example.yaml).
+# plus a secrets.yaml next to it (see example/secrets.example.yaml).
 # `!secret` below resolves against the *device* directory's secrets.yaml, so
 # each node carries its own broker credentials while sharing WiFi/OTA/host.
+
+substitutions:
+  timezone: UTC                       # a device config's own value wins
 
 esphome:
   name: ${device_name}
@@ -126,7 +130,7 @@ mqtt:
 time:
   - platform: sntp
     id: sntp_time
-    timezone: America/New_York
+    timezone: ${timezone}
 
 globals:
   - id: last_heartbeat_ms

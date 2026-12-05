@@ -13,3 +13,16 @@ firmware/tests/.build/
 matter/node_modules/
 backups/
 .matter-local/
+# Your own setup stays out of the repo: board configs (copy firmware/example/),
+# Makefile overrides (local.mk) and anything else house-specific.
+/firmware/*
+!/firmware/components/
+!/firmware/packages/
+!/firmware/tests/
+!/firmware/example/
+local.mk
+deploy/phone/
+docs/design-explorations/
+docs/perfboard-netlist.md
+.worktrees/
+.claude/
